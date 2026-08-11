@@ -40612,8 +40612,20 @@ def _class_analysis_authoritative_record_count(
 
 def _class_analysis_resolved_recipe(payload: Mapping[str, Any]) -> Dict[str, Any]:
     """Describe the exact analysis roles without changing runtime behavior."""
+    explicit_recipe = payload.get("quality_recipe") or payload.get("recipe_preset")
+    legacy_explicit_recipe_controls = any(
+        key in payload
+        for key in (
+            "encoder_type",
+            "encoder_model",
+            "embedding_aggregation",
+            "dinov3_pooling",
+            "cradio_pooling",
+        )
+    )
     recipe_id = str(
-        payload.get("quality_recipe") or THOROUGH_QUALITY_RECIPE
+        explicit_recipe
+        or ("custom" if legacy_explicit_recipe_controls else THOROUGH_QUALITY_RECIPE)
     ).strip().lower()
     if recipe_id not in {
         THOROUGH_QUALITY_RECIPE,
@@ -40622,6 +40634,7 @@ def _class_analysis_resolved_recipe(payload: Mapping[str, Any]) -> Dict[str, Any
         "custom",
     }:
         recipe_id = THOROUGH_QUALITY_RECIPE
+    quality_recipe = resolve_quality_recipe(recipe_id, payload)
     encoder_type = str(payload.get("encoder_type") or "dinov3").strip().lower()
     encoder_model = str(payload.get("encoder_model") or "").strip()
     if encoder_type not in {"dinov3", "clip", "cradio"}:
@@ -40659,12 +40672,12 @@ def _class_analysis_resolved_recipe(payload: Mapping[str, Any]) -> Dict[str, Any
     compact_components: List[Dict[str, Any]] = []
     if recipe_id in {THOROUGH_QUALITY_RECIPE, PRECISE_COMPACT_RECIPE}:
         dino_weight, sam_weight, salad_weight = salad_settings.fusion_weights
-        compact_dimensions = 2048 + 256 + salad_settings.descriptor_dim
+        compact_dimensions = base_dimensions + 256 + salad_settings.descriptor_dim
         compact_components = [
             {
                 "id": "dinov3",
                 "label": "DINOv3 tight and context",
-                "dimensions": 2048,
+                "dimensions": int(base_dimensions),
                 "weight": float(dino_weight),
             },
             {
@@ -40681,12 +40694,12 @@ def _class_analysis_resolved_recipe(payload: Mapping[str, Any]) -> Dict[str, Any
             },
         ]
     elif recipe_id == FAST_MAP_RECIPE:
-        compact_dimensions = 1024
+        compact_dimensions = base_dimensions
         compact_components = [
             {
                 "id": "dinov3",
                 "label": "DINOv3 single view",
-                "dimensions": 1024,
+                "dimensions": int(base_dimensions),
                 "weight": 1.0,
             }
         ]
@@ -40733,6 +40746,7 @@ def _class_analysis_resolved_recipe(payload: Mapping[str, Any]) -> Dict[str, Any
             )
             compact_dimensions += salad_settings.descriptor_dim
 
+    requested_feature_mode = str(payload.get("feature_mode") or "").strip().lower()
     if recipe_id == THOROUGH_QUALITY_RECIPE:
         feature_mode = "multi_backbone_fusion"
         label = "Thorough: multi-backbone"
@@ -40741,14 +40755,14 @@ def _class_analysis_resolved_recipe(payload: Mapping[str, Any]) -> Dict[str, Any
                 "id": "compact",
                 "label": "DINOv3 + SAM3 + SALAD",
                 "dimensions": int(compact_dimensions),
-                "weight": 0.75,
+                "weight": float(quality_recipe.compact_weight),
                 "components": compact_components,
             },
             {
                 "id": "cradio",
                 "label": "C-RADIO summary",
                 "dimensions": 4608,
-                "weight": 0.25,
+                "weight": float(quality_recipe.cradio_weight),
                 "components": [],
             },
         ]
@@ -40769,7 +40783,11 @@ def _class_analysis_resolved_recipe(payload: Mapping[str, Any]) -> Dict[str, Any
         label = "Fast: DINOv3"
         branches = compact_components
     else:
-        feature_mode = (
+        feature_mode = requested_feature_mode if requested_feature_mode in {
+            "single_backbone",
+            "compact_fusion",
+            "multi_backbone_fusion",
+        } else (
             "compact_fusion" if len(compact_components) > 1 else "single_backbone"
         )
         label = "Custom"
@@ -40786,27 +40804,40 @@ def _class_analysis_resolved_recipe(payload: Mapping[str, Any]) -> Dict[str, Any
                 "components": compact_components if len(compact_components) > 1 else [],
             }
         ]
+        if quality_recipe.use_cradio:
+            feature_mode = "multi_backbone_fusion"
+            branches[0]["weight"] = float(quality_recipe.compact_weight)
+            branches.append(
+                {
+                    "id": "cradio",
+                    "label": "C-RADIO summary",
+                    "dimensions": 4608,
+                    "weight": float(quality_recipe.cradio_weight),
+                    "components": [],
+                }
+            )
     total_dimensions = sum(int(branch.get("dimensions") or 0) for branch in branches)
-    if recipe_id == THOROUGH_QUALITY_RECIPE:
-        ranking_signals = [
-            "compact_logistic_disagreement",
-            "compact_neighbor_disagreement",
-            "cradio_logistic_disagreement",
-            "cradio_neighbor_disagreement",
-            "el2n",
-        ]
-    elif recipe_id == PRECISE_COMPACT_RECIPE:
+    if recipe_id in {THOROUGH_QUALITY_RECIPE, PRECISE_COMPACT_RECIPE, "custom"}:
         ranking_signals = [
             "compact_logistic_disagreement",
             "compact_neighbor_disagreement",
         ]
+        if quality_recipe.use_cradio:
+            ranking_signals.extend(
+                [
+                    "cradio_logistic_disagreement",
+                    "cradio_neighbor_disagreement",
+                ]
+            )
+        if quality_recipe.use_el2n:
+            ranking_signals.append("el2n")
     else:
         ranking_signals = ["neighbor_disagreement"]
     analysis_scope = str(
         payload.get("analysis_scope") or "selected_class"
     ).strip().lower()
     proposals_enabled = bool(
-        recipe_id in {THOROUGH_QUALITY_RECIPE, PRECISE_COMPACT_RECIPE}
+        recipe_id in {THOROUGH_QUALITY_RECIPE, PRECISE_COMPACT_RECIPE, "custom"}
         and analysis_scope != "selected_class"
     )
     refinement_enabled = bool(
@@ -40828,13 +40859,19 @@ def _class_analysis_resolved_recipe(payload: Mapping[str, Any]) -> Dict[str, Any
             "projection": projection,
             "projection_mode": str(payload.get("projection_mode") or ""),
             "uses_merged_features": bool(
-                recipe_id in {THOROUGH_QUALITY_RECIPE, PRECISE_COMPACT_RECIPE}
+                recipe_id in {THOROUGH_QUALITY_RECIPE, PRECISE_COMPACT_RECIPE, "custom"}
             ),
         },
         "ranking_features": {
             "signals": ranking_signals,
-            "uses_cradio": recipe_id == THOROUGH_QUALITY_RECIPE,
-            "uses_el2n": recipe_id == THOROUGH_QUALITY_RECIPE,
+            "uses_cradio": bool(quality_recipe.use_cradio),
+            "uses_el2n": bool(quality_recipe.use_el2n),
+            "compact_weight": float(quality_recipe.compact_weight),
+            "cradio_weight": float(quality_recipe.cradio_weight),
+            "late_compact_weight": float(quality_recipe.late_compact_weight),
+            "late_cradio_weight": float(quality_recipe.late_cradio_weight),
+            "late_weight": float(quality_recipe.late_weight),
+            "el2n_weight": float(quality_recipe.el2n_weight),
         },
         "class_proposal_features": {
             "enabled": proposals_enabled,
@@ -40905,16 +40942,22 @@ def _class_analysis_quality_preflight(payload: Mapping[str, Any]) -> Dict[str, A
     resolved_recipe = _class_analysis_resolved_recipe(payload)
     recipe = str(resolved_recipe["recipe_id"])
     projection_features = resolved_recipe["projection_features"]
-    compact_dimensions = sum(
-        int(branch.get("dimensions") or 0)
-        for branch in projection_features.get("branches") or []
-        if str(branch.get("id") or "") != "cradio"
-    )
-    cradio_dimensions = sum(
-        int(branch.get("dimensions") or 0)
-        for branch in projection_features.get("branches") or []
-        if str(branch.get("id") or "") == "cradio"
-    )
+    if recipe == THOROUGH_QUALITY_RECIPE or bool(
+        resolved_recipe.get("ranking_features", {}).get("uses_cradio")
+    ):
+        compact_dimensions = sum(
+            int(branch.get("dimensions") or 0)
+            for branch in projection_features.get("branches") or []
+            if str(branch.get("id") or "") != "cradio"
+        )
+        cradio_dimensions = sum(
+            int(branch.get("dimensions") or 0)
+            for branch in projection_features.get("branches") or []
+            if str(branch.get("id") or "") == "cradio"
+        )
+    else:
+        compact_dimensions = int(projection_features.get("total_dimensions") or 0)
+        cradio_dimensions = 0
     available_mb = available_quality_memory_mb()
     estimated_incremental_mb = estimate_quality_workspace_mb(
         record_count,
@@ -55070,6 +55113,29 @@ def _class_analysis_embedding_recipe_digest(
             "embedding_adjustment": str(
                 request.get("embedding_adjustment") or ""
             ),
+            "salad_settings": {
+                key: head.get(key)
+                for key in (
+                    "salad_preset",
+                    "salad_num_clusters",
+                    "salad_cluster_dim",
+                    "salad_token_dim",
+                    "salad_hidden_dim",
+                    "salad_dropout",
+                    "salad_sinkhorn_iters",
+                    "salad_sinkhorn_reg",
+                    "salad_epochs",
+                    "salad_batch_size",
+                    "salad_max_train_objects",
+                    "salad_token_budget_mb",
+                    "salad_weight",
+                    "salad_learning_rate",
+                    "salad_weight_decay",
+                    "salad_temperature",
+                    "embedding_salad_training_fingerprint",
+                )
+                if head.get(key) is not None
+            },
         }
     )
 
@@ -70491,7 +70557,7 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
         quality_recipe_id = str(
             job.request.get("quality_recipe") or "custom"
         ).strip().lower()
-        quality_recipe = resolve_quality_recipe(quality_recipe_id)
+        quality_recipe = resolve_quality_recipe(quality_recipe_id, job.request)
         analysis_embeddings: np.ndarray = embeddings
         quality_rows: List[Dict[str, Any]] = []
         quality_review_ids: List[str] = []
@@ -70499,10 +70565,13 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
         cradio_quality_features: Optional[np.ndarray] = None
         quality_branch_runtime: Dict[str, Any] = {
             "recipe": quality_recipe_id,
-            "compact_branch": "selected_dinov3_sam3_salad_recipe",
+            "compact_branch": str(
+                resolved_recipe.get("projection_features", {}).get("mode")
+                or "selected_embedding_recipe"
+            ),
             "cradio_branch": None,
         }
-        if quality_recipe_id == THOROUGH_QUALITY_RECIPE:
+        if quality_recipe.use_cradio:
             _class_analysis_update(
                 job,
                 progress=0.73,
@@ -70514,10 +70583,13 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
             )
             quality_dir = out_dir / "quality_cradio"
             quality_dir.mkdir(parents=True, exist_ok=True)
+            quality_cradio_model = normalize_cradio_model(
+                job.request.get("quality_cradio_model") or CRADIO_DEFAULT_MODEL
+            )
             quality_request = {
                 **dict(job.request),
                 "encoder_type": "cradio",
-                "encoder_model": CRADIO_DEFAULT_MODEL,
+                "encoder_model": quality_cradio_model,
                 "cradio_pooling": "summary",
                 "embedding_aggregation": "pooled",
                 "embedding_adjustment": "none",
@@ -70525,7 +70597,7 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
             quality_head = {
                 **dict(head),
                 "encoder_type": "cradio",
-                "encoder_model": CRADIO_DEFAULT_MODEL,
+                "encoder_model": quality_cradio_model,
                 "cradio_pooling": "summary",
                 "embedding_aggregation": "pooled",
             }
@@ -70542,20 +70614,24 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
             )
             quality_branch_runtime["cradio_branch"] = {
                 "encoder_type": "cradio",
-                "encoder_model": CRADIO_DEFAULT_MODEL,
+                "encoder_model": quality_cradio_model,
                 "pooling": "summary",
-                "feature_weight": 0.25,
+                "feature_weight": float(quality_recipe.cradio_weight),
             }
+        custom_quality_scoring_enabled = bool(
+            quality_recipe_id == "custom" and "quality_recipe" in job.request
+        )
         if quality_recipe_id in {
             THOROUGH_QUALITY_RECIPE,
             PRECISE_COMPACT_RECIPE,
-        }:
+        } or custom_quality_scoring_enabled:
             analysis_embeddings, quality_rows, quality_review_ids = (
                 score_quality_records(
                     records,
                     embeddings,
                     cradio_quality_features,
                     recipe_id=quality_recipe_id,
+                    recipe_overrides=job.request,
                     seed=_coerce_int(job.request.get("seed"), 42),
                     review_fraction=_coerce_float(
                         job.request.get("quality_review_fraction"),
@@ -71197,6 +71273,13 @@ def _class_analysis_refinement_model_is_vit(
 
 def _normalize_class_analysis_request(payload: Dict[str, Any]) -> Dict[str, Any]:
     request_payload = dict(payload or {})
+
+    def request_bool(value: Any, default: bool = False) -> bool:
+        if value is None:
+            return default
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true", "yes", "on"}
+        return bool(value)
     if "refine_outliers" not in request_payload and (
         "refine_wrong_class_candidates" in request_payload
     ):
@@ -71405,10 +71488,21 @@ def _normalize_class_analysis_request(payload: Dict[str, Any]) -> Dict[str, Any]
                 "embedding_view_mode": "tight_context",
                 "embedding_adjustment": "remove_size_bias",
                 "salad_preset": CLASS_ANALYSIS_SALAD_DEFAULT_PRESET,
+                "salad_num_clusters": 16,
+                "salad_cluster_dim": 32,
+                "salad_token_dim": 128,
+                "salad_hidden_dim": 256,
+                "salad_dropout": 0.30,
+                "salad_sinkhorn_iters": 3,
+                "salad_sinkhorn_reg": 1.0,
                 "salad_weight": 0.10,
                 "salad_max_train_objects": 1024,
                 "salad_epochs": 8,
+                "salad_batch_size": 24,
                 "salad_token_budget_mb": 768,
+                "salad_learning_rate": 1.0e-4,
+                "salad_weight_decay": 1.0e-4,
+                "salad_temperature": 0.07,
                 "cradio_pooling": "summary",
             }
         )
@@ -71434,6 +71528,130 @@ def _normalize_class_analysis_request(payload: Dict[str, Any]) -> Dict[str, Any]
                 "cradio_pooling": "summary",
             }
         )
+    requested_feature_mode = str(
+        request_payload.get("feature_mode") or ""
+    ).strip().lower()
+    if request_payload["quality_recipe"] == THOROUGH_QUALITY_RECIPE:
+        requested_feature_mode = "multi_backbone_fusion"
+        request_payload["quality_use_cradio"] = True
+        request_payload["quality_use_el2n"] = True
+        request_payload["quality_compact_weight"] = 0.75
+        request_payload["quality_cradio_weight"] = 0.25
+        request_payload["quality_late_compact_weight"] = 0.60
+        request_payload["quality_late_cradio_weight"] = 0.40
+        request_payload["quality_late_weight"] = 0.70
+        request_payload["quality_el2n_weight"] = 0.30
+    elif request_payload["quality_recipe"] == PRECISE_COMPACT_RECIPE:
+        requested_feature_mode = "compact_fusion"
+        request_payload["quality_use_cradio"] = False
+        request_payload["quality_use_el2n"] = False
+        request_payload["quality_compact_weight"] = 1.0
+        request_payload["quality_cradio_weight"] = 0.0
+        request_payload["quality_late_compact_weight"] = 1.0
+        request_payload["quality_late_cradio_weight"] = 0.0
+        request_payload["quality_late_weight"] = 1.0
+        request_payload["quality_el2n_weight"] = 0.0
+    elif request_payload["quality_recipe"] == FAST_MAP_RECIPE:
+        requested_feature_mode = "single_backbone"
+        request_payload["quality_use_cradio"] = False
+        request_payload["quality_use_el2n"] = False
+        request_payload["quality_compact_weight"] = 1.0
+        request_payload["quality_cradio_weight"] = 0.0
+        request_payload["quality_late_compact_weight"] = 1.0
+        request_payload["quality_late_cradio_weight"] = 0.0
+        request_payload["quality_late_weight"] = 1.0
+        request_payload["quality_el2n_weight"] = 0.0
+    else:
+        if requested_feature_mode not in {
+            "single_backbone",
+            "compact_fusion",
+            "multi_backbone_fusion",
+        }:
+            requested_feature_mode = (
+                "compact_fusion"
+                if _embedding_normalize_aggregation(
+                    request_payload.get("embedding_aggregation")
+                )
+                != "pooled"
+                else "single_backbone"
+            )
+        if requested_feature_mode in {
+            "compact_fusion",
+            "multi_backbone_fusion",
+        }:
+            request_payload["encoder_type"] = "dinov3"
+            if _embedding_normalize_aggregation(
+                request_payload.get("embedding_aggregation")
+            ) == "pooled":
+                request_payload["embedding_aggregation"] = (
+                    CLASS_ANALYSIS_SAM3_SALAD_FUSION_SCHEMA
+                )
+        request_payload["quality_use_cradio"] = bool(
+            requested_feature_mode == "multi_backbone_fusion"
+            or request_bool(request_payload.get("quality_use_cradio"))
+        )
+        request_payload["quality_use_el2n"] = request_bool(
+            request_payload.get("quality_use_el2n")
+        )
+    request_payload["feature_mode"] = requested_feature_mode
+    compact_weight = _coerce_float(
+        request_payload.get("quality_compact_weight"),
+        0.75 if request_payload["quality_use_cradio"] else 1.0,
+        minimum=0.0,
+        maximum=1.0,
+    )
+    cradio_weight = _coerce_float(
+        request_payload.get("quality_cradio_weight"),
+        0.25 if request_payload["quality_use_cradio"] else 0.0,
+        minimum=0.0,
+        maximum=1.0,
+    )
+    if not request_payload["quality_use_cradio"]:
+        compact_weight, cradio_weight = 1.0, 0.0
+    elif compact_weight + cradio_weight <= 0.0:
+        compact_weight, cradio_weight = 0.75, 0.25
+    else:
+        total_feature_weight = compact_weight + cradio_weight
+        compact_weight /= total_feature_weight
+        cradio_weight /= total_feature_weight
+    request_payload["quality_compact_weight"] = compact_weight
+    request_payload["quality_cradio_weight"] = cradio_weight
+    request_payload["quality_cradio_model"] = normalize_cradio_model(
+        request_payload.get("quality_cradio_model") or CRADIO_DEFAULT_MODEL
+    )
+    request_payload["quality_cradio_pooling"] = "summary"
+    if request_payload["quality_use_cradio"]:
+        request_payload["quality_late_compact_weight"] = _coerce_float(
+            request_payload.get("quality_late_compact_weight"),
+            0.60,
+            minimum=0.0,
+            maximum=1.0,
+        )
+        request_payload["quality_late_cradio_weight"] = _coerce_float(
+            request_payload.get("quality_late_cradio_weight"),
+            0.40,
+            minimum=0.0,
+            maximum=1.0,
+        )
+    else:
+        request_payload["quality_late_compact_weight"] = 1.0
+        request_payload["quality_late_cradio_weight"] = 0.0
+    if request_payload["quality_use_el2n"]:
+        request_payload["quality_late_weight"] = _coerce_float(
+            request_payload.get("quality_late_weight"),
+            0.70,
+            minimum=0.0,
+            maximum=1.0,
+        )
+        request_payload["quality_el2n_weight"] = _coerce_float(
+            request_payload.get("quality_el2n_weight"),
+            0.30,
+            minimum=0.0,
+            maximum=1.0,
+        )
+    else:
+        request_payload["quality_late_weight"] = 1.0
+        request_payload["quality_el2n_weight"] = 0.0
     request_payload["encoder_type"] = str(request_payload.get("encoder_type") or "dinov3").strip().lower()
     if request_payload["encoder_type"] not in {"clip", "dinov3", "cradio"}:
         request_payload["encoder_type"] = "dinov3"

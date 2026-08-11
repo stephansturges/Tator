@@ -5310,7 +5310,6 @@ TATOR_UI_ASSETS = {
     "class_analysis_cache_admin.js",
     "class_split_controls.css",
     "class_split_embedding_presets_preview.svg",
-    "class_split_graph_view.js",
     "cute.png",
     "filesaver.min.js",
     "jszip.min.js",
@@ -17074,6 +17073,7 @@ class ClassAnalysisJob:
     phase_total_units: int = 0
     active_component: str = ""
     progress_phases: List[Dict[str, Any]] = field(default_factory=list)
+    cache_status: Dict[str, Any] = field(default_factory=dict)
     error: Optional[str] = None
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
@@ -41458,6 +41458,7 @@ def _serialize_class_analysis_job(job: ClassAnalysisJob) -> Dict[str, Any]:
         "job_id": str(job.job_id or ""),
         "analysis_generation": str(job.request.get("analysis_generation") or ""),
         "phases": json_sanitize(getattr(job, "progress_phases", []) or []),
+        "cache": json_sanitize(getattr(job, "cache_status", {}) or {}),
     }
     return {
         "job_id": job.job_id,
@@ -56766,6 +56767,60 @@ def _class_analysis_progress_message(
     return f"{rate:.1f}/s, {eta}"
 
 
+def _class_analysis_publish_cache_status(
+    job: ClassAnalysisJob,
+    component: str,
+    *,
+    hits: int = 0,
+    misses: int = 0,
+    errors: int = 0,
+    total: int = 0,
+    checkpoint_hit: bool = False,
+) -> None:
+    """Publish cache provenance while the caller holds the jobs lock."""
+
+    current = dict(getattr(job, "cache_status", {}) or {})
+    if checkpoint_hit:
+        current["checkpoint"] = {
+            "hit": True,
+            "label": "Validated full embedding checkpoint",
+        }
+        current["status"] = "checkpoint_hit"
+        job.cache_status = current
+        return
+    components = dict(current.get("components") or {})
+    safe_component = str(component or "features").strip() or "features"
+    components[safe_component] = {
+        "hits": max(0, int(hits or 0)),
+        "misses": max(0, int(misses or 0)),
+        "errors": max(0, int(errors or 0)),
+        "total": max(0, int(total or 0)),
+    }
+    aggregate_hits = sum(int(item.get("hits") or 0) for item in components.values())
+    aggregate_misses = sum(int(item.get("misses") or 0) for item in components.values())
+    aggregate_errors = sum(int(item.get("errors") or 0) for item in components.values())
+    aggregate_total = sum(int(item.get("total") or 0) for item in components.values())
+    current.update(
+        {
+            "components": components,
+            "hits": aggregate_hits,
+            "misses": aggregate_misses,
+            "errors": aggregate_errors,
+            "total": aggregate_total,
+            "status": (
+                "full_hit"
+                if aggregate_total > 0 and aggregate_hits >= aggregate_total
+                else "partial_hit"
+                if aggregate_hits > 0
+                else "miss"
+                if aggregate_total > 0
+                else "checking"
+            ),
+        }
+    )
+    job.cache_status = current
+
+
 def _class_analysis_encode_crops(
     crops: Sequence[Any],
     *,
@@ -56830,6 +56885,14 @@ def _class_analysis_encode_crops(
             }
         )
     with CLASS_ANALYSIS_JOBS_LOCK:
+        _class_analysis_publish_cache_status(
+            job,
+            encoder_label,
+            hits=cache_hits,
+            misses=cache_misses,
+            errors=cache_errors,
+            total=total,
+        )
         _class_analysis_update(
             job,
             progress=progress_start,
@@ -56912,6 +56975,15 @@ def _class_analysis_encode_crops(
                 "errors": int(cache_errors),
                 "total": int(total),
             }
+        )
+    with CLASS_ANALYSIS_JOBS_LOCK:
+        _class_analysis_publish_cache_status(
+            job,
+            encoder_label,
+            hits=cache_hits,
+            misses=cache_misses,
+            errors=cache_errors,
+            total=total,
         )
     if any(item is None for item in feature_slots):
         return None
@@ -58126,6 +58198,15 @@ def _class_analysis_stream_encode_records(
                 "errors": int(cache_errors),
                 "total": int(total),
             }
+        )
+    with CLASS_ANALYSIS_JOBS_LOCK:
+        _class_analysis_publish_cache_status(
+            job,
+            encoder_label,
+            hits=cache_hits,
+            misses=cache_misses,
+            errors=cache_errors,
+            total=total,
         )
     return feature_store
 
@@ -70077,12 +70158,23 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
                 checkpoint_info.get("adjustment_info") or {}
             )
             with CLASS_ANALYSIS_JOBS_LOCK:
+                _class_analysis_publish_cache_status(
+                    job,
+                    "full_embedding_checkpoint",
+                    checkpoint_hit=True,
+                )
                 _class_analysis_update(
                     job,
                     progress=0.70,
                     message=(
                         "Validated saved embeddings; resuming graph "
                         "scoring ..."
+                    ),
+                    phase_id="features",
+                    phase_label="Reusing cached object descriptions",
+                    phase_detail=(
+                        "Validated the full embedding checkpoint; no object "
+                        "feature extraction is required."
                     ),
                 )
         else:

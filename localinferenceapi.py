@@ -17067,6 +17067,13 @@ class ClassAnalysisJob:
     stage_count: int = 0
     stage_processed: int = 0
     stage_total: int = 0
+    phase_id: str = ""
+    phase_label: str = ""
+    phase_detail: str = ""
+    phase_completed_units: int = 0
+    phase_total_units: int = 0
+    active_component: str = ""
+    progress_phases: List[Dict[str, Any]] = field(default_factory=list)
     error: Optional[str] = None
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
@@ -40603,12 +40610,23 @@ def _class_analysis_authoritative_record_count(
     return record_count, "client_estimate"
 
 
-def _class_analysis_quality_preflight(payload: Mapping[str, Any]) -> Dict[str, Any]:
-    """Resolve a stable execution plan plus current host-risk telemetry."""
-    record_count, count_source = _class_analysis_authoritative_record_count(payload)
-    recipe = str(payload.get("quality_recipe") or THOROUGH_QUALITY_RECIPE).strip().lower()
+def _class_analysis_resolved_recipe(payload: Mapping[str, Any]) -> Dict[str, Any]:
+    """Describe the exact analysis roles without changing runtime behavior."""
+    recipe_id = str(
+        payload.get("quality_recipe") or THOROUGH_QUALITY_RECIPE
+    ).strip().lower()
+    if recipe_id not in {
+        THOROUGH_QUALITY_RECIPE,
+        PRECISE_COMPACT_RECIPE,
+        FAST_MAP_RECIPE,
+        "custom",
+    }:
+        recipe_id = THOROUGH_QUALITY_RECIPE
     encoder_type = str(payload.get("encoder_type") or "dinov3").strip().lower()
-    encoder_model = str(payload.get("encoder_model") or "").strip().lower()
+    encoder_model = str(payload.get("encoder_model") or "").strip()
+    if encoder_type not in {"dinov3", "clip", "cradio"}:
+        encoder_type = "dinov3"
+    encoder_model_lower = encoder_model.lower()
     if encoder_type == "cradio":
         base_dimensions = 4608
         if str(payload.get("cradio_pooling") or "summary").strip().lower() == "summary_spatial_concat":
@@ -40618,48 +40636,284 @@ def _class_analysis_quality_preflight(payload: Mapping[str, Any]) -> Dict[str, A
     else:
         base_dimensions = (
             384
-            if "vits" in encoder_model
+            if "vits" in encoder_model_lower
             else 768
-            if "vitb" in encoder_model
+            if "vitb" in encoder_model_lower
             else 1536
-            if "vitg" in encoder_model or "vith" in encoder_model
+            if "vitg" in encoder_model_lower or "vith" in encoder_model_lower
             else 1024
         )
         if str(payload.get("dinov3_pooling") or "pooler").strip().lower() == "cls_patch_concat":
             base_dimensions *= 2
-    if str(payload.get("embedding_view_mode") or "single").strip().lower() in {
+    view_mode = str(payload.get("embedding_view_mode") or "single").strip().lower()
+    if view_mode in {
         "tight_standard",
         "standard_context",
         "tight_context",
     }:
         base_dimensions *= 2
-    aggregation = str(payload.get("embedding_aggregation") or "pooled").strip().lower()
-    computed_compact_dimensions = base_dimensions
-    if aggregation in {"sam3_mask_fusion_v1", "sam3_mask_salad_fusion_v1"}:
-        computed_compact_dimensions += 256
-    if aggregation == "sam3_mask_salad_fusion_v1":
-        computed_compact_dimensions += (
-            8448
-            if str(payload.get("salad_preset") or "balanced").strip().lower() == "large"
-            else 640
-        )
-    if recipe in {THOROUGH_QUALITY_RECIPE, PRECISE_COMPACT_RECIPE}:
-        compact_dimensions = 2944
-    elif recipe == FAST_MAP_RECIPE:
+    aggregation = str(
+        payload.get("embedding_aggregation") or "pooled"
+    ).strip().lower()
+    salad_settings = class_analysis_salad_settings(payload)
+    compact_components: List[Dict[str, Any]] = []
+    if recipe_id in {THOROUGH_QUALITY_RECIPE, PRECISE_COMPACT_RECIPE}:
+        dino_weight, sam_weight, salad_weight = salad_settings.fusion_weights
+        compact_dimensions = 2048 + 256 + salad_settings.descriptor_dim
+        compact_components = [
+            {
+                "id": "dinov3",
+                "label": "DINOv3 tight and context",
+                "dimensions": 2048,
+                "weight": float(dino_weight),
+            },
+            {
+                "id": "sam3",
+                "label": "SAM3 mask descriptor",
+                "dimensions": 256,
+                "weight": float(sam_weight),
+            },
+            {
+                "id": "salad",
+                "label": f"SALAD {salad_settings.preset}",
+                "dimensions": int(salad_settings.descriptor_dim),
+                "weight": float(salad_weight),
+            },
+        ]
+    elif recipe_id == FAST_MAP_RECIPE:
         compact_dimensions = 1024
+        compact_components = [
+            {
+                "id": "dinov3",
+                "label": "DINOv3 single view",
+                "dimensions": 1024,
+                "weight": 1.0,
+            }
+        ]
     else:
-        compact_dimensions = max(
-            computed_compact_dimensions,
-            _coerce_int(
-                payload.get("quality_compact_dimensions"),
-                computed_compact_dimensions,
-                minimum=1,
-            ),
+        compact_dimensions = base_dimensions
+        compact_components = [
+            {
+                "id": encoder_type,
+                "label": encoder_type.upper() if encoder_type != "dinov3" else "DINOv3",
+                "dimensions": int(base_dimensions),
+                "weight": 1.0,
+            }
+        ]
+        if aggregation in {
+            CLASS_ANALYSIS_SAM3_MASK_FUSION_SCHEMA,
+            CLASS_ANALYSIS_SAM3_SALAD_FUSION_SCHEMA,
+        }:
+            compact_components[0]["weight"] = float(
+                CLASS_ANALYSIS_SAM3_MASK_FUSION_DINO_WEIGHT
+                if aggregation == CLASS_ANALYSIS_SAM3_MASK_FUSION_SCHEMA
+                else salad_settings.fusion_weights[0]
+            )
+            compact_components.append(
+                {
+                    "id": "sam3",
+                    "label": "SAM3 mask descriptor",
+                    "dimensions": 256,
+                    "weight": float(
+                        CLASS_ANALYSIS_SAM3_MASK_FUSION_SAM_WEIGHT
+                        if aggregation == CLASS_ANALYSIS_SAM3_MASK_FUSION_SCHEMA
+                        else salad_settings.fusion_weights[1]
+                    ),
+                }
+            )
+            compact_dimensions += 256
+        if aggregation == CLASS_ANALYSIS_SAM3_SALAD_FUSION_SCHEMA:
+            compact_components.append(
+                {
+                    "id": "salad",
+                    "label": f"SALAD {salad_settings.preset}",
+                    "dimensions": int(salad_settings.descriptor_dim),
+                    "weight": float(salad_settings.fusion_weights[2]),
+                }
+            )
+            compact_dimensions += salad_settings.descriptor_dim
+
+    if recipe_id == THOROUGH_QUALITY_RECIPE:
+        feature_mode = "multi_backbone_fusion"
+        label = "Thorough: multi-backbone"
+        branches = [
+            {
+                "id": "compact",
+                "label": "DINOv3 + SAM3 + SALAD",
+                "dimensions": int(compact_dimensions),
+                "weight": 0.75,
+                "components": compact_components,
+            },
+            {
+                "id": "cradio",
+                "label": "C-RADIO summary",
+                "dimensions": 4608,
+                "weight": 0.25,
+                "components": [],
+            },
+        ]
+    elif recipe_id == PRECISE_COMPACT_RECIPE:
+        feature_mode = "compact_fusion"
+        label = "Balanced: compact fusion"
+        branches = [
+            {
+                "id": "compact",
+                "label": "DINOv3 + SAM3 + SALAD",
+                "dimensions": int(compact_dimensions),
+                "weight": 1.0,
+                "components": compact_components,
+            }
+        ]
+    elif recipe_id == FAST_MAP_RECIPE:
+        feature_mode = "single_backbone"
+        label = "Fast: DINOv3"
+        branches = compact_components
+    else:
+        feature_mode = (
+            "compact_fusion" if len(compact_components) > 1 else "single_backbone"
         )
-    cradio_dimensions = (
-        _coerce_int(payload.get("quality_cradio_dimensions"), 4608, minimum=1)
-        if recipe == THOROUGH_QUALITY_RECIPE
-        else 0
+        label = "Custom"
+        branches = [
+            {
+                "id": "compact" if len(compact_components) > 1 else encoder_type,
+                "label": (
+                    "Custom compact fusion"
+                    if len(compact_components) > 1
+                    else compact_components[0]["label"]
+                ),
+                "dimensions": int(compact_dimensions),
+                "weight": 1.0,
+                "components": compact_components if len(compact_components) > 1 else [],
+            }
+        ]
+    total_dimensions = sum(int(branch.get("dimensions") or 0) for branch in branches)
+    if recipe_id == THOROUGH_QUALITY_RECIPE:
+        ranking_signals = [
+            "compact_logistic_disagreement",
+            "compact_neighbor_disagreement",
+            "cradio_logistic_disagreement",
+            "cradio_neighbor_disagreement",
+            "el2n",
+        ]
+    elif recipe_id == PRECISE_COMPACT_RECIPE:
+        ranking_signals = [
+            "compact_logistic_disagreement",
+            "compact_neighbor_disagreement",
+        ]
+    else:
+        ranking_signals = ["neighbor_disagreement"]
+    analysis_scope = str(
+        payload.get("analysis_scope") or "selected_class"
+    ).strip().lower()
+    proposals_enabled = bool(
+        recipe_id in {THOROUGH_QUALITY_RECIPE, PRECISE_COMPACT_RECIPE}
+        and analysis_scope != "selected_class"
+    )
+    refinement_enabled = bool(
+        payload.get("deep_evidence_pass", payload.get("refine_outliers", False))
+    )
+    projection = str(payload.get("projection") or "pca").strip().lower()
+    if projection != "umap":
+        projection = "pca"
+    resolved: Dict[str, Any] = {
+        "schema": "class-analysis-resolved-recipe",
+        "recipe_id": recipe_id,
+        "label": label,
+        "feature_mode": feature_mode,
+        "projection_features": {
+            "mode": feature_mode,
+            "branches": branches,
+            "total_dimensions": int(total_dimensions),
+            "normalization": "unit_rows_sqrt_weight_concat_unit_rows",
+            "projection": projection,
+            "projection_mode": str(payload.get("projection_mode") or ""),
+            "uses_merged_features": bool(
+                recipe_id in {THOROUGH_QUALITY_RECIPE, PRECISE_COMPACT_RECIPE}
+            ),
+        },
+        "ranking_features": {
+            "signals": ranking_signals,
+            "uses_cradio": recipe_id == THOROUGH_QUALITY_RECIPE,
+            "uses_el2n": recipe_id == THOROUGH_QUALITY_RECIPE,
+        },
+        "class_proposal_features": {
+            "enabled": proposals_enabled,
+            "source": "source_disjoint_rbf_on_projection_features"
+            if proposals_enabled
+            else None,
+        },
+        "spatial_refinement": {
+            "enabled": refinement_enabled,
+            "mechanisms": [
+                "dinov3_spatial_tokens",
+                "tokencut_regions",
+                "per_class_overlays",
+                "wider_context",
+            ]
+            if refinement_enabled
+            else [],
+            "invokes_vlm": False,
+        },
+        "downstream_review_artifacts": {
+            "available": refinement_enabled,
+            "consumable_by_separate_vlm_review": refinement_enabled,
+        },
+        "execution_plan": {
+            "requested_memory_policy": str(
+                payload.get("quality_memory_policy") or "auto"
+            ),
+            "resolved_memory_policy": str(
+                payload.get("quality_resolved_memory_policy")
+                or payload.get("quality_memory_policy")
+                or "auto"
+            ),
+        },
+    }
+    phase_specs = [
+        ("preflight", "Preparing the analysis", "dataset, cache, and memory plan"),
+        ("models", "Loading the feature tools", ", ".join(str(branch.get("label") or "") for branch in branches)),
+    ]
+    if any(
+        component.get("id") == "salad"
+        for branch in branches
+        for component in (branch.get("components") or [])
+    ):
+        phase_specs.append(("salad", "Learning spatial pooling", f"SALAD {salad_settings.preset}"))
+    phase_specs.append(("features", "Describing each object", label))
+    if feature_mode != "single_backbone":
+        phase_specs.append(("fusion", "Combining feature branches", f"{total_dimensions}-D representation"))
+    phase_specs.append(("ranking", "Finding likely labeling inconsistencies", ", ".join(ranking_signals)))
+    phase_specs.append(("projection", f"Building the {projection.upper()} map", f"{total_dimensions}-D input"))
+    if refinement_enabled:
+        phase_specs.append(("refinement", "Building spatial evidence", "DINO spatial tokens and TokenCut overlays"))
+    phase_specs.extend(
+        [
+            ("finalization", "Preparing the review queue", "real candidates and proposed classes"),
+            ("complete", "Analysis ready", "map and review queue ready"),
+        ]
+    )
+    resolved["progress_phases"] = [
+        {"id": phase_id, "label": phase_label, "detail": phase_detail}
+        for phase_id, phase_label, phase_detail in phase_specs
+    ]
+    return resolved
+
+
+def _class_analysis_quality_preflight(payload: Mapping[str, Any]) -> Dict[str, Any]:
+    """Resolve a stable execution plan plus current host-risk telemetry."""
+    record_count, count_source = _class_analysis_authoritative_record_count(payload)
+    resolved_recipe = _class_analysis_resolved_recipe(payload)
+    recipe = str(resolved_recipe["recipe_id"])
+    projection_features = resolved_recipe["projection_features"]
+    compact_dimensions = sum(
+        int(branch.get("dimensions") or 0)
+        for branch in projection_features.get("branches") or []
+        if str(branch.get("id") or "") != "cradio"
+    )
+    cradio_dimensions = sum(
+        int(branch.get("dimensions") or 0)
+        for branch in projection_features.get("branches") or []
+        if str(branch.get("id") or "") == "cradio"
     )
     available_mb = available_quality_memory_mb()
     estimated_incremental_mb = estimate_quality_workspace_mb(
@@ -40750,6 +41004,16 @@ def _class_analysis_quality_preflight(payload: Mapping[str, Any]) -> Dict[str, A
     preflight_digest = hashlib.sha256(
         json.dumps(digest_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
+    resolved_recipe["execution_plan"] = {
+        **dict(resolved_recipe.get("execution_plan") or {}),
+        "execution_plan_id": execution_plan_id,
+        "record_count": record_count,
+        "requested_memory_policy": requested_policy,
+        "resolved_memory_policy": resolved_policy,
+        "resolved_memory_budget_mb": resolved_budget_mb,
+        "runtime_risk": runtime_risk,
+        "memory_risk": memory_risk,
+    }
     return {
         "schema": "class-analysis-preflight-v2",
         "preflight_digest": preflight_digest,
@@ -40766,6 +41030,9 @@ def _class_analysis_quality_preflight(payload: Mapping[str, Any]) -> Dict[str, A
         "memory_risk": memory_risk,
         "requires_confirmation": requires_confirmation,
         "runtime_risk": runtime_risk,
+        "execution_plan": execution_plan,
+        "resolved_recipe": resolved_recipe,
+        "progress_phases": list(resolved_recipe.get("progress_phases") or []),
         "algorithm_plan": {
             "quality": "all_object_exact" if resolved_policy == "full" else "streaming_memmap",
             "projection": "selected_full_projection" if resolved_policy == "full" else "incremental_or_landmark",
@@ -41087,6 +41354,12 @@ def _class_analysis_update(
     status: Optional[str] = None,
     progress: Optional[float] = None,
     message: Optional[str] = None,
+    phase_id: Optional[str] = None,
+    phase_label: Optional[str] = None,
+    phase_detail: Optional[str] = None,
+    completed_units: Optional[int] = None,
+    total_units: Optional[int] = None,
+    active_component: Optional[str] = None,
     error: Optional[str] = None,
     result: Optional[Dict[str, Any]] = None,
 ) -> None:
@@ -41100,6 +41373,20 @@ def _class_analysis_update(
         else:
             job.message = str(message or "")
             job.updated_at = time.time()
+        if phase_detail is None:
+            job.phase_detail = str(message or "")
+    if phase_id is not None:
+        job.phase_id = str(phase_id or "")
+    if phase_label is not None:
+        job.phase_label = str(phase_label or "")
+    if phase_detail is not None:
+        job.phase_detail = str(phase_detail or "")
+    if completed_units is not None:
+        job.phase_completed_units = max(0, int(completed_units))
+    if total_units is not None:
+        job.phase_total_units = max(0, int(total_units))
+    if active_component is not None:
+        job.active_component = str(active_component or "")
     if error is not None:
         job.error = error
     if result is not None:
@@ -41117,12 +41404,25 @@ def _serialize_class_analysis_job(job: ClassAnalysisJob) -> Dict[str, Any]:
         if isinstance(persisted_result, dict)
         else None
     )
+    progress_state = {
+        "phase_id": str(getattr(job, "phase_id", "") or ""),
+        "phase_label": str(getattr(job, "phase_label", "") or ""),
+        "phase_detail": str(getattr(job, "phase_detail", "") or job.message or ""),
+        "completed_units": int(getattr(job, "phase_completed_units", 0) or 0),
+        "total_units": int(getattr(job, "phase_total_units", 0) or 0),
+        "overall_fraction": json_sanitize(job.progress),
+        "active_component": str(getattr(job, "active_component", "") or ""),
+        "job_id": str(job.job_id or ""),
+        "analysis_generation": str(job.request.get("analysis_generation") or ""),
+        "phases": json_sanitize(getattr(job, "progress_phases", []) or []),
+    }
     return {
         "job_id": job.job_id,
         "run_fingerprint": str(job.request.get("run_fingerprint") or ""),
         "snapshot_id": str(job.request.get("snapshot_id") or ""),
         "status": job.status,
         "progress": json_sanitize(job.progress),
+        "progress_state": progress_state,
         "message": job.message,
         "request": json_sanitize(job.request),
         "logs": json_sanitize(job.logs),
@@ -69538,6 +69838,12 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
     embeddings: Optional[np.ndarray] = None
     _class_analysis_track_job_memory(job)
     try:
+        resolved_recipe = dict(
+            (job.request.get("quality_preflight") or {}).get("resolved_recipe")
+            or job.request.get("resolved_recipe")
+            or _class_analysis_resolved_recipe(job.request)
+        )
+        job.progress_phases = list(resolved_recipe.get("progress_phases") or [])
         if bool(job.request.get("refine_outliers")) and str(
             job.request.get("refinement_decision_contract") or ""
         ).strip() != CLASS_ANALYSIS_REFINEMENT_DECISION_CONTRACT:
@@ -69604,6 +69910,9 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
                 status="running",
                 progress=0.02,
                 message="Scanning object metadata ...",
+                phase_id="preflight",
+                phase_label="Preparing the analysis",
+                active_component="dataset_metadata",
             )
         records, _unused_crops, summary = _class_analysis_collect_records(
             job.request,
@@ -69624,6 +69933,9 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
                 job,
                 progress=0.18,
                 message="Checking for validated saved embeddings ...",
+                phase_id="models",
+                phase_label="Loading the feature tools",
+                active_component=str(resolved_recipe.get("label") or ""),
             )
         encoder_type = str(job.request.get("encoder_type") or "dinov3").strip().lower()
         if encoder_type not in {"clip", "dinov3", "cradio"}:
@@ -69716,6 +70028,10 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
                         f"Encoding {len(records)} crops with "
                         f"{job.request.get('encoder_type') or 'dinov3'} ..."
                     ),
+                    phase_id="features",
+                    phase_label="Describing each object",
+                    total_units=len(records),
+                    active_component=str(job.request.get("encoder_type") or "dinov3"),
                 )
             if salad_settings is not None:
                 salad_head, _salad_runtime = (
@@ -70166,9 +70482,11 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
             _class_analysis_update(
                 job,
                 progress=0.72,
-                message=(
-                    f"Projecting and scoring graph for {len(records)} objects ..."
-                ),
+                message=f"Preparing quality scoring for {len(records)} objects ...",
+                phase_id="ranking",
+                phase_label="Finding likely labeling inconsistencies",
+                total_units=len(records),
+                active_component=str(resolved_recipe.get("label") or ""),
             )
         quality_recipe_id = str(
             job.request.get("quality_recipe") or "custom"
@@ -70189,6 +70507,10 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
                 job,
                 progress=0.73,
                 message="Encoding C-RADIO quality branch ...",
+                phase_id="features",
+                phase_label="Describing each object",
+                total_units=len(records),
+                active_component="cradio",
             )
             quality_dir = out_dir / "quality_cradio"
             quality_dir.mkdir(parents=True, exist_ok=True)
@@ -70266,6 +70588,17 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
                     ),
                 )
             )
+        projection_uses_merged_features = bool(quality_rows)
+        projection_name = str(job.request.get("projection") or "pca").strip().upper()
+        _class_analysis_update(
+            job,
+            progress=0.82,
+            message=f"Building the {projection_name} map ...",
+            phase_id="projection",
+            phase_label=f"Building the {projection_name} map",
+            total_units=len(records),
+            active_component=projection_name.lower(),
+        )
         result = _class_analysis_build_result(
             records,
             analysis_embeddings,
@@ -70293,6 +70626,10 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
                 "embedding_adjustment_info": adjustment_info,
                 "embedding_cache": cache_stats,
                 "runtime": json_sanitize(job.runtime),
+                "resolved_recipe": json_sanitize(resolved_recipe),
+                "progress_phases": json_sanitize(
+                    resolved_recipe.get("progress_phases") or []
+                ),
             },
             projection=str(job.request.get("projection") or "pca"),
             projection_mode=str(job.request.get("projection_mode") or CLASS_ANALYSIS_DEFAULT_PCA_PROJECTION_MODE),
@@ -70346,7 +70683,7 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
                 maximum=0.25,
             ),
             "class_quota": False,
-            "projection_uses_merged_features": bool(quality_rows),
+            "projection_uses_merged_features": projection_uses_merged_features,
         }
         quality_execution_public = {
             key: json_sanitize(value)
@@ -70385,6 +70722,14 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
         analysis_embeddings = None
         gc.collect()
         if bool(job.request.get("refine_outliers")):
+            _class_analysis_update(
+                job,
+                phase_id="refinement",
+                phase_label="Building spatial evidence",
+                active_component="dinov3_tokencut",
+                completed_units=0,
+                total_units=len(result.get("wrong_class_candidates") or []),
+            )
             _class_analysis_refinement_progress(
                 job,
                 progress=0.79,
@@ -71193,6 +71538,9 @@ def _normalize_class_analysis_request(payload: Dict[str, Any]) -> Dict[str, Any]
         request_payload["salad_weight"] = settings.weight
         request_payload["embedding_view_mode"] = "tight_context"
         request_payload["dinov3_pooling"] = "pooler"
+    request_payload["resolved_recipe"] = _class_analysis_resolved_recipe(
+        request_payload
+    )
     return request_payload
 
 

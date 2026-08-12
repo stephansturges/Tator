@@ -1010,6 +1010,7 @@ from utils.cradio_embedding import (
     CRADIO_DEFAULT_MODEL,
     CRADIO_SUPPORTED_MODELS,
     cradio_capabilities,
+    cradio_runtime_identity,
     encode_cradio_images,
     load_cradio_backbone,
     normalize_cradio_model,
@@ -16455,7 +16456,9 @@ CLASS_ANALYSIS_CACHE_ROOT = Path(
     os.environ.get("CLASS_ANALYSIS_CACHE_ROOT", str(CLASS_ANALYSIS_ROOT / "cache"))
 )
 _init_storage_root(CLASS_ANALYSIS_CACHE_ROOT)
-CLASS_ANALYSIS_CACHE_VERSION = "class-analysis-v3-image-packs"
+CLASS_ANALYSIS_CACHE_VERSION = "class-analysis-v4-object-addressable-image-chunks"
+CLASS_ANALYSIS_ENCODER_IDENTITY_SCHEMA = "class-analysis-encoder-identity-v1"
+CLASS_ANALYSIS_UNRESOLVED_RUNTIME_EPOCH = uuid.uuid4().hex
 CLASS_ANALYSIS_RESUME_CHECKPOINT_SCHEMA = (
     "class-analysis-embedding-checkpoint-v1"
 )
@@ -17210,6 +17213,8 @@ AUTO_LABEL_JOBS: Dict[str, AutoLabelJob] = {}
 AUTO_LABEL_JOBS_LOCK = threading.Lock()
 CLASS_ANALYSIS_JOBS: Dict[str, ClassAnalysisJob] = {}
 CLASS_ANALYSIS_JOBS_LOCK = threading.Lock()
+CLASS_ANALYSIS_EMBEDDING_FLIGHTS_LOCK = threading.Lock()
+CLASS_ANALYSIS_EMBEDDING_FLIGHTS: Dict[str, threading.Lock] = {}
 CLASS_ANALYSIS_THUMBNAIL_GENERATION_LOCKS = tuple(
     threading.Lock() for _ in range(CLASS_ANALYSIS_THUMBNAIL_GENERATION_LOCK_COUNT)
 )
@@ -43096,20 +43101,144 @@ def _class_analysis_dual_bbox_pair_resolution_record(
     }
 
 
+def _class_analysis_embedding_head_cache_identity(
+    head: Mapping[str, Any],
+) -> Dict[str, Any]:
+    """Describe every feature-producing input that affects cached values."""
+
+    encoder_type = str(head.get("encoder_type") or "dinov3").strip().lower()
+    identity: Dict[str, Any] = {
+        "schema": CLASS_ANALYSIS_ENCODER_IDENTITY_SCHEMA,
+        "encoder_type": encoder_type,
+        "encoder_model": str(
+            head.get("encoder_model") or head.get("clip_model") or ""
+        ).strip(),
+        "normalize_embeddings": bool(head.get("normalize_embeddings", True)),
+        "dinov3_pooling": _embedding_normalize_dinov3_pooling(
+            head.get("dinov3_pooling")
+        ),
+        "cradio_pooling": normalize_cradio_pooling(head.get("cradio_pooling")),
+        "embedding_aggregation": _embedding_normalize_aggregation(
+            head.get("embedding_aggregation")
+        ),
+        "embedding_salad_head_id": str(
+            head.get("embedding_salad_head_id") or ""
+        ).strip(),
+        "embedding_salad_training_fingerprint": str(
+            head.get("embedding_salad_training_fingerprint") or ""
+        ),
+        "salad_settings": {
+            key: head.get(key)
+            for key in (
+                "salad_preset",
+                "salad_num_clusters",
+                "salad_cluster_dim",
+                "salad_token_dim",
+                "salad_hidden_dim",
+                "salad_dropout",
+                "salad_sinkhorn_iters",
+                "salad_sinkhorn_reg",
+                "salad_epochs",
+                "salad_batch_size",
+                "salad_max_train_objects",
+                "salad_token_budget_mb",
+                "salad_weight",
+                "salad_learning_rate",
+                "salad_weight_decay",
+                "salad_temperature",
+            )
+            if head.get(key) is not None
+        },
+    }
+    if encoder_type == "cradio":
+        runtime = cradio_runtime_identity(
+            identity["encoder_model"],
+            requested_backend=head.get("cradio_backend"),
+            pooling=identity["cradio_pooling"],
+            output_mode=str(
+                head.get("cradio_output_mode") or "summary_and_spatial"
+            ),
+        )
+        cache_runtime = {
+            key: runtime.get(key)
+            for key in (
+                "schema",
+                "model",
+                "requested_backend",
+                "resolved_backend",
+                "dtype",
+                "transport",
+                "implementation_abi",
+                "input_size",
+                "output_mode",
+                "checkpoint_sha256",
+                "checkpoint_bytes",
+                "persistent_cache_safe",
+            )
+        }
+        if not bool(runtime.get("persistent_cache_safe")):
+            cache_runtime["process_epoch"] = CLASS_ANALYSIS_UNRESOLVED_RUNTIME_EPOCH
+        identity["runtime"] = cache_runtime
+    return identity
+
+
+def _class_analysis_encoder_runtime_metadata(
+    head: Mapping[str, Any],
+) -> Dict[str, Any]:
+    encoder_type = str(head.get("encoder_type") or "dinov3").strip().lower()
+    if encoder_type == "cradio":
+        return cradio_runtime_identity(
+            head.get("encoder_model") or head.get("clip_model"),
+            requested_backend=head.get("cradio_backend"),
+            pooling=head.get("cradio_pooling"),
+            output_mode=str(
+                head.get("cradio_output_mode") or "summary_and_spatial"
+            ),
+        )
+    return {
+        "schema": CLASS_ANALYSIS_ENCODER_IDENTITY_SCHEMA,
+        "model": str(
+            head.get("encoder_model") or head.get("clip_model") or ""
+        ),
+        "resolved_backend": (
+            str(dinov3_model_device or "unresolved")
+            if encoder_type == "dinov3"
+            else "torch"
+        ),
+        "pooling": str(head.get("dinov3_pooling") or ""),
+        "persistent_cache_safe": True,
+    }
+
+
+def _class_analysis_image_pack_group_key(
+    image_sha256: str,
+    records: Sequence[Mapping[str, Any]],
+) -> str:
+    """Address one image chunk without binding it to mutable crop geometry."""
+
+    slots: List[Any] = []
+    for fallback_index, record in enumerate(records):
+        slot = record.get("label_line_index")
+        if slot is None:
+            slot = record.get("image_row_index")
+        if slot is None:
+            slot = fallback_index
+        slots.append(slot)
+    return _class_analysis_cache_digest(
+        {
+            "version": CLASS_ANALYSIS_CACHE_VERSION,
+            "image_sha256": str(image_sha256 or "").lower(),
+            "annotation_slots": slots,
+        }
+    )
+
+
 def _class_analysis_image_pack_path(image_pack_key: str, head: Mapping[str, Any]) -> Path:
     safe_key = re.sub(r"[^a-fA-F0-9]", "", str(image_pack_key or ""))[:64]
     if not safe_key:
         safe_key = hashlib.sha256(str(image_pack_key or "empty").encode("utf-8")).hexdigest()
     head_key = _class_analysis_cache_digest(
-        {
-            "version": CLASS_ANALYSIS_CACHE_VERSION,
-            "encoder_type": str(head.get("encoder_type") or ""),
-            "encoder_model": str(head.get("encoder_model") or head.get("clip_model") or ""),
-            "dinov3_pooling": str(head.get("dinov3_pooling") or ""),
-            "cradio_pooling": str(head.get("cradio_pooling") or ""),
-            "embedding_aggregation": str(head.get("embedding_aggregation") or ""),
-            "normalize_embeddings": bool(head.get("normalize_embeddings", True)),
-        }
+        _class_analysis_embedding_head_cache_identity(head)
     )[:20]
     return CLASS_ANALYSIS_CACHE_ROOT / "image_packs" / safe_key[:2] / f"{safe_key}-{head_key}.npz"
 
@@ -43118,13 +43247,22 @@ def _class_analysis_load_image_pack(
     image_pack_key: str,
     head: Mapping[str, Any],
     object_keys: Sequence[str],
-) -> Optional[List[np.ndarray]]:
+    *,
+    allow_partial: bool = False,
+    diagnostics: Optional[Dict[str, Any]] = None,
+) -> Optional[List[Optional[np.ndarray]]]:
+    def note(**values: Any) -> None:
+        if diagnostics is not None:
+            diagnostics.update(values)
+
     cache_root = _class_analysis_cache_storage_root(create=False)
     if cache_root is None:
+        note(status="cache_unavailable", bytes_read=0)
         return None
     path = _class_analysis_image_pack_path(image_pack_key, head)
     safe_path = _safe_existing_regular_file_within_root_impl(path, cache_root)
     if safe_path is None:
+        note(status="cold", bytes_read=0)
         return None
     opened_identity: Optional[Tuple[int, int]] = None
     try:
@@ -43156,16 +43294,17 @@ def _class_analysis_load_image_pack(
             version_header = headers["version"]
             keys_header = headers["object_keys"]
             embeddings_header = headers["embeddings"]
+            stored_count = int(keys_header["shape"][0]) if len(keys_header["shape"]) == 1 else -1
             if (
                 version_header["shape"] != (1,)
                 or version_header["dtype"].kind not in {"U", "S"}
                 or int(version_header["declared_bytes"]) > 4096
-                or keys_header["shape"] != (len(requested_keys),)
+                or stored_count < 0
                 or keys_header["dtype"].kind not in {"U", "S"}
                 or int(keys_header["declared_bytes"])
                 > CLASS_ANALYSIS_IMAGE_PACK_MAX_METADATA_BYTES
                 or len(embeddings_header["shape"]) != 2
-                or embeddings_header["shape"][0] != len(requested_keys)
+                or embeddings_header["shape"][0] != stored_count
                 or embeddings_header["shape"][1] <= 0
                 or embeddings_header["dtype"] != np.dtype(np.float32)
             ):
@@ -43183,12 +43322,12 @@ def _class_analysis_load_image_pack(
             if (
                 version_array.shape != (1,)
                 or version_array.dtype.kind not in {"U", "S"}
-                or key_array.shape != (len(requested_keys),)
+                or key_array.shape != (stored_count,)
                 or key_array.dtype.kind not in {"U", "S"}
                 or embeddings.shape != embeddings_header["shape"]
                 or embeddings.dtype != np.dtype(np.float32)
                 or version != CLASS_ANALYSIS_CACHE_VERSION
-                or stored_keys != requested_keys
+                or len(set(stored_keys)) != len(stored_keys)
                 or not _class_analysis_array_all_finite_chunked(embeddings)
             ):
                 raise ValueError("class_analysis_image_pack_payload_invalid")
@@ -43200,8 +43339,29 @@ def _class_analysis_load_image_pack(
                 os.utime(handle.fileno(), None)
             except OSError:
                 pass
-        return [embeddings[idx].astype(np.float32, copy=False) for idx in range(embeddings.shape[0])]
-    except Exception:
+        stored_by_key = {
+            key: embeddings[idx].astype(np.float32, copy=False)
+            for idx, key in enumerate(stored_keys)
+        }
+        resolved = [stored_by_key.get(key) for key in requested_keys]
+        hit_count = sum(value is not None for value in resolved)
+        note(
+            status=(
+                "full_hit"
+                if hit_count == len(requested_keys)
+                else "object_changed"
+                if hit_count > 0
+                else "object_set_changed"
+            ),
+            hits=hit_count,
+            misses=max(0, len(requested_keys) - hit_count),
+            bytes_read=int(safe_path.stat().st_size),
+        )
+        if not allow_partial and hit_count != len(requested_keys):
+            return None
+        return resolved
+    except Exception as exc:
+        note(status="invalid", error=str(exc), bytes_read=0)
         _class_analysis_remove_disposable_if_same_inode(
             safe_path,
             opened_identity,
@@ -55056,10 +55216,8 @@ def _class_analysis_embedding_record_digest(
             json.dumps(
                 {
                     "row": int(row_index),
-                    "point_id": str(record.get("point_id") or ""),
-                    "review_object_key": str(
-                        record.get("review_object_key") or ""
-                    ),
+                    "source_key": str(record.get("source_key") or ""),
+                    "source_id": str(record.get("source_id") or ""),
                     "split": str(record.get("split") or ""),
                     "image_relpath": str(
                         record.get("image_relpath") or ""
@@ -55069,8 +55227,6 @@ def _class_analysis_embedding_record_digest(
                         or record.get("image_sha256")
                         or ""
                     ).lower(),
-                    "class_id": int(record.get("class_id") or 0),
-                    "class_name": str(record.get("class_name") or ""),
                     "bbox_float64_hex": bbox,
                     "crop_cache_key": str(
                         record.get("crop_cache_key") or ""
@@ -55093,15 +55249,8 @@ def _class_analysis_embedding_recipe_digest(
     return _class_analysis_cache_digest(
         {
             "cache_version": CLASS_ANALYSIS_CACHE_VERSION,
-            "encoder_type": str(head.get("encoder_type") or ""),
-            "encoder_model": str(head.get("encoder_model") or ""),
-            "normalize_embeddings": bool(
-                head.get("normalize_embeddings", True)
-            ),
-            "dinov3_pooling": str(head.get("dinov3_pooling") or ""),
-            "cradio_pooling": str(head.get("cradio_pooling") or ""),
-            "embedding_aggregation": str(
-                head.get("embedding_aggregation") or ""
+            "encoder_identity": _class_analysis_embedding_head_cache_identity(
+                head
             ),
             "crop_mode": str(request.get("crop_mode") or ""),
             "padding_ratio": float(request.get("padding_ratio") or 0.0),
@@ -55914,30 +56063,11 @@ def _class_analysis_copy_file_within_roots(
 
 
 def _class_analysis_embedding_cache_key(crop_cache_key: str, head: Dict[str, Any]) -> str:
-    encoder_type = str(head.get("encoder_type") or "dinov3").strip().lower()
-    encoder_model = str(head.get("encoder_model") or head.get("clip_model") or "").strip()
     return _class_analysis_cache_digest(
         {
             "version": CLASS_ANALYSIS_CACHE_VERSION,
             "crop_key": str(crop_cache_key or ""),
-            "encoder_type": encoder_type,
-            "encoder_model": encoder_model,
-            "normalize_embeddings": bool(head.get("normalize_embeddings")),
-            "dinov3_pooling": _embedding_normalize_dinov3_pooling(head.get("dinov3_pooling")),
-            "cradio_pooling": normalize_cradio_pooling(head.get("cradio_pooling")),
-            "embedding_aggregation": _embedding_normalize_aggregation(head.get("embedding_aggregation")),
-            "embedding_salad_head_id": str(head.get("embedding_salad_head_id") or "").strip(),
-            "embedding_salad_training_fingerprint": str(
-                head.get("embedding_salad_training_fingerprint") or ""
-            ),
-            "salad_settings": (
-                class_analysis_salad_settings(head).to_dict()
-                if _embedding_normalize_aggregation(
-                    head.get("embedding_aggregation")
-                )
-                == CLASS_ANALYSIS_SAM3_SALAD_FUSION_SCHEMA
-                else None
-            ),
+            "head": _class_analysis_embedding_head_cache_identity(head),
         }
     )
 
@@ -56776,6 +56906,7 @@ def _class_analysis_publish_cache_status(
     errors: int = 0,
     total: int = 0,
     checkpoint_hit: bool = False,
+    details: Optional[Mapping[str, Any]] = None,
 ) -> None:
     """Publish cache provenance while the caller holds the jobs lock."""
 
@@ -56790,12 +56921,15 @@ def _class_analysis_publish_cache_status(
         return
     components = dict(current.get("components") or {})
     safe_component = str(component or "features").strip() or "features"
-    components[safe_component] = {
+    component_status = {
         "hits": max(0, int(hits or 0)),
         "misses": max(0, int(misses or 0)),
         "errors": max(0, int(errors or 0)),
         "total": max(0, int(total or 0)),
     }
+    if details:
+        component_status.update(copy.deepcopy(dict(details)))
+    components[safe_component] = component_status
     aggregate_hits = sum(int(item.get("hits") or 0) for item in components.values())
     aggregate_misses = sum(int(item.get("misses") or 0) for item in components.values())
     aggregate_errors = sum(int(item.get("errors") or 0) for item in components.values())
@@ -57716,7 +57850,79 @@ def _class_analysis_stream_encode_records(
     head: Dict[str, Any],
     batch_size: int,
     out_dir: Path,
-    cache_stats: Optional[Dict[str, int]] = None,
+    cache_stats: Optional[Dict[str, Any]] = None,
+    progress_start: float = 0.18,
+    progress_end: float = 0.70,
+) -> np.memmap:
+    """Single-flight wrapper for one exact feature and crop recipe.
+
+    Waiting jobs do not preload a second model or encode duplicate crops. Once
+    the active producer releases the lock, the waiter rescans the durable cache
+    inside the locked implementation before doing any inference.
+    """
+
+    flight_key = _class_analysis_cache_digest(
+        {
+            "recipe": _class_analysis_embedding_recipe_digest(payload, head),
+            "encoder": _class_analysis_embedding_head_cache_identity(head),
+        }
+    )
+    with CLASS_ANALYSIS_EMBEDDING_FLIGHTS_LOCK:
+        flight = CLASS_ANALYSIS_EMBEDDING_FLIGHTS.setdefault(
+            flight_key,
+            threading.Lock(),
+        )
+    waited = False
+    while not flight.acquire(timeout=0.75):
+        waited = True
+        if job.cancel_event.is_set():
+            raise RuntimeError("cancelled")
+        _class_analysis_track_job_memory(job)
+        with CLASS_ANALYSIS_JOBS_LOCK:
+            _class_analysis_update(
+                job,
+                progress=progress_start,
+                message=(
+                    "Waiting for the matching feature run; cached objects "
+                    "will be reused as soon as it completes ..."
+                ),
+                phase_id="features",
+                phase_label="Waiting for shared feature extraction",
+            )
+    try:
+        if waited:
+            with CLASS_ANALYSIS_JOBS_LOCK:
+                _class_analysis_update(
+                    job,
+                    progress=progress_start,
+                    message="Shared feature run completed; checking its cache ...",
+                    phase_id="features",
+                    phase_label="Checking newly cached object descriptions",
+                )
+        return _class_analysis_stream_encode_records_locked(
+            records,
+            payload,
+            job=job,
+            head=head,
+            batch_size=batch_size,
+            out_dir=out_dir,
+            cache_stats=cache_stats,
+            progress_start=progress_start,
+            progress_end=progress_end,
+        )
+    finally:
+        flight.release()
+
+
+def _class_analysis_stream_encode_records_locked(
+    records: Sequence[Dict[str, Any]],
+    payload: Mapping[str, Any],
+    *,
+    job: ClassAnalysisJob,
+    head: Dict[str, Any],
+    batch_size: int,
+    out_dir: Path,
+    cache_stats: Optional[Dict[str, Any]] = None,
     progress_start: float = 0.18,
     progress_end: float = 0.70,
 ) -> np.memmap:
@@ -57734,6 +57940,7 @@ def _class_analysis_stream_encode_records(
         head.get("encoder_model") or head.get("clip_model") or ""
     ).strip()
     encoder_label = _class_analysis_encoder_display_name(encoder_type, encoder_model)
+    runtime_identity = _class_analysis_encoder_runtime_metadata(head)
     crop_mode = str(payload.get("crop_mode") or "padded_square").strip().lower()
     padding_ratio = _coerce_float(
         payload.get("padding_ratio"),
@@ -57803,6 +58010,9 @@ def _class_analysis_stream_encode_records(
     cache_hits = 0
     cache_misses = 0
     cache_errors = 0
+    cache_bytes_read = 0
+    cache_bytes_written = 0
+    cache_miss_reasons: Dict[str, int] = defaultdict(int)
     encoded = 0
     completed = 0
     started_at = time.time()
@@ -57878,14 +58088,25 @@ def _class_analysis_stream_encode_records(
                 "peak_worker_rss_bytes": peak_worker,
             },
         }
+        component_runtime = {
+            **runtime_identity,
+            "batch_size": resolved_batch,
+            "object_count": total,
+            "encoded_objects": encoded,
+            "completed_objects": completed,
+            "objects_per_second": runtime["objects_per_second"],
+        }
         with CLASS_ANALYSIS_JOBS_LOCK:
+            components = dict((job.runtime or {}).get("feature_components") or {})
+            components[encoder_label] = component_runtime
             job.runtime = {
                 **dict(job.runtime or {}),
                 **runtime,
+                "feature_components": components,
             }
 
     def write_completed_pack(pack_key: str) -> None:
-        nonlocal cache_errors
+        nonlocal cache_errors, cache_bytes_written
         indices = pack_indices.get(pack_key) or []
         if (
             not pack_key
@@ -57904,6 +58125,13 @@ def _class_analysis_stream_encode_records(
             [np.asarray(feature_store[idx], dtype=np.float32) for idx in indices],
         ):
             cache_errors += 1
+        else:
+            try:
+                cache_bytes_written += int(
+                    _class_analysis_image_pack_path(pack_key, head).stat().st_size
+                )
+            except OSError:
+                pass
         completed_by_pack[pack_key] = -len(indices)
 
     def encode_prepared_batch(
@@ -58010,33 +58238,108 @@ def _class_analysis_stream_encode_records(
         object_keys = [
             str(records[idx].get("crop_cache_key") or "") for idx in indices
         ]
+        pack_diagnostics: Dict[str, Any] = {}
         cached_pack = (
-            _class_analysis_load_image_pack(pack_key, head, object_keys)
+            _class_analysis_load_image_pack(
+                pack_key,
+                head,
+                object_keys,
+                allow_partial=True,
+                diagnostics=pack_diagnostics,
+            )
             if pack_key
             else None
         )
+        cache_bytes_read += int(pack_diagnostics.get("bytes_read") or 0)
+        missing_indices: List[int] = []
         if cached_pack is not None and len(cached_pack) == len(indices):
-            cached_matrix = np.stack(cached_pack, axis=0).astype(
-                np.float32,
-                copy=False,
-            )
-            store = ensure_store(cached_matrix.shape[1])
-            store[np.asarray(indices, dtype=np.int64)] = cached_matrix
-            for record_idx in indices:
+            for record_idx, cached_embedding in zip(indices, cached_pack):
+                if cached_embedding is None:
+                    missing_indices.append(record_idx)
+                    continue
+                cached_array = np.asarray(cached_embedding, dtype=np.float32)
+                store = ensure_store(int(cached_array.shape[0]))
+                store[record_idx] = cached_array
                 records[record_idx]["crop_cache_reused"] = True
-            cache_hits += len(indices)
-            completed += len(indices)
-            completed_by_pack[pack_key] = -len(indices)
+                cache_hits += 1
+                completed += 1
+                completed_by_pack[pack_key] += 1
         else:
-            cache_misses += len(indices)
-            for start in range(0, len(indices), resolved_batch):
+            missing_indices = list(indices)
+        if missing_indices:
+            reason = str(pack_diagnostics.get("status") or "unaddressable")
+            cache_miss_reasons[reason] += len(missing_indices)
+            cache_misses += len(missing_indices)
+            for start in range(0, len(missing_indices), resolved_batch):
                 missing_segments.append(
                     (
                         _image_path,
                         pack_key,
-                        list(indices[start : start + resolved_batch]),
+                        list(missing_indices[start : start + resolved_batch]),
                     )
                 )
+        elif pack_key:
+            completed_by_pack[pack_key] = -len(indices)
+
+    cache_details = {
+        "schema": CLASS_ANALYSIS_CACHE_VERSION,
+        "miss_reasons": dict(cache_miss_reasons),
+        "bytes_read": int(cache_bytes_read),
+        "bytes_written": 0,
+        "runtime": runtime_identity,
+    }
+    with CLASS_ANALYSIS_JOBS_LOCK:
+        _class_analysis_publish_cache_status(
+            job,
+            encoder_label,
+            hits=cache_hits,
+            misses=cache_misses,
+            errors=cache_errors,
+            total=total,
+            details=cache_details,
+        )
+        if cache_hits >= total:
+            _class_analysis_update(
+                job,
+                progress=progress_end,
+                message=(
+                    f"Cache hit: reusing all {total} {encoder_label} object "
+                    "descriptions; no feature inference is required."
+                ),
+                phase_id="features",
+                phase_label="Reusing cached object descriptions",
+                completed_units=total,
+                total_units=total,
+                active_component=encoder_type,
+            )
+        elif cache_hits:
+            _class_analysis_update(
+                job,
+                progress=progress_start,
+                message=(
+                    f"Cache hit for {cache_hits}/{total} objects; encoding "
+                    f"only {cache_misses} changed or uncached objects ..."
+                ),
+                phase_id="features",
+                phase_label="Reusing cached object descriptions",
+                completed_units=cache_hits,
+                total_units=total,
+                active_component=encoder_type,
+            )
+        else:
+            _class_analysis_update(
+                job,
+                progress=progress_start,
+                message=(
+                    f"No reusable {encoder_label} object descriptions were "
+                    "found; starting feature inference ..."
+                ),
+                phase_id="features",
+                phase_label="Describing each object",
+                completed_units=0,
+                total_units=total,
+                active_component=encoder_type,
+            )
 
     batch_plans: List[List[Tuple[str, str, List[int]]]] = []
     current_plan: List[Tuple[str, str, List[int]]] = []
@@ -58197,6 +58500,9 @@ def _class_analysis_stream_encode_records(
                 "misses": int(cache_misses),
                 "errors": int(cache_errors),
                 "total": int(total),
+                "miss_reasons": dict(cache_miss_reasons),
+                "bytes_read": int(cache_bytes_read),
+                "bytes_written": int(cache_bytes_written),
             }
         )
     with CLASS_ANALYSIS_JOBS_LOCK:
@@ -58207,6 +58513,13 @@ def _class_analysis_stream_encode_records(
             misses=cache_misses,
             errors=cache_errors,
             total=total,
+            details={
+                "schema": CLASS_ANALYSIS_CACHE_VERSION,
+                "miss_reasons": dict(cache_miss_reasons),
+                "bytes_read": int(cache_bytes_read),
+                "bytes_written": int(cache_bytes_written),
+                "runtime": runtime_identity,
+            },
         )
     return feature_store
 
@@ -58539,12 +58852,9 @@ def _class_analysis_collect_records(
                         **capture_metadata,
                     }
                 )
-            image_pack_key = _class_analysis_cache_digest(
-                {
-                    "version": CLASS_ANALYSIS_CACHE_VERSION,
-                    "image_sha256": image_sha256,
-                    "object_keys": [record["crop_cache_key"] for record in prepared_records],
-                }
+            image_pack_key = _class_analysis_image_pack_group_key(
+                image_sha256,
+                prepared_records,
             )
             for record in prepared_records:
                 record["image_pack_key"] = image_pack_key
@@ -58652,14 +58962,9 @@ def _class_analysis_collect_records(
                 )
             ].append(record)
         for (_image_path, image_sha256), group in selected_groups.items():
-            image_pack_key = _class_analysis_cache_digest(
-                {
-                    "version": CLASS_ANALYSIS_CACHE_VERSION,
-                    "image_sha256": image_sha256,
-                    "object_keys": [
-                        str(record.get("crop_cache_key") or "") for record in group
-                    ],
-                }
+            image_pack_key = _class_analysis_image_pack_group_key(
+                image_sha256,
+                group,
             )
             for record in group:
                 record["image_pack_key"] = image_pack_key

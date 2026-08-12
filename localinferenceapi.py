@@ -40925,7 +40925,7 @@ def _class_analysis_resolved_recipe(payload: Mapping[str, Any]) -> Dict[str, Any
     phase_specs.append(("features", "Describing each object", label))
     if feature_mode != "single_backbone":
         phase_specs.append(("fusion", "Combining feature branches", f"{total_dimensions}-D representation"))
-    phase_specs.append(("ranking", "Finding likely labeling inconsistencies", ", ".join(ranking_signals)))
+    phase_specs.append(("ranking", "Testing labels against class structure", ", ".join(ranking_signals)))
     phase_specs.append(("projection", f"Building the {projection.upper()} map", f"{total_dimensions}-D input"))
     if refinement_enabled:
         phase_specs.append(("refinement", "Building spatial evidence", "DINO spatial tokens and TokenCut overlays"))
@@ -41083,9 +41083,17 @@ def _class_analysis_quality_preflight(payload: Mapping[str, Any]) -> Dict[str, A
         "resolved_recipe": resolved_recipe,
         "progress_phases": list(resolved_recipe.get("progress_phases") or []),
         "algorithm_plan": {
-            "quality": "all_object_exact" if resolved_policy == "full" else "streaming_memmap",
+            "quality": (
+                "all_object_in_memory_with_bounded_superlinear_models"
+                if resolved_policy == "full"
+                else "streaming_memmap"
+            ),
             "projection": "selected_full_projection" if resolved_policy == "full" else "incremental_or_landmark",
-            "neighbors": "blocked_exact_all_reference" if resolved_policy == "full" else "low_memory_ann_with_exact_fallback",
+            "neighbors": (
+                "exact_below_ceiling_then_ann_all_query"
+                if resolved_policy == "full"
+                else "low_memory_ann_with_exact_fallback"
+            ),
         },
     }
 
@@ -41285,7 +41293,7 @@ def _class_analysis_capabilities() -> Dict[str, Any]:
             "minimum_review_fraction": 0.01,
             "maximum_review_fraction": 0.25,
             "never_aborts_for_configured_budget": True,
-            "full_mode": "all_object_exact_with_preflight_warning",
+            "full_mode": "all_objects_scored_in_memory_with_bounded_superlinear_models",
             "budgeted_mode": "one_run_memmap_streaming_ann_nystroem",
             "low_detail_min_side_px": QUALITY_LOW_DETAIL_MIN_SIDE_PX,
         },
@@ -57288,6 +57296,46 @@ def _class_analysis_record_job_memory(
     return _class_analysis_track_job_memory(job, current=current)
 
 
+def _class_analysis_publish_quality_progress(
+    job: ClassAnalysisJob,
+    *,
+    fraction: float,
+    message: str,
+    record_count: int,
+    execution_metadata: Optional[Mapping[str, Any]] = None,
+) -> None:
+    """Publish truthful scoring subprogress plus a live memory heartbeat."""
+
+    safe_fraction = max(0.0, min(1.0, float(fraction)))
+    current_memory = _class_analysis_memory_snapshot()
+    with CLASS_ANALYSIS_JOBS_LOCK:
+        _class_analysis_track_job_memory(job, current=current_memory)
+        job.runtime = {
+            **dict(job.runtime or {}),
+            "backend": "CPU class-structure scoring",
+            "view_count": 0,
+            "objects_per_second": 0.0,
+            "memory": dict(current_memory),
+            "quality_scoring": {
+                **json_sanitize(dict(execution_metadata or {})),
+                "fraction": safe_fraction,
+                "message": str(message or ""),
+                "record_count": max(0, int(record_count)),
+            },
+        }
+        _class_analysis_update(
+            job,
+            progress=0.78 + 0.04 * safe_fraction,
+            message=str(message or "Scoring review candidates ..."),
+            phase_id="ranking",
+            phase_label="Testing labels against class structure",
+            phase_detail=str(message or "Scoring review candidates ..."),
+            completed_units=int(round(safe_fraction * max(0, int(record_count)))),
+            total_units=max(0, int(record_count)),
+            active_component="quality_scoring",
+        )
+
+
 def _class_analysis_embed_publication_memory_metrics(
     result: Dict[str, Any],
     metrics: Mapping[str, int],
@@ -71051,6 +71099,29 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
         quality_rows: List[Dict[str, Any]] = []
         quality_review_ids: List[str] = []
         quality_execution: Dict[str, Any] = {}
+        quality_progress_last_at = 0.0
+        quality_progress_last_stage = ""
+
+        def publish_quality_progress(fraction: float, message: str) -> None:
+            nonlocal quality_progress_last_at, quality_progress_last_stage
+            now = time.monotonic()
+            safe_fraction = max(0.0, min(1.0, float(fraction)))
+            stage = str(message or "").partition(":")[0].strip()
+            if (
+                safe_fraction < 1.0
+                and stage == quality_progress_last_stage
+                and now - quality_progress_last_at < 0.5
+            ):
+                return
+            quality_progress_last_at = now
+            quality_progress_last_stage = stage
+            _class_analysis_publish_quality_progress(
+                job,
+                fraction=safe_fraction,
+                message=message,
+                record_count=len(records),
+                execution_metadata=quality_execution,
+            )
         cradio_quality_features: Optional[np.ndarray] = None
         quality_branch_runtime: Dict[str, Any] = {
             "recipe": quality_recipe_id,
@@ -71121,6 +71192,10 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
             THOROUGH_QUALITY_RECIPE,
             PRECISE_COMPACT_RECIPE,
         } or custom_quality_scoring_enabled:
+            publish_quality_progress(
+                0.0,
+                "Preparing class-structure scoring ...",
+            )
             analysis_embeddings, quality_rows, quality_review_ids = (
                 score_quality_records(
                     records,
@@ -71153,11 +71228,7 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
                     ),
                     execution_metadata=quality_execution,
                     cancel_callback=job.cancel_event.is_set,
-                    progress_callback=lambda fraction, message: _class_analysis_update(
-                        job,
-                        progress=0.78 + 0.04 * max(0.0, min(1.0, float(fraction))),
-                        message=message,
-                    ),
+                    progress_callback=publish_quality_progress,
                 )
             )
         projection_uses_merged_features = bool(quality_rows)

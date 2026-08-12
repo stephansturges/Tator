@@ -16459,6 +16459,7 @@ _init_storage_root(CLASS_ANALYSIS_CACHE_ROOT)
 CLASS_ANALYSIS_CACHE_VERSION = "class-analysis-v4-object-addressable-image-chunks"
 CLASS_ANALYSIS_ENCODER_IDENTITY_SCHEMA = "class-analysis-encoder-identity-v1"
 CLASS_ANALYSIS_UNRESOLVED_RUNTIME_EPOCH = uuid.uuid4().hex
+CLASS_ANALYSIS_CRADIO_BATCH_POLICY = "mlx-so400m-bf16-native-v1"
 CLASS_ANALYSIS_RESUME_CHECKPOINT_SCHEMA = (
     "class-analysis-embedding-checkpoint-v1"
 )
@@ -41146,6 +41147,18 @@ def _class_analysis_capabilities() -> Dict[str, Any]:
         "cradio_pooling_modes": ["summary", "spatial_mean", "summary_spatial_concat"],
         "default_cradio_pooling": "summary",
         "cradio_backend": _public_cradio_backend_capabilities(),
+        "cradio_execution": {
+            "batch_policy": CLASS_ANALYSIS_CRADIO_BATCH_POLICY,
+            "default_policy": "auto",
+            "manual_override_policy": "manual",
+            "native_input_size": True,
+            "compiled_mlx_default": True,
+            "so400m_bf16_batches": {
+                "up_to_352_px": 12,
+                "up_to_448_px": 8,
+                "above_448_px": 4,
+            },
+        },
         "dinov3_backend": mlx_dinov3_status(CLASS_ANALYSIS_DEFAULT_DINOV3_MODEL).to_dict(),
         "projection_methods": projection_methods,
         "pca_projection_modes": list(CLASS_ANALYSIS_PCA_PROJECTION_MODES),
@@ -43190,7 +43203,7 @@ def _class_analysis_encoder_runtime_metadata(
 ) -> Dict[str, Any]:
     encoder_type = str(head.get("encoder_type") or "dinov3").strip().lower()
     if encoder_type == "cradio":
-        return cradio_runtime_identity(
+        runtime = cradio_runtime_identity(
             head.get("encoder_model") or head.get("clip_model"),
             requested_backend=head.get("cradio_backend"),
             pooling=head.get("cradio_pooling"),
@@ -43198,6 +43211,8 @@ def _class_analysis_encoder_runtime_metadata(
                 head.get("cradio_output_mode") or "summary_and_spatial"
             ),
         )
+        runtime.pop("checkpoint_path", None)
+        return runtime
     return {
         "schema": CLASS_ANALYSIS_ENCODER_IDENTITY_SCHEMA,
         "model": str(
@@ -43210,6 +43225,61 @@ def _class_analysis_encoder_runtime_metadata(
         ),
         "pooling": str(head.get("dinov3_pooling") or ""),
         "persistent_cache_safe": True,
+    }
+
+
+def _class_analysis_feature_batch_plan(
+    payload: Mapping[str, Any],
+    head: Mapping[str, Any],
+) -> Dict[str, Any]:
+    """Resolve a measured default while preserving an explicit expert override."""
+
+    policy = str(payload.get("feature_batch_policy") or "auto").strip().lower()
+    if policy not in {"auto", "manual"}:
+        policy = "auto"
+    if policy == "manual":
+        return {
+            "policy": "manual",
+            "batch_size": min(
+                128,
+                _coerce_int(payload.get("batch_size"), 8, minimum=1),
+            ),
+            "reason": "explicit_request",
+        }
+
+    encoder_type = str(head.get("encoder_type") or "dinov3").strip().lower()
+    if encoder_type != "cradio":
+        return {
+            "policy": "encoder_default",
+            "batch_size": 64,
+            "reason": "non_cradio_default",
+        }
+
+    runtime = _class_analysis_encoder_runtime_metadata(head)
+    if str(runtime.get("resolved_backend") or "") != "mlx":
+        return {
+            "policy": "torch_conservative",
+            "batch_size": 4,
+            "reason": "cradio_torch_fallback",
+        }
+    canonical_size = min(
+        1024,
+        _coerce_int(payload.get("canonical_size"), 336, minimum=64),
+    )
+    if canonical_size <= 352:
+        batch_size = 12
+    elif canonical_size <= 448:
+        batch_size = 8
+    else:
+        batch_size = 4
+    if "radiov4-h" in str(runtime.get("model") or "").lower():
+        batch_size = max(1, batch_size // 2)
+    return {
+        "policy": CLASS_ANALYSIS_CRADIO_BATCH_POLICY,
+        "batch_size": batch_size,
+        "reason": "measured_native_mlx_throughput",
+        "canonical_size": canonical_size,
+        "compile_forward": bool(runtime.get("compile_forward")),
     }
 
 
@@ -58094,6 +58164,7 @@ def _class_analysis_stream_encode_records_locked(
         component_runtime = {
             **runtime_identity,
             "batch_size": resolved_batch,
+            "batch_plan": _class_analysis_feature_batch_plan(payload, head),
             "object_count": total,
             "encoded_objects": encoded,
             "completed_objects": completed,
@@ -70424,7 +70495,6 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
             encoder_model = normalize_cradio_model(encoder_model)
         else:
             encoder_model = encoder_model or CLASS_ANALYSIS_DEFAULT_DINOV3_MODEL
-        batch_size = _coerce_int(job.request.get("batch_size"), 64, minimum=1)
         cache_stats: Dict[str, int] = {}
         head = {
             "encoder_type": encoder_type,
@@ -70467,6 +70537,9 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
             head["embedding_salad_training_fingerprint"] = (
                 salad_training_fingerprint
             )
+        batch_size = int(
+            _class_analysis_feature_batch_plan(job.request, head)["batch_size"]
+        )
         work_dir = out_dir / "work"
         embedding_adjustment = _class_analysis_normalize_embedding_adjustment(job.request.get("embedding_adjustment"))
         embeddings, checkpoint_info = _class_analysis_load_embedding_checkpoint(
@@ -71015,14 +71088,21 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
                 "encoder_type": "cradio",
                 "encoder_model": quality_cradio_model,
                 "cradio_pooling": "summary",
+                "cradio_output_mode": "summary_only",
                 "embedding_aggregation": "pooled",
             }
+            quality_batch_size = int(
+                _class_analysis_feature_batch_plan(
+                    quality_request,
+                    quality_head,
+                )["batch_size"]
+            )
             cradio_quality_features = _class_analysis_stream_encode_records(
                 records,
                 quality_request,
                 job=job,
                 head=quality_head,
-                batch_size=batch_size,
+                batch_size=quality_batch_size,
                 out_dir=quality_dir,
                 cache_stats=cache_stats,
                 progress_start=0.73,
@@ -71874,6 +71954,14 @@ def _normalize_class_analysis_request(payload: Dict[str, Any]) -> Dict[str, Any]
     request_payload.setdefault("canonical_size", 336)
     request_payload.setdefault("dinov3_pooling", "pooler")
     request_payload.setdefault("cradio_pooling", "summary")
+    feature_batch_policy = str(
+        request_payload.get("feature_batch_policy") or "auto"
+    ).strip().lower()
+    request_payload["feature_batch_policy"] = (
+        feature_batch_policy
+        if feature_batch_policy in {"auto", "manual"}
+        else "auto"
+    )
     request_payload.setdefault("embedding_aggregation", "pooled")
     request_payload.setdefault("embedding_salad_head_id", "")
     request_payload.setdefault("salad_preset", CLASS_ANALYSIS_SALAD_DEFAULT_PRESET)

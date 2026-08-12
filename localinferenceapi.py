@@ -58600,6 +58600,13 @@ def _class_analysis_collect_records(
         "normalize_embeddings": True,
         "dinov3_pooling": _embedding_normalize_dinov3_pooling(payload.get("dinov3_pooling")),
         "cradio_pooling": normalize_cradio_pooling(payload.get("cradio_pooling")),
+        "cradio_output_mode": (
+            "summary_only"
+            if encoder_type_for_cache == "cradio"
+            and normalize_cradio_pooling(payload.get("cradio_pooling"))
+            == "summary"
+            else "summary_and_spatial"
+        ),
         "embedding_aggregation": _embedding_normalize_aggregation(payload.get("embedding_aggregation")),
         "embedding_salad_head_id": str(payload.get("embedding_salad_head_id") or "").strip(),
     }
@@ -70426,6 +70433,15 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
             ),
             "cradio_pooling": normalize_cradio_pooling(
                 job.request.get("cradio_pooling")
+            ),
+            "cradio_output_mode": (
+                "summary_only"
+                if encoder_type == "cradio"
+                and normalize_cradio_pooling(
+                    job.request.get("cradio_pooling")
+                )
+                == "summary"
+                else "summary_and_spatial"
             ),
             "embedding_aggregation": embedding_aggregation,
             "embedding_salad_head_id": str(

@@ -43174,6 +43174,9 @@ def _class_analysis_embedding_head_cache_identity(
                 "checkpoint_sha256",
                 "checkpoint_bytes",
                 "persistent_cache_safe",
+                "compile_forward",
+                "cider_fusion",
+                "cider_fusion_targets",
             )
         }
         if not bool(runtime.get("persistent_cache_safe")):

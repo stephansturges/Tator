@@ -549,11 +549,21 @@ from services.class_analysis_session_store import (
     SESSION_STORE_FILENAME as CLASS_ANALYSIS_SESSION_STORE_FILENAME,
     SessionStoreError,
     build_class_analysis_session_store,
+    claim_class_analysis_evidence_batch,
+    class_analysis_evidence_progress,
+    complete_class_analysis_evidence_batch,
+    fail_class_analysis_evidence_batch,
+    get_class_analysis_evidence_task,
     get_class_analysis_graph_payload,
+    get_class_analysis_internal_evidence,
     get_class_analysis_point_detail_payload,
     get_class_analysis_point_evidence_payload,
+    get_class_analysis_qwen_context,
     get_class_analysis_review_queue_payload,
+    initialize_class_analysis_evidence_tasks,
+    promote_class_analysis_evidence_task,
     read_session_store_metadata,
+    release_class_analysis_evidence_leases,
 )
 from services.class_analysis_sessions import (
     SessionManifestError as ClassAnalysisSessionManifestError,
@@ -17344,6 +17354,16 @@ def _class_analysis_cache_active_users() -> List[Dict[str, str]]:
                             "status": status or "unknown",
                         }
                     )
+    with _CLASS_ANALYSIS_EVIDENCE_WORKERS_LOCK:
+        for job_id, worker in _CLASS_ANALYSIS_EVIDENCE_WORKERS.items():
+            if worker.is_alive():
+                active.append(
+                    {
+                        "kind": "spatial_evidence",
+                        "job_id": str(job_id),
+                        "status": "running",
+                    }
+                )
     return sorted(active, key=lambda row: (row["kind"], row["job_id"]))
 
 
@@ -17464,10 +17484,47 @@ def get_latest_class_analysis_session() -> Dict[str, Any]:
 
 def get_class_analysis_session_manifest(job_id: str) -> Dict[str, Any]:
     try:
-        return _read_class_analysis_session_manifest(
+        manifest = _read_class_analysis_session_manifest(
             CLASS_ANALYSIS_ROOT,
             job_id,
         )
+        store_path = _class_analysis_session_store_path(job_id)
+        if store_path.exists():
+            progress = class_analysis_evidence_progress(store_path)
+            completed = int(progress.get("completed") or 0)
+            pending = int(progress.get("pending") or 0)
+            processing = int(progress.get("processing") or 0)
+            failed = int(progress.get("failed") or 0)
+            total = int(
+                progress.get("total")
+                or completed + pending + processing + failed
+            )
+            prior = (
+                dict(manifest.get("evidence") or {})
+                if isinstance(manifest.get("evidence"), Mapping)
+                else {}
+            )
+            prior.update(
+                {
+                    "schema": "class-analysis-evidence-progress-v1",
+                    "status": (
+                        "running"
+                        if pending + processing
+                        else "partial_failed"
+                        if failed
+                        else "completed"
+                    ),
+                    "processed": completed,
+                    "total": total,
+                    "pending": pending,
+                    "processing": processing,
+                    "failed": failed,
+                }
+            )
+            manifest["evidence"] = prior
+            if pending + processing:
+                _class_analysis_start_evidence_worker(job_id)
+        return manifest
     except ClassAnalysisSessionManifestError as exc:
         detail = str(exc)
         status_code = (
@@ -17503,18 +17560,34 @@ def get_class_analysis_session_graph(job_id: str, **filters) -> Dict[str, Any]:
 
 
 def get_class_analysis_session_review_queue(job_id: str, **pagination) -> Dict[str, Any]:
-    payload = _class_analysis_session_store_call(
-        get_class_analysis_review_queue_payload,
-        _class_analysis_session_store_path(job_id),
-        **pagination,
-    )
-    items = [
-        dict(item)
-        for item in (payload.get("items") or [])
-        if isinstance(item, Mapping)
-    ]
-    if items:
-        job = _get_class_analysis_job(job_id)
+    try:
+        requested_limit = max(1, min(100, int(pagination.get("limit") or 36)))
+    except (TypeError, ValueError):
+        requested_limit = 36
+    job = _get_class_analysis_job(job_id)
+    store_path = _class_analysis_session_store_path(job_id)
+    visible: List[Dict[str, Any]] = []
+    payload: Dict[str, Any] = {}
+    next_cursor = pagination.get("cursor")
+    for _page_index in range(8):
+        page_params = dict(pagination)
+        page_params["limit"] = max(1, requested_limit - len(visible))
+        page_params["cursor"] = next_cursor
+        page = _class_analysis_session_store_call(
+            get_class_analysis_review_queue_payload,
+            store_path,
+            **page_params,
+        )
+        if not payload:
+            payload = dict(page)
+        items = [
+            dict(item)
+            for item in (page.get("items") or [])
+            if isinstance(item, Mapping)
+        ]
+        if not items:
+            next_cursor = page.get("next_cursor")
+            break
         overlay = _class_analysis_apply_review_dispositions(
             {
                 "summary": {"analysis_job_id": str(job.job_id or job_id)},
@@ -17524,8 +17597,17 @@ def get_class_analysis_session_review_queue(job_id: str, **pagination) -> Dict[s
             job=job,
             point_review_keys=_class_analysis_point_review_keys(items),
         )
-        payload["items"] = list(overlay.get("wrong_class_candidates") or [])
-        payload["returned"] = len(payload["items"])
+        visible.extend(
+            dict(item)
+            for item in (overlay.get("wrong_class_candidates") or [])
+            if isinstance(item, Mapping)
+        )
+        next_cursor = page.get("next_cursor")
+        if len(visible) >= requested_limit or not next_cursor:
+            break
+    payload["items"] = visible[:requested_limit]
+    payload["returned"] = len(payload["items"])
+    payload["next_cursor"] = next_cursor
     return payload
 
 
@@ -17577,6 +17659,47 @@ def _class_analysis_publish_session_manifest(
         created_at=float(job.created_at or time.time()),
         updated_at=float(completion_state.get("updated_at") or time.time()),
     )
+    store_path = out_dir / CLASS_ANALYSIS_SESSION_STORE_FILENAME
+    if store_path.exists():
+        try:
+            evidence_progress = class_analysis_evidence_progress(store_path)
+            evidence_completed = int(evidence_progress.get("completed") or 0)
+            evidence_pending = int(evidence_progress.get("pending") or 0)
+            evidence_processing = int(evidence_progress.get("processing") or 0)
+            evidence_failed = int(evidence_progress.get("failed") or 0)
+            evidence_total = int(
+                evidence_progress.get("total")
+                or evidence_completed
+                + evidence_pending
+                + evidence_processing
+                + evidence_failed
+            )
+            manifest["evidence"] = {
+                "schema": "class-analysis-evidence-progress-v1",
+                "status": (
+                    "running"
+                    if evidence_pending + evidence_processing
+                    else "partial_failed"
+                    if evidence_failed
+                    else "completed"
+                ),
+                "processed": evidence_completed,
+                "total": evidence_total,
+                "pending": evidence_pending,
+                "processing": evidence_processing,
+                "failed": evidence_failed,
+                "cache_hits": 0,
+                "objects_per_second": 0.0,
+                "eta_seconds": None,
+                "backend": "DINOv3 TokenCut",
+                "last_error": "",
+                "updated_at": time.time(),
+            }
+        except Exception:
+            logger.exception(
+                "Failed to initialize spatial-evidence progress for %s",
+                job.job_id,
+            )
     _write_class_analysis_session_manifest(
         CLASS_ANALYSIS_ROOT,
         manifest,
@@ -69387,6 +69510,458 @@ def _class_analysis_refine_result(
         _class_analysis_close_active_refinement_sidecar(job)
 
 
+CLASS_ANALYSIS_EVIDENCE_BATCH_DIRNAME = "evidence_batches"
+CLASS_ANALYSIS_SPATIAL_CONTEXT_METADATA_FILENAME = "spatial_context_metadata.jsonl"
+CLASS_ANALYSIS_EVIDENCE_BATCH_SIZE = max(
+    1,
+    _env_int("CLASS_ANALYSIS_EVIDENCE_BATCH_SIZE", 36),
+)
+CLASS_ANALYSIS_EVIDENCE_MAX_ATTEMPTS = max(
+    1,
+    _env_int("CLASS_ANALYSIS_EVIDENCE_MAX_ATTEMPTS", 3),
+)
+CLASS_ANALYSIS_EVIDENCE_LEASE_SECONDS = max(
+    60,
+    _env_int("CLASS_ANALYSIS_EVIDENCE_LEASE_SECONDS", 30 * 60),
+)
+CLASS_ANALYSIS_EVIDENCE_VLM_WAIT_SECONDS = max(
+    60,
+    _env_int("CLASS_ANALYSIS_EVIDENCE_VLM_WAIT_SECONDS", 60 * 60),
+)
+_CLASS_ANALYSIS_EVIDENCE_WORKERS_LOCK = threading.Lock()
+_CLASS_ANALYSIS_EVIDENCE_WORKERS: Dict[str, threading.Thread] = {}
+
+
+def _class_analysis_prepare_background_refinement(
+    *,
+    result: Dict[str, Any],
+    request: Mapping[str, Any],
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """Freeze the Stage-1 queue while exact spatial evidence runs separately."""
+
+    config = _class_analysis_refinement_config(request)
+    config.validate()
+    summary = dict(result.get("summary") or {})
+    scope = str(summary.get("analysis_scope") or "")
+    candidates, within = _class_analysis_refinement_rough_candidates(
+        result,
+        scope=scope,
+        config=config,
+    )
+    candidate_ids = {
+        str(candidate.get("point_id") or "")
+        for candidate in candidates
+        if str(candidate.get("point_id") or "")
+    }
+    for point in result.get("points") or []:
+        if isinstance(point, dict):
+            point["is_rough_outlier_candidate"] = (
+                str(point.get("point_id") or "") in candidate_ids
+            )
+    status = "queued" if candidates else "completed"
+    refinement = {
+        "enabled": True,
+        "status": status,
+        "quality_status": "pending_exact_evidence" if candidates else "no_candidates",
+        "schema": CLASS_ANALYSIS_REFINEMENT_SCHEMA,
+        "decision_contract": CLASS_ANALYSIS_REFINEMENT_DECISION_CONTRACT,
+        "rough_candidate_count": len(candidates),
+        "evaluated_count": 0,
+        "vignette_candidate_count": 0,
+        "category_counts": {},
+        "warnings": [],
+        "background_evidence": True,
+        "graph_ready": True,
+    }
+    summary["refinement"] = refinement
+    summary["vignette_candidate_count"] = 0
+    result["summary"] = summary
+    result["within_class_outlier_candidates"] = within
+    result["refinement_candidates"] = candidates
+    result["vignette_candidates"] = []
+    result["refinement_summary"] = refinement
+    return result, candidates
+
+
+def _class_analysis_evidence_records(
+    job: ClassAnalysisJob,
+    job_dir: Path,
+    filename: str,
+) -> List[Dict[str, Any]]:
+    path = _safe_existing_regular_file_within_root_impl(job_dir / filename, job_dir)
+    if path is None:
+        return []
+    source = _class_analysis_source_locator(job.request)
+    dataset_root = Path(str(source["dataset_root"]))
+    layout = str(source.get("yolo_layout") or "flat")
+    rows: List[Dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as handle:
+        for raw_line in handle:
+            if not raw_line.strip():
+                continue
+            value = json.loads(raw_line)
+            if not isinstance(value, dict):
+                continue
+            split = _annotation_normalise_split(value.get("split"))
+            relpath = _annotation_normalise_image_relpath(value.get("image_relpath"))
+            value["_image_path"] = str(
+                _resolve_annotation_image_path(dataset_root, layout, split, relpath)
+            )
+            rows.append(value)
+    return rows
+
+
+def _class_analysis_evidence_batch_key(
+    request: Mapping[str, Any],
+    point_ids: Sequence[str],
+) -> str:
+    payload = {
+        "schema": "class-analysis-evidence-batch-v1",
+        "request": json_sanitize(dict(request)),
+        "point_ids": list(point_ids),
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _class_analysis_evidence_manifest_update(
+    job: ClassAnalysisJob,
+    progress: Mapping[str, Any],
+    *,
+    started_at: float,
+    backend: str,
+    cache_hits: int,
+    last_error: str = "",
+) -> None:
+    completed = int(progress.get("completed") or 0)
+    pending = int(progress.get("pending") or 0)
+    processing = int(progress.get("processing") or 0)
+    failed = int(progress.get("failed") or 0)
+    total = int(progress.get("total") or completed + pending + processing + failed)
+    elapsed = max(0.001, time.time() - started_at)
+    throughput = completed / elapsed
+    remaining = pending + processing
+    eta_seconds = (remaining / throughput) if throughput > 0.0 else None
+    if remaining:
+        status = "running"
+    elif failed:
+        status = "partial_failed"
+    else:
+        status = "completed"
+    evidence_status = {
+        "schema": "class-analysis-evidence-progress-v1",
+        "status": status,
+        "processed": completed,
+        "total": total,
+        "pending": pending,
+        "processing": processing,
+        "failed": failed,
+        "cache_hits": int(cache_hits),
+        "objects_per_second": round(float(throughput), 3),
+        "eta_seconds": round(float(eta_seconds), 1) if eta_seconds is not None else None,
+        "backend": str(backend or "DINOv3 TokenCut"),
+        "last_error": str(last_error or "")[:240],
+        "updated_at": time.time(),
+    }
+    try:
+        manifest = _read_class_analysis_session_manifest(
+            CLASS_ANALYSIS_ROOT,
+            job.job_id,
+        )
+        manifest["evidence"] = evidence_status
+        manifest["updated_at"] = evidence_status["updated_at"]
+        _write_class_analysis_session_manifest(
+            CLASS_ANALYSIS_ROOT,
+            manifest,
+            publish_latest=(str(manifest.get("status") or "") == "completed"),
+        )
+    except Exception:
+        logger.exception(
+            "Failed to publish spatial-evidence progress for %s",
+            job.job_id,
+        )
+
+
+def _class_analysis_run_evidence_batch(
+    *,
+    job: ClassAnalysisJob,
+    job_dir: Path,
+    records: Sequence[Dict[str, Any]],
+    spatial_context_records: Sequence[Mapping[str, Any]],
+    items: Sequence[Mapping[str, Any]],
+) -> Tuple[List[Dict[str, Any]], bool, str]:
+    point_ids = [str(item.get("point_id") or "") for item in items]
+    batch_key = _class_analysis_evidence_batch_key(job.request, point_ids)
+    batch_dir_raw = (
+        job_dir / CLASS_ANALYSIS_EVIDENCE_BATCH_DIRNAME / f"ceb_{batch_key[:24]}"
+    )
+    batch_dir = _class_analysis_prepare_dir(batch_dir_raw, job_dir)
+    if batch_dir is None:
+        raise RuntimeError("class_analysis_evidence_batch_path_invalid")
+    cache_path = batch_dir / "evidence.json"
+    cached = _safe_existing_regular_file_within_root_impl(cache_path, batch_dir)
+    if cached is not None:
+        with cached.open("r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+        if (
+            isinstance(payload, dict)
+            and payload.get("batch_key") == batch_key
+            and payload.get("point_ids") == point_ids
+            and isinstance(payload.get("rows"), list)
+        ):
+            return list(payload["rows"]), True, str(payload.get("backend") or "")
+
+    candidates = [
+        dict(item.get("candidate") or {})
+        for item in items
+        if isinstance(item.get("candidate"), Mapping)
+    ]
+    batch_result: Dict[str, Any] = {
+        "summary": {"analysis_scope": "all_classes"},
+        "points": [dict(candidate) for candidate in candidates],
+        "wrong_class_candidates": [dict(candidate) for candidate in candidates],
+        "within_class_outlier_candidates": [],
+        "refinement_candidates": [],
+        "vignette_candidates": [],
+    }
+    shadow_job = copy.copy(job)
+    shadow_job.job_id = f"{job.job_id}_{batch_key[:12]}"
+    shadow_job.status = "running"
+    shadow_job.progress = 0.0
+    shadow_job.logs = []
+    shadow_job.runtime = {}
+    shadow_job.cancel_event = threading.Event()
+    shadow_job._refinement_sidecar_accumulator = None
+    refined = _class_analysis_refine_result(
+        records=records,
+        spatial_context_records=spatial_context_records,
+        result=batch_result,
+        request=job.request,
+        job=shadow_job,
+        out_dir=batch_dir,
+    )
+    refined_by_id: Dict[str, Dict[str, Any]] = {}
+    for collection_name in (
+        "refinement_candidates",
+        "vignette_candidates",
+        "points",
+    ):
+        for candidate in refined.get(collection_name) or []:
+            if not isinstance(candidate, dict):
+                continue
+            evidence = candidate.get("refined_outlier")
+            identifier = str(candidate.get("point_id") or "")
+            if identifier and isinstance(evidence, dict):
+                refined_by_id[identifier] = copy.deepcopy(evidence)
+    sidecar = _safe_existing_regular_file_within_root_impl(
+        batch_dir / CLASS_ANALYSIS_REFINEMENT_SIDECAR_FILENAME,
+        batch_dir,
+    )
+    sidecar_manifest = _safe_existing_regular_file_within_root_impl(
+        batch_dir / CLASS_ANALYSIS_REFINEMENT_MANIFEST_FILENAME,
+        batch_dir,
+    )
+    artifact = None
+    if sidecar is not None and sidecar_manifest is not None:
+        artifact = {
+            "batch_relpath": str(batch_dir.relative_to(job_dir)),
+            "sidecar_file": sidecar.name,
+            "manifest_file": sidecar_manifest.name,
+        }
+    rows: List[Dict[str, Any]] = []
+    for point_id in point_ids:
+        evidence = refined_by_id.get(point_id)
+        if not isinstance(evidence, dict):
+            raise RuntimeError(f"class_analysis_evidence_missing:{point_id}")
+        if artifact is not None and evidence.get("sidecar_row") is not None:
+            evidence["_artifact"] = dict(artifact)
+        rows.append({"point_id": point_id, "evidence": evidence})
+    backend = str(
+        (refined.get("refinement_summary") or {}).get("embedding_backend")
+        or (refined.get("summary") or {}).get("embedding_backend")
+        or "DINOv3 TokenCut"
+    )
+    _class_analysis_write_json(
+        cache_path,
+        batch_dir,
+        {
+            "schema": "class-analysis-evidence-batch-v1",
+            "batch_key": batch_key,
+            "point_ids": point_ids,
+            "backend": backend,
+            "rows": rows,
+        },
+    )
+    return rows, False, backend
+
+
+def _class_analysis_evidence_worker(job_id: str) -> None:
+    started_at = time.time()
+    cache_hits = 0
+    backend = "DINOv3 TokenCut"
+    last_error = ""
+    try:
+        job = _get_class_analysis_job(job_id)
+        job_dir = _class_analysis_job_dir(job_id, create=False)
+        store_path = job_dir / CLASS_ANALYSIS_SESSION_STORE_FILENAME
+        records = _class_analysis_evidence_records(
+            job,
+            job_dir,
+            CLASS_ANALYSIS_METADATA_FILENAME,
+        )
+        spatial_records = _class_analysis_evidence_records(
+            job,
+            job_dir,
+            CLASS_ANALYSIS_SPATIAL_CONTEXT_METADATA_FILENAME,
+        )
+        if not spatial_records:
+            spatial_records = records
+        while True:
+            claim = claim_class_analysis_evidence_batch(
+                store_path,
+                limit=CLASS_ANALYSIS_EVIDENCE_BATCH_SIZE,
+                lease_seconds=CLASS_ANALYSIS_EVIDENCE_LEASE_SECONDS,
+                max_attempts=CLASS_ANALYSIS_EVIDENCE_MAX_ATTEMPTS,
+            )
+            items = claim.get("items") or []
+            lease_token = str(claim.get("lease_token") or "")
+            if not items or not lease_token:
+                break
+            try:
+                rows, cache_hit, resolved_backend = _class_analysis_run_evidence_batch(
+                    job=job,
+                    job_dir=job_dir,
+                    records=records,
+                    spatial_context_records=spatial_records,
+                    items=items,
+                )
+                complete_class_analysis_evidence_batch(
+                    store_path,
+                    lease_token=lease_token,
+                    rows=rows,
+                )
+                cache_hits += int(cache_hit)
+                backend = resolved_backend or backend
+                last_error = ""
+            except Exception as exc:
+                last_error = str(exc) or type(exc).__name__
+                logger.exception(
+                    "Spatial-evidence batch failed for %s",
+                    job_id,
+                )
+                fail_class_analysis_evidence_batch(
+                    store_path,
+                    lease_token=lease_token,
+                    error=last_error,
+                    max_attempts=CLASS_ANALYSIS_EVIDENCE_MAX_ATTEMPTS,
+                )
+            _class_analysis_evidence_manifest_update(
+                job,
+                class_analysis_evidence_progress(store_path),
+                started_at=started_at,
+                backend=backend,
+                cache_hits=cache_hits,
+                last_error=last_error,
+            )
+        _class_analysis_evidence_manifest_update(
+            job,
+            class_analysis_evidence_progress(store_path),
+            started_at=started_at,
+            backend=backend,
+            cache_hits=cache_hits,
+            last_error=last_error,
+        )
+    except Exception as exc:
+        logger.exception("Spatial-evidence worker failed for %s", job_id)
+        try:
+            job = _get_class_analysis_job(job_id)
+            store_path = _class_analysis_session_store_path(job_id)
+            _class_analysis_evidence_manifest_update(
+                job,
+                class_analysis_evidence_progress(store_path),
+                started_at=started_at,
+                backend=backend,
+                cache_hits=cache_hits,
+                last_error=str(exc) or type(exc).__name__,
+            )
+        except Exception:
+            logger.exception("Could not publish spatial-evidence worker failure")
+    finally:
+        with _CLASS_ANALYSIS_EVIDENCE_WORKERS_LOCK:
+            current = _CLASS_ANALYSIS_EVIDENCE_WORKERS.get(job_id)
+            if current is threading.current_thread():
+                _CLASS_ANALYSIS_EVIDENCE_WORKERS.pop(job_id, None)
+        gc.collect()
+
+
+def _class_analysis_start_evidence_worker(job_id: str) -> bool:
+    store_path = _class_analysis_session_store_path(job_id)
+    try:
+        progress = class_analysis_evidence_progress(store_path)
+    except Exception:
+        return False
+    if int(progress.get("pending") or 0) + int(progress.get("processing") or 0) <= 0:
+        return False
+    with _CLASS_ANALYSIS_EVIDENCE_WORKERS_LOCK:
+        current = _CLASS_ANALYSIS_EVIDENCE_WORKERS.get(job_id)
+        if current is not None and current.is_alive():
+            return False
+        release_class_analysis_evidence_leases(store_path)
+        worker = threading.Thread(
+            target=_class_analysis_evidence_worker,
+            args=(job_id,),
+            name=f"class-analysis-evidence-{job_id[:8]}",
+            daemon=True,
+        )
+        _CLASS_ANALYSIS_EVIDENCE_WORKERS[job_id] = worker
+        worker.start()
+    return True
+
+
+def _class_analysis_wait_for_point_evidence(
+    job_id: str,
+    point_id: str,
+    *,
+    timeout_seconds: float = CLASS_ANALYSIS_EVIDENCE_VLM_WAIT_SECONDS,
+) -> None:
+    store_path = _class_analysis_session_store_path(job_id)
+    task = get_class_analysis_evidence_task(store_path, point_id)
+    if task is None:
+        return
+    if str(task.get("status") or "") == "completed":
+        evidence = get_class_analysis_internal_evidence(store_path, point_id)
+        if isinstance(evidence, dict) and evidence.get("sidecar_row") is not None:
+            return
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_spatial_evidence_incomplete",
+        )
+    promote_class_analysis_evidence_task(store_path, point_id)
+    _class_analysis_start_evidence_worker(job_id)
+    deadline = time.monotonic() + max(1.0, float(timeout_seconds))
+    while time.monotonic() < deadline:
+        task = get_class_analysis_evidence_task(store_path, point_id)
+        status = str((task or {}).get("status") or "")
+        if status == "completed":
+            evidence = get_class_analysis_internal_evidence(store_path, point_id)
+            if isinstance(evidence, dict) and evidence.get("sidecar_row") is not None:
+                return
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail="class_analysis_spatial_evidence_incomplete",
+            )
+        if status == "failed":
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail="class_analysis_spatial_evidence_failed",
+            )
+        time.sleep(0.25)
+    raise HTTPException(
+        status_code=HTTP_503_SERVICE_UNAVAILABLE,
+        detail="class_analysis_spatial_evidence_pending",
+    )
+
+
 def _class_analysis_project_embeddings(
     embeddings: np.ndarray,
     *,
@@ -71655,7 +72230,7 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
             _class_analysis_update(
                 job,
                 phase_id="refinement",
-                phase_label="Building spatial evidence",
+                phase_label="Scheduling spatial evidence",
                 active_component="dinov3_tokencut",
                 completed_units=0,
                 total_units=len(result.get("wrong_class_candidates") or []),
@@ -71664,23 +72239,21 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
                 job,
                 progress=0.79,
                 message=(
-                    "Preparing bounded spatial refinement for "
+                    "Scheduling resumable spatial evidence for "
                     f"{len(result.get('wrong_class_candidates') or [])} "
-                    "rough candidates ..."
+                    "rough candidates; the graph will open first ..."
                 ),
-                stage="Preparing spatial refinement",
+                stage="Scheduling spatial evidence",
                 stage_index=4,
                 processed=0,
                 total=len(result.get("wrong_class_candidates") or []),
             )
             try:
-                result = _class_analysis_refine_result(
-                    records=records,
-                    spatial_context_records=spatial_context_records,
+                result, _background_refinement_candidates = (
+                    _class_analysis_prepare_background_refinement(
                     result=result,
                     request=job.request,
-                    job=job,
-                    out_dir=out_dir,
+                    )
                 )
             except RuntimeError as exc:
                 if str(exc) == "cancelled":
@@ -71754,6 +72327,25 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
             raise RuntimeError("cancelled")
         # Source paths are required by both pooled streaming and spatial
         # refinement, but must never enter metadata.jsonl/result.json.
+        if spatial_context_records is not records:
+            public_spatial_context: List[Dict[str, Any]] = []
+            for spatial_record in spatial_context_records:
+                public_record = dict(spatial_record)
+                for private_key in (
+                    "_image_path",
+                    "_image_sha256",
+                    "_image_width",
+                    "_image_height",
+                    "image_pack_write_enabled",
+                ):
+                    public_record.pop(private_key, None)
+                public_spatial_context.append(public_record)
+            _class_analysis_write_indexed_metadata_jsonl(
+                out_dir / CLASS_ANALYSIS_SPATIAL_CONTEXT_METADATA_FILENAME,
+                out_dir,
+                public_spatial_context,
+            )
+            public_spatial_context.clear()
         for record in records:
             record.pop("_image_path", None)
             record.pop("_image_sha256", None)
@@ -71801,6 +72393,11 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
             expected_point_count=(len(raw_points) if isinstance(raw_points, list) else 0),
             cancel_check=job.cancel_event.is_set,
         )
+        if bool(job.request.get("refine_outliers")):
+            initialize_class_analysis_evidence_tasks(
+                out_dir / CLASS_ANALYSIS_SESSION_STORE_FILENAME,
+                result.get("refinement_candidates") or [],
+            )
         points_storage = _class_analysis_write_points_store(
             out_dir / CLASS_ANALYSIS_POINTS_DB_FILENAME,
             out_dir,
@@ -71971,6 +72568,7 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
                     completion_state,
                     result,
                 )
+                _class_analysis_start_evidence_worker(job.job_id)
             except Exception:
                 logger.exception(
                     "Failed to publish Data Quality Explorer session manifest for %s",
@@ -73659,6 +74257,9 @@ def _class_analysis_terminal_state_errors(
         "completed",
         "failed",
         "disabled",
+        "queued",
+        "running",
+        "partial_failed",
     }:
         errors.append("job_state_result_status_mismatch")
     if status == "cancelled" and refinement_status not in {
@@ -73866,8 +74467,6 @@ def _get_class_analysis_job(job_id: str) -> ClassAnalysisJob:
                     not isinstance(artifact, Mapping)
                     or str(artifact.get("file") or "")
                     != CLASS_ANALYSIS_SESSION_STORE_FILENAME
-                    or int(artifact.get("bytes") or -1)
-                    != int(session_store_path.stat().st_size)
                 ):
                     errors.append("session_store_manifest_binding_invalid")
             except Exception:
@@ -73924,6 +74523,8 @@ def _get_class_analysis_job(job_id: str) -> ClassAnalysisJob:
             )
             with CLASS_ANALYSIS_JOBS_LOCK:
                 job = CLASS_ANALYSIS_JOBS.setdefault(safe_job_id, job)
+            if not errors:
+                _class_analysis_start_evidence_worker(safe_job_id)
             return job
         result_path = _safe_existing_regular_file_within_root_impl(job_dir / "result.json", job_dir)
         if result_path is None:
@@ -76545,6 +77146,47 @@ def _class_analysis_refinement_sidecar_contract(
     }
 
 
+def _class_analysis_refinement_artifact_location(
+    *,
+    job_dir: Path,
+    evidence: Mapping[str, Any],
+    artifact_job: Optional[ClassAnalysisJob],
+) -> Tuple[Path, Path, Optional[ClassAnalysisJob]]:
+    artifact = evidence.get("_artifact")
+    if not isinstance(artifact, Mapping):
+        sidecar_path = _safe_existing_regular_file_within_root_impl(
+            job_dir / CLASS_ANALYSIS_REFINEMENT_SIDECAR_FILENAME,
+            job_dir,
+        )
+        if sidecar_path is None:
+            raise ValueError("refinement_sidecar_missing")
+        return job_dir, sidecar_path, artifact_job
+    relpath = str(artifact.get("batch_relpath") or "").strip()
+    sidecar_name = str(artifact.get("sidecar_file") or "").strip()
+    manifest_name = str(artifact.get("manifest_file") or "").strip()
+    if (
+        not relpath
+        or sidecar_name != CLASS_ANALYSIS_REFINEMENT_SIDECAR_FILENAME
+        or manifest_name != CLASS_ANALYSIS_REFINEMENT_MANIFEST_FILENAME
+    ):
+        raise ValueError("refinement_batch_artifact_invalid")
+    resolved_root = job_dir.resolve(strict=True)
+    batch_dir = (job_dir / relpath).resolve(strict=True)
+    if not batch_dir.is_dir() or not batch_dir.is_relative_to(resolved_root):
+        raise ValueError("refinement_batch_artifact_invalid")
+    sidecar_path = _safe_existing_regular_file_within_root_impl(
+        batch_dir / sidecar_name,
+        batch_dir,
+    )
+    manifest_path = _safe_existing_regular_file_within_root_impl(
+        batch_dir / manifest_name,
+        batch_dir,
+    )
+    if sidecar_path is None or manifest_path is None:
+        raise ValueError("refinement_batch_artifact_missing")
+    return batch_dir, sidecar_path, None
+
+
 def get_class_analysis_refinement_preview(job_id: str, point_id: str):
     """Lazily render the exact tight/context stage-two evidence for one point."""
 
@@ -76566,6 +77208,13 @@ def get_class_analysis_refinement_preview(job_id: str, point_id: str):
             job_dir,
             point_clean,
         )
+        internal_evidence = get_class_analysis_internal_evidence(
+            job_dir / CLASS_ANALYSIS_SESSION_STORE_FILENAME,
+            point_clean,
+        )
+        if isinstance(internal_evidence, dict):
+            point = dict(point or {})
+            point["refined_outlier"] = internal_evidence
         evidence = (
             point.get("refined_outlier")
             if isinstance(point, dict)
@@ -76573,18 +77222,21 @@ def get_class_analysis_refinement_preview(job_id: str, point_id: str):
             else {}
         )
         sidecar_row = int(evidence.get("sidecar_row"))
-        sidecar_path = _safe_existing_regular_file_within_root_impl(
-            job_dir / CLASS_ANALYSIS_REFINEMENT_SIDECAR_FILENAME,
-            job_dir,
+        artifact_dir, sidecar_path, artifact_job = (
+            _class_analysis_refinement_artifact_location(
+                job_dir=job_dir,
+                evidence=evidence,
+                artifact_job=job,
+            )
         )
-        if point is None or sidecar_row < 0 or sidecar_path is None:
+        if point is None or sidecar_row < 0:
             raise ValueError("refinement_preview_metadata_missing")
         sidecar_contract = _class_analysis_refinement_sidecar_contract(
-            job_dir=job_dir,
+            job_dir=artifact_dir,
             sidecar_path=sidecar_path,
             point_id=point_clean,
             sidecar_row=sidecar_row,
-            artifact_job=job,
+            artifact_job=artifact_job,
         )
         array_contract = sidecar_contract["arrays"]
         sidecar_sha256 = str(sidecar_contract["sidecar_sha256"])
@@ -77276,6 +77928,29 @@ def _class_analysis_qwen_points_by_id(
 
 
 def _class_analysis_qwen_review_parent_result(job: ClassAnalysisQwenReviewJob) -> Dict[str, Any]:
+    prepared = getattr(job, "_prepared_parent_result", None)
+    if isinstance(prepared, dict):
+        return prepared
+    store_path = _class_analysis_session_store_path(job.parent_job_id)
+    if store_path.exists():
+        with CLASS_ANALYSIS_QWEN_REVIEW_JOBS_LOCK:
+            _class_analysis_qwen_review_update(
+                job,
+                progress=max(float(job.progress or 0.0), 0.01),
+                message="Preparing complete spatial evidence for VLM review ...",
+            )
+        _class_analysis_wait_for_point_evidence(
+            job.parent_job_id,
+            job.point_id,
+        )
+        if get_class_analysis_evidence_task(store_path, job.point_id) is not None:
+            get_class_analysis_refinement_preview(
+                job.parent_job_id,
+                job.point_id,
+            )
+        result = get_class_analysis_qwen_context(store_path, job.point_id)
+        job._prepared_parent_result = result
+        return result
     return get_class_analysis_result(job.parent_job_id)
 
 
@@ -77810,21 +78485,26 @@ def _class_analysis_qwen_review_refinement_observation(
                 create=False,
                 detail="refinement_preview_not_found",
             )
-            sidecar_path = _safe_existing_regular_file_within_root_impl(
-                job_dir / CLASS_ANALYSIS_REFINEMENT_SIDECAR_FILENAME,
-                job_dir,
-            )
-            if sidecar_path is None:
-                raise ValueError("refinement_sidecar_missing")
             parent_analysis_job = _get_class_analysis_job(
                 job.parent_job_id
             )
+            artifact_evidence = dict(rail)
+            point_artifact = point.get("_evidence_artifact")
+            if isinstance(point_artifact, Mapping):
+                artifact_evidence["_artifact"] = dict(point_artifact)
+            artifact_dir, sidecar_path, artifact_job = (
+                _class_analysis_refinement_artifact_location(
+                    job_dir=job_dir,
+                    evidence=artifact_evidence,
+                    artifact_job=parent_analysis_job,
+                )
+            )
             contract = _class_analysis_refinement_sidecar_contract(
-                job_dir=job_dir,
+                job_dir=artifact_dir,
                 sidecar_path=sidecar_path,
                 point_id=point_id,
                 sidecar_row=int(sidecar_row),
-                artifact_job=parent_analysis_job,
+                artifact_job=artifact_job,
             )
             response = get_class_analysis_refinement_preview(
                 job.parent_job_id,
@@ -77933,18 +78613,10 @@ def _class_analysis_qwen_review_refinement_observation(
             finally:
                 preview.close()
         except Exception as exc:
-            # Stage-2 must never become a hidden prerequisite for the VLM.
-            # Keep the compact scalar rail and make preview failure observable.
-            preview_status = "unavailable"
-            preview_error = (
-                str(getattr(exc, "detail", "") or type(exc).__name__)
-            )[:160]
-            integrity = {
-                "status": "unavailable",
-                "source_image_sha256": str(
-                    rail.get("source_image_sha256") or ""
-                ),
-            }
+            detail = str(getattr(exc, "detail", "") or type(exc).__name__)
+            raise RuntimeError(
+                f"class_analysis_spatial_evidence_integrity_failed:{detail[:160]}"
+            ) from exc
     current_support = rail.get("intrinsic_current_support")
     if current_support is None:
         current_support = rail.get("current_support_score")
@@ -91220,12 +91892,21 @@ def _run_class_analysis_qwen_review_job(job: ClassAnalysisQwenReviewJob) -> None
 
 def create_class_analysis_qwen_review(job_id: str, point_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     _prune_class_analysis_qwen_review_jobs()
-    result = get_class_analysis_result(job_id)
+    parent_job = _get_class_analysis_job(job_id)
+    store_path = _class_analysis_session_store_path(job_id)
+    result = (
+        _class_analysis_session_store_call(
+            get_class_analysis_qwen_context,
+            store_path,
+            point_id,
+        )
+        if store_path.exists()
+        else get_class_analysis_result(job_id)
+    )
     points_by_id = _class_analysis_qwen_points_by_id(result)
     safe_point_id = str(point_id or "").strip()
     if safe_point_id not in points_by_id:
         raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="point_not_found")
-    parent_job = _get_class_analysis_job(job_id)
     review_id = f"cqr_{uuid.uuid4().hex[:12]}"
     request_payload = dict(payload or {})
     request_payload.setdefault("enable_local_consensus_context", True)
@@ -91243,7 +91924,10 @@ def create_class_analysis_qwen_review(job_id: str, point_id: str, payload: Dict[
         request=request_payload,
     )
     with CLASS_ANALYSIS_QWEN_REVIEW_JOBS_LOCK:
-        _class_analysis_log(job, "VLM review queued.")
+        _class_analysis_log(
+            job,
+            "VLM review queued; exact spatial evidence will be prepared first.",
+        )
     _register_job_and_start_thread(
         job=job,
         registry=CLASS_ANALYSIS_QWEN_REVIEW_JOBS,

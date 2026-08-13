@@ -562,6 +562,14 @@ from services.class_analysis_sessions import (
     read_session_manifest as _read_class_analysis_session_manifest,
     write_session_manifest as _write_class_analysis_session_manifest,
 )
+from services.class_analysis_storage_policy import (
+    DEFAULT_GENERATED_DATA_BUDGET_BYTES,
+    StoragePolicyError as ClassAnalysisStoragePolicyError,
+    choose_unpinned_session_evictions,
+    read_generated_data_budget,
+    recoverable_session_inventory,
+    write_generated_data_budget,
+)
 from services.class_analysis_selector_v6 import (
     DATASET_OVERLAP_APPLICATION_CONTRACT as CLASS_ANALYSIS_SELECTOR_DATASET_OVERLAP_APPLICATION_CONTRACT,
     DATASET_OVERLAP_APPLICATION_REASONS as CLASS_ANALYSIS_SELECTOR_DATASET_OVERLAP_APPLICATION_REASONS,
@@ -16624,10 +16632,22 @@ CLASS_ANALYSIS_PREP_WORKERS = max(
     ),
 )
 CLASS_ANALYSIS_PURGE_ON_START = _env_bool("CLASS_ANALYSIS_PURGE_ON_START", False)
-CLASS_ANALYSIS_CACHE_MAX_BYTES = max(
-    0,
-    _env_int("TATOR_CLASS_ANALYSIS_CACHE_MAX_MB", 10 * 1024) * 1024 * 1024,
+CLASS_ANALYSIS_STORAGE_POLICY_PATH = CLASS_ANALYSIS_ROOT / "storage_policy.json"
+CLASS_ANALYSIS_DEFAULT_GENERATED_DATA_BUDGET_BYTES = max(
+    1024**3,
+    _env_int(
+        "TATOR_CLASS_ANALYSIS_CACHE_MAX_MB",
+        DEFAULT_GENERATED_DATA_BUDGET_BYTES // (1024 * 1024),
+    ) * 1024 * 1024,
 )
+try:
+    CLASS_ANALYSIS_CACHE_MAX_BYTES = read_generated_data_budget(
+        CLASS_ANALYSIS_STORAGE_POLICY_PATH,
+        default_bytes=CLASS_ANALYSIS_DEFAULT_GENERATED_DATA_BUDGET_BYTES,
+    )
+except ClassAnalysisStoragePolicyError:
+    CLASS_ANALYSIS_CACHE_MAX_BYTES = CLASS_ANALYSIS_DEFAULT_GENERATED_DATA_BUDGET_BYTES
+CLASS_ANALYSIS_STORAGE_POLICY_LOCK = threading.RLock()
 CLASS_ANALYSIS_CACHE_STALE_TEMP_SECONDS = max(
     60,
     _env_int("TATOR_CLASS_ANALYSIS_CACHE_STALE_TEMP_SECONDS", 60 * 60),
@@ -17328,11 +17348,67 @@ def _class_analysis_cache_active_users() -> List[Dict[str, str]]:
 
 
 def get_class_analysis_cache_status() -> Dict[str, Any]:
-    return _class_analysis_cache_inventory(
+    with CLASS_ANALYSIS_STORAGE_POLICY_LOCK:
+        budget = int(CLASS_ANALYSIS_CACHE_MAX_BYTES)
+    cache = _class_analysis_cache_inventory(
         CLASS_ANALYSIS_CACHE_ROOT,
-        max_bytes=CLASS_ANALYSIS_CACHE_MAX_BYTES,
+        max_bytes=budget,
         active_users=_class_analysis_cache_active_users(),
     )
+    active_job_ids = {
+        str(row.get("job_id") or "")
+        for row in _class_analysis_cache_active_users()
+    }
+    try:
+        latest = _latest_class_analysis_session(CLASS_ANALYSIS_ROOT)
+    except ClassAnalysisSessionManifestError:
+        latest = None
+    latest_job_id = str((latest or {}).get("job_id") or "")
+    pinned_ids = {job_id for job_id in {*active_job_ids, latest_job_id} if job_id}
+    sessions = recoverable_session_inventory(
+        CLASS_ANALYSIS_ROOT,
+        pinned_job_ids=pinned_ids,
+    )
+    generated_total = int(cache.get("total_bytes") or 0) + int(sessions["total_bytes"])
+    return {
+        **cache,
+        "max_bytes": budget,
+        "generated_total_bytes": generated_total,
+        "generated_usage_fraction": generated_total / budget if budget > 0 else None,
+        "over_budget_bytes": max(0, generated_total - budget),
+        "cache_bytes": int(cache.get("total_bytes") or 0),
+        "recoverable_session_bytes": int(sessions["total_bytes"]),
+        "recoverable_session_count": int(sessions["session_count"]),
+        "pinned_session_bytes": int(sessions["pinned_bytes"]),
+        "evictable_session_bytes": int(sessions["evictable_bytes"]),
+        "pinned_job_ids": sorted(pinned_ids),
+        "budget_scope": ["regenerable_cache", "recoverable_sessions"],
+    }
+
+
+def set_class_analysis_cache_budget(payload: Dict[str, Any]) -> Dict[str, Any]:
+    raw_gib = payload.get("max_gib") if isinstance(payload, dict) else None
+    if isinstance(raw_gib, bool):
+        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="class_analysis_storage_budget_invalid")
+    try:
+        max_bytes = int(round(float(raw_gib) * 1024**3))
+        write_generated_data_budget(CLASS_ANALYSIS_STORAGE_POLICY_PATH, max_bytes)
+    except (TypeError, ValueError, OverflowError, ClassAnalysisStoragePolicyError) as exc:
+        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    global CLASS_ANALYSIS_CACHE_MAX_BYTES
+    with CLASS_ANALYSIS_STORAGE_POLICY_LOCK:
+        CLASS_ANALYSIS_CACHE_MAX_BYTES = max_bytes
+    threading.Thread(
+        target=_class_analysis_enforce_cache_budget,
+        name="class-analysis-storage-budget",
+        daemon=True,
+    ).start()
+    return {
+        "status": "updated",
+        "max_bytes": max_bytes,
+        "max_gib": max_bytes / 1024**3,
+        "enforcement": "scheduled",
+    }
 
 
 def purge_class_analysis_cache(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -17344,7 +17420,7 @@ def purge_class_analysis_cache(payload: Dict[str, Any]) -> Dict[str, Any]:
         return _class_analysis_purge_cache(
             CLASS_ANALYSIS_CACHE_ROOT,
             categories=categories,
-            max_bytes=CLASS_ANALYSIS_CACHE_MAX_BYTES,
+            max_bytes=int(CLASS_ANALYSIS_CACHE_MAX_BYTES),
             active_users_fn=_class_analysis_cache_active_users,
         )
     except ClassAnalysisCacheBusyError as exc:
@@ -41826,6 +41902,8 @@ def _class_analysis_enforce_cache_budget() -> Dict[str, int]:
     total_bytes = 0
     removed_files = 0
     removed_bytes = 0
+    removed_session_bytes = 0
+    remaining_session_bytes = 0
     removed_budget_files = 0
     protected_temp_files = 0
     now = time.time()
@@ -41861,14 +41939,68 @@ def _class_analysis_enforce_cache_budget() -> Dict[str, int]:
                 total_bytes += size
             except OSError:
                 continue
-        budget = int(CLASS_ANALYSIS_CACHE_MAX_BYTES)
-        if budget <= 0:
+        with CLASS_ANALYSIS_STORAGE_POLICY_LOCK:
+            budget = int(CLASS_ANALYSIS_CACHE_MAX_BYTES)
+        active_users = _class_analysis_cache_active_users()
+        if active_users:
+            return {
+                "files": max(0, len(files) + protected_temp_files),
+                "bytes": max(0, total_bytes),
+                "removed_files": removed_files,
+                "removed_bytes": removed_bytes,
+                "removed_session_bytes": 0,
+                "remaining_session_bytes": 0,
+            }
+        active_job_ids = {
+            str(row.get("job_id") or "")
+            for row in active_users
+        }
+        try:
+            latest = _latest_class_analysis_session(CLASS_ANALYSIS_ROOT)
+        except ClassAnalysisSessionManifestError:
+            latest = None
+        latest_job_id = str((latest or {}).get("job_id") or "")
+        pinned_ids = {job_id for job_id in {*active_job_ids, latest_job_id} if job_id}
+        sessions = recoverable_session_inventory(
+            CLASS_ANALYSIS_ROOT,
+            pinned_job_ids=pinned_ids,
+        )
+        session_victims = choose_unpinned_session_evictions(
+            sessions["sessions"],
+            cache_bytes=total_bytes,
+            max_bytes=budget,
+        )
+        quarantined_sessions: List[Path] = []
+        removed_session_bytes = 0
+        audit_root = CLASS_ANALYSIS_ROOT / "audit"
+        for row in session_victims:
+            candidate = Path(str(row.get("path") or ""))
+            if (
+                candidate.parent.resolve(strict=False) != CLASS_ANALYSIS_ROOT.resolve(strict=False)
+                or candidate.name in pinned_ids
+                or not candidate.is_dir()
+                or candidate.is_symlink()
+            ):
+                continue
+            try:
+                _class_analysis_archive_job_audits(candidate, audit_root)
+                quarantine = CLASS_ANALYSIS_ROOT / f".purge-session-{candidate.name}-{uuid.uuid4().hex}"
+                os.replace(candidate, quarantine)
+                quarantined_sessions.append(quarantine)
+                removed_session_bytes += max(0, int(row.get("bytes") or 0))
+            except OSError:
+                continue
+        if quarantined_sessions:
+            _class_analysis_delete_quarantined(quarantined_sessions)
+        remaining_session_bytes = max(0, int(sessions["total_bytes"]) - removed_session_bytes)
+        cache_budget = max(0, budget - remaining_session_bytes)
+        if cache_budget <= 0:
             victims = files
-        elif total_bytes > budget:
+        elif total_bytes > cache_budget:
             victims = []
             remaining = total_bytes
             for entry in sorted(files, key=lambda item: item[0]):
-                if remaining <= budget:
+                if remaining <= cache_budget:
                     break
                 victims.append(entry)
                 remaining -= entry[1]
@@ -41902,6 +42034,8 @@ def _class_analysis_enforce_cache_budget() -> Dict[str, int]:
         "bytes": max(0, total_bytes),
         "removed_files": removed_files,
         "removed_bytes": removed_bytes,
+        "removed_session_bytes": removed_session_bytes,
+        "remaining_session_bytes": remaining_session_bytes,
     }
 
 
@@ -115325,6 +115459,7 @@ app.include_router(
         get_qwen_review_evidence_fn=get_class_analysis_qwen_review_evidence,
         cache_status_fn=get_class_analysis_cache_status,
         purge_cache_fn=purge_class_analysis_cache,
+        set_cache_budget_fn=set_class_analysis_cache_budget,
         latest_session_fn=get_latest_class_analysis_session,
         get_session_manifest_fn=get_class_analysis_session_manifest,
         get_session_graph_fn=get_class_analysis_session_graph,

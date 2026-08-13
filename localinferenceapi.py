@@ -545,6 +545,13 @@ from services.class_analysis_cache_admin import (
     cache_inventory as _class_analysis_cache_inventory,
     purge_cache as _class_analysis_purge_cache,
 )
+from services.class_analysis_sessions import (
+    SessionManifestError as ClassAnalysisSessionManifestError,
+    build_session_manifest as _build_class_analysis_session_manifest,
+    latest_session as _latest_class_analysis_session,
+    read_session_manifest as _read_class_analysis_session_manifest,
+    write_session_manifest as _write_class_analysis_session_manifest,
+)
 from services.class_analysis_selector_v6 import (
     DATASET_OVERLAP_APPLICATION_CONTRACT as CLASS_ANALYSIS_SELECTOR_DATASET_OVERLAP_APPLICATION_CONTRACT,
     DATASET_OVERLAP_APPLICATION_REASONS as CLASS_ANALYSIS_SELECTOR_DATASET_OVERLAP_APPLICATION_REASONS,
@@ -16606,7 +16613,7 @@ CLASS_ANALYSIS_PREP_WORKERS = max(
         ),
     ),
 )
-CLASS_ANALYSIS_PURGE_ON_START = _env_bool("CLASS_ANALYSIS_PURGE_ON_START", True)
+CLASS_ANALYSIS_PURGE_ON_START = _env_bool("CLASS_ANALYSIS_PURGE_ON_START", False)
 CLASS_ANALYSIS_CACHE_MAX_BYTES = max(
     0,
     _env_int("TATOR_CLASS_ANALYSIS_CACHE_MAX_MB", 10 * 1024) * 1024 * 1024,
@@ -17353,6 +17360,58 @@ def purge_class_analysis_cache(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "message": str(exc),
             },
         ) from exc
+
+
+def get_latest_class_analysis_session() -> Dict[str, Any]:
+    try:
+        manifest = _latest_class_analysis_session(CLASS_ANALYSIS_ROOT)
+    except ClassAnalysisSessionManifestError as exc:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    return {
+        "status": "available" if manifest is not None else "none",
+        "session": manifest,
+    }
+
+
+def get_class_analysis_session_manifest(job_id: str) -> Dict[str, Any]:
+    try:
+        return _read_class_analysis_session_manifest(
+            CLASS_ANALYSIS_ROOT,
+            job_id,
+        )
+    except ClassAnalysisSessionManifestError as exc:
+        detail = str(exc)
+        status_code = (
+            HTTP_404_NOT_FOUND if detail.endswith("not_found") else HTTP_409_CONFLICT
+        )
+        raise HTTPException(status_code=status_code, detail=detail) from exc
+
+
+def _class_analysis_publish_session_manifest(
+    job: "ClassAnalysisJob",
+    out_dir: Path,
+    completion_state: Mapping[str, Any],
+    result: Mapping[str, Any],
+) -> None:
+    summary = result.get("summary") if isinstance(result, Mapping) else {}
+    summary = summary if isinstance(summary, Mapping) else {}
+    manifest = _build_class_analysis_session_manifest(
+        job_id=job.job_id,
+        status=str(completion_state.get("status") or ""),
+        summary=summary,
+        request=job.request if isinstance(job.request, Mapping) else {},
+        state=completion_state,
+        created_at=float(job.created_at or time.time()),
+        updated_at=float(completion_state.get("updated_at") or time.time()),
+    )
+    _write_class_analysis_session_manifest(
+        CLASS_ANALYSIS_ROOT,
+        manifest,
+        publish_latest=(manifest.get("status") == "completed"),
+    )
 
 
 CLASS_ANALYSIS_QWEN_REVIEW_TTL_SECONDS = max(
@@ -71651,6 +71710,18 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
                 out_dir,
                 completion_state,
             )
+            try:
+                _class_analysis_publish_session_manifest(
+                    job,
+                    out_dir,
+                    completion_state,
+                    result,
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to publish Data Quality Explorer session manifest for %s",
+                    job.job_id,
+                )
             if job.cancel_event.is_set():
                 raise RuntimeError("cancelled")
             job.result_path = str(result_path)
@@ -115019,6 +115090,8 @@ app.include_router(
         get_qwen_review_evidence_fn=get_class_analysis_qwen_review_evidence,
         cache_status_fn=get_class_analysis_cache_status,
         purge_cache_fn=purge_class_analysis_cache,
+        latest_session_fn=get_latest_class_analysis_session,
+        get_session_manifest_fn=get_class_analysis_session_manifest,
     )
 )
 

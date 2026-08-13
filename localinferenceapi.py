@@ -549,21 +549,29 @@ from services.class_analysis_session_store import (
     SESSION_STORE_FILENAME as CLASS_ANALYSIS_SESSION_STORE_FILENAME,
     SessionStoreError,
     build_class_analysis_session_store,
+    claim_class_analysis_evidence_worker,
+    clear_class_analysis_review_state,
     claim_class_analysis_evidence_batch,
     class_analysis_evidence_progress,
     complete_class_analysis_evidence_batch,
     fail_class_analysis_evidence_batch,
     get_class_analysis_evidence_task,
+    get_class_analysis_evidence_candidates,
     get_class_analysis_graph_payload,
     get_class_analysis_internal_evidence,
     get_class_analysis_point_detail_payload,
     get_class_analysis_point_evidence_payload,
     get_class_analysis_qwen_context,
     get_class_analysis_review_queue_payload,
+    heartbeat_class_analysis_evidence_lease,
+    heartbeat_class_analysis_evidence_worker,
     initialize_class_analysis_evidence_tasks,
     promote_class_analysis_evidence_task,
     read_session_store_metadata,
+    replace_class_analysis_review_state,
     release_class_analysis_evidence_leases,
+    release_class_analysis_evidence_worker,
+    upsert_class_analysis_review_state,
 )
 from services.class_analysis_sessions import (
     SessionManifestError as ClassAnalysisSessionManifestError,
@@ -17551,7 +17559,87 @@ def _class_analysis_session_store_call(callback: Callable[..., Any], *args, **kw
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
+_CLASS_ANALYSIS_SESSION_REVIEW_PROJECTION_LOCK = threading.Lock()
+_CLASS_ANALYSIS_SESSION_REVIEW_PROJECTION_READY: Set[str] = set()
+
+
+def _class_analysis_sync_review_receipt_to_session(
+    job_id: str,
+    point_id: str,
+    receipt: Mapping[str, Any],
+) -> None:
+    """Best-effort projection; the append-only receipt remains authoritative."""
+
+    try:
+        store_path = _class_analysis_session_store_path(job_id)
+        if not store_path.is_file():
+            return
+        disposition = str(receipt.get("disposition") or "").strip().lower()
+        if disposition == "clear":
+            clear_class_analysis_review_state(
+                store_path,
+                point_id=point_id,
+                review_object_key=str(receipt.get("review_object_key") or ""),
+            )
+        elif disposition:
+            upsert_class_analysis_review_state(
+                store_path,
+                point_id=point_id,
+                disposition=disposition,
+                revision=receipt.get("human_review_revision")
+                or receipt.get("entry_revision"),
+                reviewed_at=receipt.get("human_reviewed_at")
+                or receipt.get("updated_at"),
+                payload=receipt,
+            )
+    except Exception:
+        logger.exception(
+            "Could not project review receipt into session %s/%s",
+            job_id,
+            point_id,
+        )
+
+
+def _class_analysis_ensure_session_review_projection(job_id: str) -> None:
+    safe_job_id = str(job_id or "").strip()
+    if not safe_job_id or safe_job_id in _CLASS_ANALYSIS_SESSION_REVIEW_PROJECTION_READY:
+        return
+    with _CLASS_ANALYSIS_SESSION_REVIEW_PROJECTION_LOCK:
+        if safe_job_id in _CLASS_ANALYSIS_SESSION_REVIEW_PROJECTION_READY:
+            return
+        store_path = _class_analysis_session_store_path(safe_job_id)
+        if not store_path.is_file():
+            return
+        entries: List[Dict[str, Any]] = []
+        ledger_root = _class_analysis_review_disposition_root(
+            create=False,
+            strict=True,
+        )
+        if ledger_root is not None:
+            for shard_path in sorted(ledger_root.glob("*.json")):
+                shard_id = shard_path.stem
+                if re.fullmatch(r"[0-9a-f]{2}", shard_id) is None:
+                    continue
+                lock = CLASS_ANALYSIS_REVIEW_DISPOSITION_LOCKS[int(shard_id, 16)]
+                with lock:
+                    payload = _class_analysis_load_review_disposition_shard(
+                        ledger_root,
+                        shard_id,
+                        strict=True,
+                    )
+                for entry in (payload.get("entries") or {}).values():
+                    if (
+                        isinstance(entry, Mapping)
+                        and str(entry.get("analysis_job_id") or "") == safe_job_id
+                        and str(entry.get("point_id") or "").strip()
+                    ):
+                        entries.append(dict(entry))
+        replace_class_analysis_review_state(store_path, entries)
+        _CLASS_ANALYSIS_SESSION_REVIEW_PROJECTION_READY.add(safe_job_id)
+
+
 def get_class_analysis_session_graph(job_id: str, **filters) -> Dict[str, Any]:
+    _class_analysis_ensure_session_review_projection(job_id)
     return _class_analysis_session_store_call(
         get_class_analysis_graph_payload,
         _class_analysis_session_store_path(job_id),
@@ -17620,6 +17708,30 @@ def get_class_analysis_session_point_detail(job_id: str, point_id: str) -> Dict[
     point = payload.get("point")
     if isinstance(point, dict):
         job = _get_class_analysis_job(job_id)
+        review_keys = _class_analysis_disposition_keys_for_row(
+            point,
+            str(job.job_id or job_id),
+        )
+        review_entries = _class_analysis_lookup_review_dispositions(review_keys)
+        receipt = next(
+            (
+                review_entries[key]
+                for key in review_keys
+                if key in review_entries
+            ),
+            None,
+        )
+        payload["review_receipt"] = (
+            {
+                "disposition": str(receipt.get("disposition") or ""),
+                "human_reviewed_at": receipt.get("updated_at"),
+                "human_review_revision": str(receipt.get("entry_revision") or ""),
+                "origin": str(receipt.get("origin") or ""),
+                "client_action_id": str(receipt.get("client_action_id") or ""),
+            }
+            if isinstance(receipt, Mapping)
+            else None
+        )
         overlay = _class_analysis_apply_review_dispositions(
             {
                 "summary": {"analysis_job_id": str(job.job_id or job_id)},
@@ -53924,6 +54036,7 @@ def record_class_analysis_review_disposition(
             point_id,
             payload,
         )
+        _class_analysis_sync_review_receipt_to_session(job_id, point_id, response)
     return _class_analysis_finalize_review_training_capture(response)
 
 
@@ -53942,6 +54055,11 @@ def commit_class_analysis_dual_bbox_annotation_transaction(
         )
     review_receipt = response.get("review_disposition")
     if isinstance(review_receipt, dict):
+        _class_analysis_sync_review_receipt_to_session(
+            job_id,
+            point_id,
+            review_receipt,
+        )
         _class_analysis_finalize_review_training_capture(review_receipt)
     return response
 
@@ -54411,6 +54529,17 @@ def delete_class_analysis_review_history(
             raise
 
     deleted_count = sum(deleted_counts.values())
+    if deleted_count:
+        for review_object_key in entries_to_delete:
+            for resolved in resolved_by_key.get(review_object_key) or []:
+                _class_analysis_sync_review_receipt_to_session(
+                    str(job.job_id or job_id or ""),
+                    str(resolved.get("point_id") or ""),
+                    {
+                        "disposition": "clear",
+                        "review_object_key": review_object_key,
+                    },
+                )
     return {
         **response_base,
         "status": "deleted" if deleted_count else "nothing_to_delete",
@@ -67948,6 +68077,9 @@ def _class_analysis_refine_result_impl(
     out_dir: Path,
 ) -> Dict[str, Any]:
     started_at = time.time()
+    prepared_context = getattr(job, "_prepared_evidence_context", None)
+    if not isinstance(prepared_context, Mapping):
+        prepared_context = None
     baseline_memory = _class_analysis_memory_snapshot()
     job_memory_at_refinement_start = _class_analysis_track_job_memory(
         job,
@@ -68169,89 +68301,104 @@ def _class_analysis_refine_result_impl(
     excluded_ids = {
         str(candidate.get("point_id") or "") for candidate in rough
     }
-    query_records_by_id = {
-        str(record.get("point_id") or ""): record for record in records
-    }
+    query_records_by_id = (
+        prepared_context["query_records_by_id"]
+        if prepared_context is not None
+        else {
+            str(record.get("point_id") or ""): record for record in records
+        }
+    )
     result_points_by_id = {
         str(point.get("point_id") or ""): point
         for point in (result.get("points") or [])
         if isinstance(point, dict)
     }
-    spatial_context_by_id = {
-        str(record.get("point_id") or ""): record
-        for record in spatial_context_records
-        if isinstance(record, Mapping)
-        and str(record.get("point_id") or "")
-    }
-    rough_query_records = [
-        query_records_by_id[point_id]
-        for point_id in (
-            str(candidate.get("point_id") or "")
-            for candidate in rough
-        )
-        if point_id in query_records_by_id
-    ]
-    overlap_index = _class_analysis_patch_build_overlap_index(
-        rough_query_records,
-        spatial_context_records,
+    spatial_context_by_id = (
+        prepared_context["spatial_context_by_id"]
+        if prepared_context is not None
+        else {
+            str(record.get("point_id") or ""): record
+            for record in spatial_context_records
+            if isinstance(record, Mapping)
+            and str(record.get("point_id") or "")
+        }
     )
-    frequent_overlap_prior_started_at = time.time()
-    prior_phase_ranges = {
-        "scan_records": (0.780, 0.784),
-        "capture_groups": (0.784, 0.787),
-        "capture_perceptual_clusters": (0.787, 0.789),
-        "overlap_geometry": (0.789, 0.795),
-    }
+    if prepared_context is not None:
+        overlap_index = prepared_context["overlap_index"]
+        frequent_overlap_prior = prepared_context["frequent_overlap_prior"]
+        frequent_overlap_prior_elapsed = float(
+            prepared_context.get("frequent_overlap_prior_elapsed") or 0.0
+        )
+    else:
+        rough_query_records = [
+            query_records_by_id[point_id]
+            for point_id in (
+                str(candidate.get("point_id") or "")
+                for candidate in rough
+            )
+            if point_id in query_records_by_id
+        ]
+        overlap_index = _class_analysis_patch_build_overlap_index(
+            rough_query_records,
+            spatial_context_records,
+        )
+        frequent_overlap_prior_started_at = time.time()
+        prior_phase_ranges = {
+            "scan_records": (0.780, 0.784),
+            "capture_groups": (0.784, 0.787),
+            "capture_perceptual_clusters": (0.787, 0.789),
+            "overlap_geometry": (0.789, 0.795),
+        }
 
-    def frequent_overlap_prior_progress(
-        phase: str, processed: int, total: int
-    ) -> None:
-        phase_start, phase_end = prior_phase_ranges.get(
-            str(phase), (0.780, 0.795)
-        )
-        fraction = (
-            min(1.0, max(0.0, float(processed) / max(1, int(total))))
-            if total
-            else 1.0
-        )
-        _class_analysis_refinement_progress(
-            job,
-            progress=phase_start + (phase_end - phase_start) * fraction,
-            message=(
-                "Learning capture-aware overlap prior: "
-                f"{phase} {processed}/{total} ..."
+        def frequent_overlap_prior_progress(
+            phase: str, processed: int, total: int
+        ) -> None:
+            phase_start, phase_end = prior_phase_ranges.get(
+                str(phase), (0.780, 0.795)
+            )
+            fraction = (
+                min(1.0, max(0.0, float(processed) / max(1, int(total))))
+                if total
+                else 1.0
+            )
+            _class_analysis_refinement_progress(
+                job,
+                progress=phase_start + (phase_end - phase_start) * fraction,
+                message=(
+                    "Learning capture-aware overlap prior: "
+                    f"{phase} {processed}/{total} ..."
+                ),
+                stage="Learning capture-aware overlap prior",
+                stage_index=3,
+                processed=int(processed),
+                total=int(total),
+            )
+
+        frequent_overlap_prior = _class_analysis_build_frequent_overlap_prior(
+            spatial_context_records,
+            trusted_screened_point_ids={
+                str(record.get("point_id") or "").strip()
+                for record in records
+                if str(record.get("point_id") or "").strip()
+            },
+            fit_screening_scope=(
+                scope if scope in {"selected_class", "all_classes"}
+                else "all_classes"
             ),
-            stage="Learning capture-aware overlap prior",
-            stage_index=3,
-            processed=int(processed),
-            total=int(total),
+            fit_screening_exhaustive=not bool(
+                (result.get("summary") or {}).get("sampled")
+            ),
+            excluded_suspicious_point_ids=excluded_ids,
+            should_cancel=job.cancel_event.is_set,
+            progress_callback=frequent_overlap_prior_progress,
+            memory_check=lambda: _class_analysis_refinement_memory_snapshot(
+                baseline_memory,
+                job=job,
+            ),
         )
-
-    frequent_overlap_prior = _class_analysis_build_frequent_overlap_prior(
-        spatial_context_records,
-        trusted_screened_point_ids={
-            str(record.get("point_id") or "").strip()
-            for record in records
-            if str(record.get("point_id") or "").strip()
-        },
-        fit_screening_scope=(
-            scope if scope in {"selected_class", "all_classes"}
-            else "all_classes"
-        ),
-        fit_screening_exhaustive=not bool(
-            (result.get("summary") or {}).get("sampled")
-        ),
-        excluded_suspicious_point_ids=excluded_ids,
-        should_cancel=job.cancel_event.is_set,
-        progress_callback=frequent_overlap_prior_progress,
-        memory_check=lambda: _class_analysis_refinement_memory_snapshot(
-            baseline_memory,
-            job=job,
-        ),
-    )
-    frequent_overlap_prior_elapsed = (
-        time.time() - frequent_overlap_prior_started_at
-    )
+        frequent_overlap_prior_elapsed = (
+            time.time() - frequent_overlap_prior_started_at
+        )
     with CLASS_ANALYSIS_JOBS_LOCK:
         previous_refinement_runtime = (
             job.runtime.get("refinement")
@@ -68441,14 +68588,18 @@ def _class_analysis_refine_result_impl(
             regular_candidates.append(candidate)
         else:
             regular_candidates.append(candidate)
-    anchor_selection: Dict[str, Any] = {}
-    anchors = _class_analysis_refinement_anchor_records(
-        spatial_context_records,
-        excluded_point_ids=excluded_ids,
-        config=config,
-        result_points_by_id=result_points_by_id,
-        diagnostics_out=anchor_selection,
-    )
+    if prepared_context is not None:
+        anchor_selection = dict(prepared_context.get("anchor_selection") or {})
+        anchors = prepared_context["anchors"]
+    else:
+        anchor_selection = {}
+        anchors = _class_analysis_refinement_anchor_records(
+            spatial_context_records,
+            excluded_point_ids=excluded_ids,
+            config=config,
+            result_points_by_id=result_points_by_id,
+            diagnostics_out=anchor_selection,
+        )
     has_ordinary_spatial_candidate = any(
         str(candidate.get("point_id") or "")
         not in pair_conflict_evidence_by_point_id
@@ -68458,6 +68609,10 @@ def _class_analysis_refine_result_impl(
         Path(str(candidate.get("_image_path") or "")).is_file()
         for candidate in regular_candidates
     )
+    if prepared_context is not None and anchors:
+        # The prepared bank proves that exact query scoring is available even
+        # when the compact task payload intentionally omits private image paths.
+        pair_only_spatial_ready = True
     if (
         pair_conflict_evidence_by_point_id
         and not has_ordinary_spatial_candidate
@@ -68712,23 +68867,43 @@ def _class_analysis_refine_result_impl(
             raise RuntimeError("cancelled")
         return result
     bank_started_at = time.time()
-    fingerprint = _class_analysis_refinement_bank_fingerprint(
-        spatial_context_records,
-        anchor_records=anchors,
-        request=request,
-        config=config,
+    fingerprint = (
+        str(prepared_context.get("fingerprint") or "")
+        if prepared_context is not None
+        else _class_analysis_refinement_bank_fingerprint(
+            spatial_context_records,
+            anchor_records=anchors,
+            request=request,
+            config=config,
+        )
     )
     cache_candidate = _class_analysis_refinement_bank_cache_path(
         fingerprint,
         create=False,
     )
-    cache_entry_existed = bool(
+    cache_entry_existed = prepared_context is None and bool(
         cache_candidate is not None
         and (cache_candidate.exists() or cache_candidate.is_symlink())
     )
-    cached = _class_analysis_load_refinement_bank(fingerprint)
-    cache_hit = cached is not None
-    refinement_warnings: List[str] = []
+    cached = (
+        (
+            prepared_context["bank"],
+            prepared_context["grid_shape"],
+            prepared_context["exact_view_calibration"],
+        )
+        if prepared_context is not None
+        else _class_analysis_load_refinement_bank(fingerprint)
+    )
+    cache_hit = bool(
+        prepared_context.get("cache_hit")
+        if prepared_context is not None
+        else cached is not None
+    )
+    refinement_warnings: List[str] = list(
+        prepared_context.get("warnings") or []
+        if prepared_context is not None
+        else []
+    )
     if cache_entry_existed and cached is None:
         refinement_warnings.append(
             "reference_bank_cache_invalid_rebuilt"
@@ -68748,7 +68923,11 @@ def _class_analysis_refine_result_impl(
         raise RuntimeError("cancelled")
     if cached is not None:
         bank, grid_shape, exact_view_calibration = cached
-        backend_name = "cache"
+        backend_name = (
+            str(prepared_context.get("backend_name") or "cache")
+            if prepared_context is not None
+            else "cache"
+        )
         _class_analysis_refinement_progress(
             job,
             progress=0.89,
@@ -69528,8 +69707,13 @@ CLASS_ANALYSIS_EVIDENCE_VLM_WAIT_SECONDS = max(
     60,
     _env_int("CLASS_ANALYSIS_EVIDENCE_VLM_WAIT_SECONDS", 60 * 60),
 )
+CLASS_ANALYSIS_EVIDENCE_WORKER_LEASE_SECONDS = max(
+    60,
+    _env_int("CLASS_ANALYSIS_EVIDENCE_WORKER_LEASE_SECONDS", 120),
+)
 _CLASS_ANALYSIS_EVIDENCE_WORKERS_LOCK = threading.Lock()
 _CLASS_ANALYSIS_EVIDENCE_WORKERS: Dict[str, threading.Thread] = {}
+_CLASS_ANALYSIS_EVIDENCE_WORKER_INSTANCE = f"{os.getpid()}:{uuid.uuid4().hex}"
 
 
 def _class_analysis_prepare_background_refinement(
@@ -69611,14 +69795,172 @@ def _class_analysis_evidence_records(
     return rows
 
 
+def _class_analysis_prepare_evidence_context(
+    *,
+    job: ClassAnalysisJob,
+    records: Sequence[Dict[str, Any]],
+    spatial_context_records: Sequence[Mapping[str, Any]],
+    candidates: Sequence[Mapping[str, Any]],
+) -> Dict[str, Any]:
+    """Prepare immutable session-wide evidence state exactly once per worker."""
+
+    if job.cancel_event.is_set():
+        raise RuntimeError("cancelled")
+    config = _class_analysis_refinement_config(job.request)
+    config.validate()
+    baseline_memory = _class_analysis_memory_snapshot()
+    query_records_by_id = {
+        str(record.get("point_id") or ""): record
+        for record in records
+        if str(record.get("point_id") or "")
+    }
+    spatial_context_by_id = {
+        str(record.get("point_id") or ""): record
+        for record in spatial_context_records
+        if isinstance(record, Mapping)
+        and str(record.get("point_id") or "")
+    }
+    excluded_ids = {
+        str(candidate.get("point_id") or "")
+        for candidate in candidates
+        if str(candidate.get("point_id") or "")
+    }
+    rough_query_records = [
+        query_records_by_id[point_id]
+        for point_id in excluded_ids
+        if point_id in query_records_by_id
+    ]
+    _class_analysis_refinement_progress(
+        job,
+        progress=0.78,
+        message=(
+            "Preparing reusable spatial context: indexing "
+            f"{len(rough_query_records)}/{len(spatial_context_records)} objects ..."
+        ),
+        stage="Preparing reusable spatial context",
+        stage_index=3,
+        processed=0,
+        total=len(spatial_context_records),
+    )
+    overlap_index = _class_analysis_patch_build_overlap_index(
+        rough_query_records,
+        spatial_context_records,
+    )
+    prior_started_at = time.time()
+
+    def prior_progress(phase: str, processed: int, total: int) -> None:
+        _class_analysis_refinement_progress(
+            job,
+            progress=0.79,
+            message=f"Building reusable overlap prior: {phase} {processed}/{total} ...",
+            stage="Building reusable overlap prior",
+            stage_index=3,
+            processed=int(processed),
+            total=int(total),
+        )
+
+    frequent_overlap_prior = _class_analysis_build_frequent_overlap_prior(
+        spatial_context_records,
+        trusted_screened_point_ids=set(query_records_by_id),
+        fit_screening_scope="all_classes",
+        fit_screening_exhaustive=not bool((job.summary or {}).get("sampled")),
+        excluded_suspicious_point_ids=excluded_ids,
+        should_cancel=job.cancel_event.is_set,
+        progress_callback=prior_progress,
+        memory_check=lambda: _class_analysis_refinement_memory_snapshot(
+            baseline_memory,
+            job=job,
+        ),
+    )
+    frequent_overlap_prior_elapsed = time.time() - prior_started_at
+    anchor_selection: Dict[str, Any] = {}
+    anchors = _class_analysis_refinement_anchor_records(
+        spatial_context_records,
+        excluded_point_ids=excluded_ids,
+        config=config,
+        result_points_by_id=query_records_by_id,
+        diagnostics_out=anchor_selection,
+    )
+    if not anchors:
+        raise RuntimeError("class_analysis_refinement_reference_anchors_missing")
+    fingerprint = _class_analysis_refinement_bank_fingerprint(
+        spatial_context_records,
+        anchor_records=anchors,
+        request=job.request,
+        config=config,
+    )
+    cached = _class_analysis_load_refinement_bank(fingerprint)
+    cache_hit = cached is not None
+    warnings: List[str] = []
+    if cached is not None:
+        bank, grid_shape, exact_view_calibration = cached
+        backend_name = "cache"
+    else:
+        bank, grid_shape, backend_name, exact_view_calibration = (
+            _class_analysis_build_refinement_bank(
+                anchors=anchors,
+                spatial_context_records=spatial_context_records,
+                request=job.request,
+                config=config,
+                job=job,
+                baseline_memory=baseline_memory,
+            )
+        )
+        if exact_view_calibration.get("cache_reusable") is False:
+            warnings.append(
+                "reference_bank_cache_suppressed_transient_build_failure"
+            )
+        else:
+            _class_analysis_write_refinement_bank(
+                fingerprint,
+                bank=bank,
+                grid_shape=grid_shape,
+                calibration_diagnostics=exact_view_calibration,
+            )
+    if job.cancel_event.is_set():
+        raise RuntimeError("cancelled")
+    _class_analysis_refinement_progress(
+        job,
+        progress=0.89,
+        message=(
+            "Reusable spatial context ready; evaluating "
+            f"{len(candidates)} candidates in bounded batches."
+        ),
+        stage="Spatial context ready",
+        stage_index=4,
+        processed=len(anchors),
+        total=len(anchors),
+    )
+    return {
+        "schema": "class-analysis-evidence-context-v1",
+        "query_records_by_id": query_records_by_id,
+        "spatial_context_by_id": spatial_context_by_id,
+        "overlap_index": overlap_index,
+        "frequent_overlap_prior": frequent_overlap_prior,
+        "frequent_overlap_prior_elapsed": frequent_overlap_prior_elapsed,
+        "anchors": anchors,
+        "anchor_selection": anchor_selection,
+        "fingerprint": fingerprint,
+        "bank": bank,
+        "grid_shape": grid_shape,
+        "exact_view_calibration": exact_view_calibration,
+        "backend_name": backend_name,
+        "cache_hit": cache_hit,
+        "warnings": warnings,
+    }
+
+
 def _class_analysis_evidence_batch_key(
     request: Mapping[str, Any],
     point_ids: Sequence[str],
+    *,
+    context_fingerprint: str = "",
 ) -> str:
     payload = {
-        "schema": "class-analysis-evidence-batch-v1",
+        "schema": "class-analysis-evidence-batch-v2",
         "request": json_sanitize(dict(request)),
         "point_ids": list(point_ids),
+        "context_fingerprint": str(context_fingerprint or ""),
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -69691,7 +70033,16 @@ def _class_analysis_run_evidence_batch(
     items: Sequence[Mapping[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], bool, str]:
     point_ids = [str(item.get("point_id") or "") for item in items]
-    batch_key = _class_analysis_evidence_batch_key(job.request, point_ids)
+    prepared_context = getattr(job, "_prepared_evidence_context", None)
+    batch_key = _class_analysis_evidence_batch_key(
+        job.request,
+        point_ids,
+        context_fingerprint=str(
+            prepared_context.get("fingerprint") or ""
+            if isinstance(prepared_context, Mapping)
+            else ""
+        ),
+    )
     batch_dir_raw = (
         job_dir / CLASS_ANALYSIS_EVIDENCE_BATCH_DIRNAME / f"ceb_{batch_key[:24]}"
     )
@@ -69703,13 +70054,40 @@ def _class_analysis_run_evidence_batch(
     if cached is not None:
         with cached.open("r", encoding="utf-8") as handle:
             payload = json.load(handle)
+        cached_rows = payload.get("rows") if isinstance(payload, dict) else None
+        artifacts_valid = True
+        for row in cached_rows if isinstance(cached_rows, list) else []:
+            evidence = row.get("evidence") if isinstance(row, Mapping) else None
+            artifact = evidence.get("_artifact") if isinstance(evidence, Mapping) else None
+            if not isinstance(artifact, Mapping):
+                continue
+            artifact_dir = _class_analysis_prepare_dir(
+                job_dir / str(artifact.get("batch_relpath") or ""),
+                job_dir,
+            )
+            if (
+                artifact_dir is None
+                or _safe_existing_regular_file_within_root_impl(
+                    artifact_dir / str(artifact.get("sidecar_file") or ""),
+                    artifact_dir,
+                )
+                is None
+                or _safe_existing_regular_file_within_root_impl(
+                    artifact_dir / str(artifact.get("manifest_file") or ""),
+                    artifact_dir,
+                )
+                is None
+            ):
+                artifacts_valid = False
+                break
         if (
             isinstance(payload, dict)
             and payload.get("batch_key") == batch_key
             and payload.get("point_ids") == point_ids
-            and isinstance(payload.get("rows"), list)
+            and isinstance(cached_rows, list)
+            and artifacts_valid
         ):
-            return list(payload["rows"]), True, str(payload.get("backend") or "")
+            return list(cached_rows), True, str(payload.get("backend") or "")
 
     candidates = [
         dict(item.get("candidate") or {})
@@ -69730,8 +70108,13 @@ def _class_analysis_run_evidence_batch(
     shadow_job.progress = 0.0
     shadow_job.logs = []
     shadow_job.runtime = {}
-    shadow_job.cancel_event = threading.Event()
     shadow_job._refinement_sidecar_accumulator = None
+    shadow_job._prepared_evidence_context = getattr(
+        job,
+        "_prepared_evidence_context",
+        None,
+    )
+    shadow_job.cancel_event = job.cancel_event
     refined = _class_analysis_refine_result(
         records=records,
         spatial_context_records=spatial_context_records,
@@ -69785,7 +70168,7 @@ def _class_analysis_run_evidence_batch(
         cache_path,
         batch_dir,
         {
-            "schema": "class-analysis-evidence-batch-v1",
+            "schema": "class-analysis-evidence-batch-v2",
             "batch_key": batch_key,
             "point_ids": point_ids,
             "backend": backend,
@@ -69795,11 +70178,38 @@ def _class_analysis_run_evidence_batch(
     return rows, False, backend
 
 
-def _class_analysis_evidence_worker(job_id: str) -> None:
+def _class_analysis_evidence_worker(job_id: str, owner_id: str) -> None:
     started_at = time.time()
     cache_hits = 0
     backend = "DINOv3 TokenCut"
     last_error = ""
+    worker_heartbeat_stop = threading.Event()
+
+    def worker_heartbeat() -> None:
+        interval = max(
+            10.0,
+            min(30.0, CLASS_ANALYSIS_EVIDENCE_WORKER_LEASE_SECONDS / 3.0),
+        )
+        while not worker_heartbeat_stop.wait(interval):
+            try:
+                if not heartbeat_class_analysis_evidence_worker(
+                    _class_analysis_session_store_path(job_id),
+                    owner_id=owner_id,
+                    lease_seconds=CLASS_ANALYSIS_EVIDENCE_WORKER_LEASE_SECONDS,
+                ):
+                    return
+            except Exception:
+                logger.exception(
+                    "Could not heartbeat spatial-evidence worker for %s",
+                    job_id,
+                )
+
+    worker_heartbeat_thread = threading.Thread(
+        target=worker_heartbeat,
+        name=f"class-analysis-evidence-owner-{job_id[:8]}",
+        daemon=True,
+    )
+    worker_heartbeat_thread.start()
     try:
         job = _get_class_analysis_job(job_id)
         job_dir = _class_analysis_job_dir(job_id, create=False)
@@ -69816,17 +70226,71 @@ def _class_analysis_evidence_worker(job_id: str) -> None:
         )
         if not spatial_records:
             spatial_records = records
-        while True:
+        frozen_candidates = get_class_analysis_evidence_candidates(store_path)
+        job._prepared_evidence_context = _class_analysis_prepare_evidence_context(
+            job=job,
+            records=records,
+            spatial_context_records=spatial_records,
+            candidates=frozen_candidates,
+        )
+        prepared_context = job._prepared_evidence_context
+        _class_analysis_write_json(
+            job_dir / "evidence_context.json",
+            job_dir,
+            {
+                "schema": "class-analysis-evidence-context-v1",
+                "reference_bank_fingerprint": str(
+                    prepared_context.get("fingerprint") or ""
+                ),
+                "candidate_count": len(frozen_candidates),
+                "record_count": len(records),
+                "spatial_context_count": len(spatial_records),
+                "anchor_count": len(prepared_context.get("anchors") or []),
+                "reference_bank_cache_hit": bool(
+                    prepared_context.get("cache_hit")
+                ),
+                "prepared_at": time.time(),
+            },
+        )
+        while not job.cancel_event.is_set():
             claim = claim_class_analysis_evidence_batch(
                 store_path,
                 limit=CLASS_ANALYSIS_EVIDENCE_BATCH_SIZE,
                 lease_seconds=CLASS_ANALYSIS_EVIDENCE_LEASE_SECONDS,
                 max_attempts=CLASS_ANALYSIS_EVIDENCE_MAX_ATTEMPTS,
+                owner_id=owner_id,
             )
             items = claim.get("items") or []
             lease_token = str(claim.get("lease_token") or "")
             if not items or not lease_token:
                 break
+            heartbeat_stop = threading.Event()
+
+            def heartbeat() -> None:
+                interval = max(
+                    10.0,
+                    min(60.0, CLASS_ANALYSIS_EVIDENCE_LEASE_SECONDS / 3.0),
+                )
+                while not heartbeat_stop.wait(interval):
+                    try:
+                        heartbeat_class_analysis_evidence_lease(
+                            store_path,
+                            lease_token=lease_token,
+                            owner_id=owner_id,
+                            lease_seconds=CLASS_ANALYSIS_EVIDENCE_LEASE_SECONDS,
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Could not heartbeat spatial-evidence lease for %s",
+                            job_id,
+                        )
+
+            heartbeat_thread = threading.Thread(
+                target=heartbeat,
+                name=f"class-analysis-evidence-heartbeat-{job_id[:8]}",
+                daemon=True,
+            )
+            heartbeat_thread.start()
             try:
                 rows, cache_hit, resolved_backend = _class_analysis_run_evidence_batch(
                     job=job,
@@ -69838,6 +70302,7 @@ def _class_analysis_evidence_worker(job_id: str) -> None:
                 complete_class_analysis_evidence_batch(
                     store_path,
                     lease_token=lease_token,
+                    owner_id=owner_id,
                     rows=rows,
                 )
                 cache_hits += int(cache_hit)
@@ -69845,6 +70310,13 @@ def _class_analysis_evidence_worker(job_id: str) -> None:
                 last_error = ""
             except Exception as exc:
                 last_error = str(exc) or type(exc).__name__
+                if job.cancel_event.is_set() or last_error == "cancelled":
+                    release_class_analysis_evidence_leases(
+                        store_path,
+                        owner_id=owner_id,
+                        expired_only=False,
+                    )
+                    break
                 logger.exception(
                     "Spatial-evidence batch failed for %s",
                     job_id,
@@ -69852,9 +70324,13 @@ def _class_analysis_evidence_worker(job_id: str) -> None:
                 fail_class_analysis_evidence_batch(
                     store_path,
                     lease_token=lease_token,
+                    owner_id=owner_id,
                     error=last_error,
                     max_attempts=CLASS_ANALYSIS_EVIDENCE_MAX_ATTEMPTS,
                 )
+            finally:
+                heartbeat_stop.set()
+                heartbeat_thread.join(timeout=2.0)
             _class_analysis_evidence_manifest_update(
                 job,
                 class_analysis_evidence_progress(store_path),
@@ -69887,6 +70363,27 @@ def _class_analysis_evidence_worker(job_id: str) -> None:
         except Exception:
             logger.exception("Could not publish spatial-evidence worker failure")
     finally:
+        worker_heartbeat_stop.set()
+        worker_heartbeat_thread.join(timeout=2.0)
+        try:
+            store_path = _class_analysis_session_store_path(job_id)
+            release_class_analysis_evidence_leases(
+                store_path,
+                owner_id=owner_id,
+                expired_only=False,
+            )
+            release_class_analysis_evidence_worker(
+                store_path,
+                owner_id=owner_id,
+            )
+        except Exception:
+            logger.exception("Could not release spatial-evidence leases for %s", job_id)
+        try:
+            job = _get_class_analysis_job(job_id)
+            if hasattr(job, "_prepared_evidence_context"):
+                delattr(job, "_prepared_evidence_context")
+        except Exception:
+            pass
         with _CLASS_ANALYSIS_EVIDENCE_WORKERS_LOCK:
             current = _CLASS_ANALYSIS_EVIDENCE_WORKERS.get(job_id)
             if current is threading.current_thread():
@@ -69906,15 +70403,36 @@ def _class_analysis_start_evidence_worker(job_id: str) -> bool:
         current = _CLASS_ANALYSIS_EVIDENCE_WORKERS.get(job_id)
         if current is not None and current.is_alive():
             return False
-        release_class_analysis_evidence_leases(store_path)
+        release_class_analysis_evidence_leases(
+            store_path,
+            expired_only=True,
+        )
+        owner_id = (
+            f"{_CLASS_ANALYSIS_EVIDENCE_WORKER_INSTANCE}:"
+            f"{job_id}:{uuid.uuid4().hex}"
+        )
+        if not claim_class_analysis_evidence_worker(
+            store_path,
+            owner_id=owner_id,
+            lease_seconds=CLASS_ANALYSIS_EVIDENCE_WORKER_LEASE_SECONDS,
+        ):
+            return False
         worker = threading.Thread(
             target=_class_analysis_evidence_worker,
-            args=(job_id,),
+            args=(job_id, owner_id),
             name=f"class-analysis-evidence-{job_id[:8]}",
             daemon=True,
         )
         _CLASS_ANALYSIS_EVIDENCE_WORKERS[job_id] = worker
-        worker.start()
+        try:
+            worker.start()
+        except Exception:
+            _CLASS_ANALYSIS_EVIDENCE_WORKERS.pop(job_id, None)
+            release_class_analysis_evidence_worker(
+                store_path,
+                owner_id=owner_id,
+            )
+            raise
     return True
 
 

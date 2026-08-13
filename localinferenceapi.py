@@ -545,6 +545,15 @@ from services.class_analysis_cache_admin import (
     cache_inventory as _class_analysis_cache_inventory,
     purge_cache as _class_analysis_purge_cache,
 )
+from services.class_analysis_session_store import (
+    SESSION_STORE_FILENAME as CLASS_ANALYSIS_SESSION_STORE_FILENAME,
+    SessionStoreError,
+    build_class_analysis_session_store,
+    get_class_analysis_graph_payload,
+    get_class_analysis_point_detail_payload,
+    get_class_analysis_point_evidence_payload,
+    get_class_analysis_review_queue_payload,
+)
 from services.class_analysis_sessions import (
     SessionManifestError as ClassAnalysisSessionManifestError,
     build_session_manifest as _build_class_analysis_session_manifest,
@@ -17388,6 +17397,56 @@ def get_class_analysis_session_manifest(job_id: str) -> Dict[str, Any]:
             HTTP_404_NOT_FOUND if detail.endswith("not_found") else HTTP_409_CONFLICT
         )
         raise HTTPException(status_code=status_code, detail=detail) from exc
+
+
+def _class_analysis_session_store_path(job_id: str) -> Path:
+    identifier = str(job_id or "").strip()
+    if not re.fullmatch(r"ca_[A-Za-z0-9]+", identifier):
+        raise HTTPException(status_code=400, detail="class_analysis_job_id_invalid")
+    root = CLASS_ANALYSIS_ROOT.resolve()
+    path = (root / identifier / CLASS_ANALYSIS_SESSION_STORE_FILENAME).resolve()
+    if root not in path.parents:
+        raise HTTPException(status_code=400, detail="class_analysis_job_id_invalid")
+    return path
+
+
+def _class_analysis_session_store_call(callback: Callable[..., Any], *args, **kwargs):
+    try:
+        return callback(*args, **kwargs)
+    except SessionStoreError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+def get_class_analysis_session_graph(job_id: str, **filters) -> Dict[str, Any]:
+    return _class_analysis_session_store_call(
+        get_class_analysis_graph_payload,
+        _class_analysis_session_store_path(job_id),
+        **filters,
+    )
+
+
+def get_class_analysis_session_review_queue(job_id: str, **pagination) -> Dict[str, Any]:
+    return _class_analysis_session_store_call(
+        get_class_analysis_review_queue_payload,
+        _class_analysis_session_store_path(job_id),
+        **pagination,
+    )
+
+
+def get_class_analysis_session_point_detail(job_id: str, point_id: str) -> Dict[str, Any]:
+    return _class_analysis_session_store_call(
+        get_class_analysis_point_detail_payload,
+        _class_analysis_session_store_path(job_id),
+        point_id,
+    )
+
+
+def get_class_analysis_session_point_evidence(job_id: str, point_id: str) -> Dict[str, Any]:
+    return _class_analysis_session_store_call(
+        get_class_analysis_point_evidence_payload,
+        _class_analysis_session_store_path(job_id),
+        point_id,
+    )
 
 
 def _class_analysis_publish_session_manifest(
@@ -71564,6 +71623,15 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
         if job.cancel_event.is_set():
             raise RuntimeError("cancelled")
         raw_points = result.get("points", [])
+        session_store_artifact = build_class_analysis_session_store(
+            out_dir / CLASS_ANALYSIS_SESSION_STORE_FILENAME,
+            raw_points if isinstance(raw_points, list) else [],
+            summary=(result.get("summary") if isinstance(result.get("summary"), dict) else {}),
+            request=job.request,
+            projection_coordinates=projection_coordinates,
+            expected_point_count=(len(raw_points) if isinstance(raw_points, list) else 0),
+            cancel_check=job.cancel_event.is_set,
+        )
         points_storage = _class_analysis_write_points_store(
             out_dir / CLASS_ANALYSIS_POINTS_DB_FILENAME,
             out_dir,
@@ -71572,6 +71640,16 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
         result = _class_analysis_public_result(result, in_place=True)
         public_points = result.pop("points", [])
         result["points_storage"] = points_storage
+        result["session_transport"] = dict(session_store_artifact.get("transport") or {})
+        for queue_name in (
+            "wrong_class_candidates",
+            "refinement_candidates",
+            "vignette_candidates",
+            "within_class_outlier_candidates",
+        ):
+            queue = result.pop(queue_name, None)
+            if isinstance(queue, list):
+                queue.clear()
         if isinstance(public_points, list):
             public_points.clear()
         publication_memory = _class_analysis_record_job_memory(job)
@@ -71624,6 +71702,13 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
             result_snapshot=result_snapshot,
             config_snapshot=config_snapshot,
             private_identity_out=private_artifact_identities,
+        )
+        artifact_binding.update(
+            {
+                key: value
+                for key, value in session_store_artifact.items()
+                if key != "transport"
+            }
         )
         completion_state = {
             "schema": "class-analysis-job-state-v1",
@@ -74507,6 +74592,11 @@ def _class_analysis_stream_result_json(
 
 def get_class_analysis_result_response(job_id: str) -> Any:
     """Stream modern point stores while preserving the historical JSON shape."""
+    if _class_analysis_session_store_path(job_id).is_file():
+        raise HTTPException(
+            status_code=409,
+            detail="class_analysis_result_requires_bounded_session_endpoints",
+        )
     job = _get_class_analysis_job(job_id)
     if isinstance(job.result, dict):
         return get_class_analysis_result(job_id)
@@ -115092,6 +115182,10 @@ app.include_router(
         purge_cache_fn=purge_class_analysis_cache,
         latest_session_fn=get_latest_class_analysis_session,
         get_session_manifest_fn=get_class_analysis_session_manifest,
+        get_session_graph_fn=get_class_analysis_session_graph,
+        get_session_review_queue_fn=get_class_analysis_session_review_queue,
+        get_session_point_detail_fn=get_class_analysis_session_point_detail,
+        get_session_point_evidence_fn=get_class_analysis_session_point_evidence,
     )
 )
 

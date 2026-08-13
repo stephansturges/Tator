@@ -553,6 +553,7 @@ from services.class_analysis_session_store import (
     get_class_analysis_point_detail_payload,
     get_class_analysis_point_evidence_payload,
     get_class_analysis_review_queue_payload,
+    read_session_store_metadata,
 )
 from services.class_analysis_sessions import (
     SessionManifestError as ClassAnalysisSessionManifestError,
@@ -17426,19 +17427,53 @@ def get_class_analysis_session_graph(job_id: str, **filters) -> Dict[str, Any]:
 
 
 def get_class_analysis_session_review_queue(job_id: str, **pagination) -> Dict[str, Any]:
-    return _class_analysis_session_store_call(
+    payload = _class_analysis_session_store_call(
         get_class_analysis_review_queue_payload,
         _class_analysis_session_store_path(job_id),
         **pagination,
     )
+    items = [
+        dict(item)
+        for item in (payload.get("items") or [])
+        if isinstance(item, Mapping)
+    ]
+    if items:
+        job = _get_class_analysis_job(job_id)
+        overlay = _class_analysis_apply_review_dispositions(
+            {
+                "summary": {"analysis_job_id": str(job.job_id or job_id)},
+                "points": items,
+                "wrong_class_candidates": items,
+            },
+            job=job,
+            point_review_keys=_class_analysis_point_review_keys(items),
+        )
+        payload["items"] = list(overlay.get("wrong_class_candidates") or [])
+        payload["returned"] = len(payload["items"])
+    return payload
 
 
 def get_class_analysis_session_point_detail(job_id: str, point_id: str) -> Dict[str, Any]:
-    return _class_analysis_session_store_call(
+    payload = _class_analysis_session_store_call(
         get_class_analysis_point_detail_payload,
         _class_analysis_session_store_path(job_id),
         point_id,
     )
+    point = payload.get("point")
+    if isinstance(point, dict):
+        job = _get_class_analysis_job(job_id)
+        overlay = _class_analysis_apply_review_dispositions(
+            {
+                "summary": {"analysis_job_id": str(job.job_id or job_id)},
+                "points": [point],
+            },
+            job=job,
+            point_review_keys=_class_analysis_point_review_keys([point]),
+        )
+        points = overlay.get("points") or []
+        if points:
+            payload["point"] = points[0]
+    return payload
 
 
 def get_class_analysis_session_point_evidence(job_id: str, point_id: str) -> Dict[str, Any]:
@@ -73646,6 +73681,116 @@ def _get_class_analysis_job(job_id: str) -> ClassAnalysisJob:
         if not safe_job_id:
             raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="job_not_found")
         job_dir = _class_analysis_job_dir(safe_job_id, create=False)
+        session_store_path = _safe_existing_regular_file_within_root_impl(
+            job_dir / CLASS_ANALYSIS_SESSION_STORE_FILENAME,
+            job_dir,
+        )
+        if session_store_path is not None:
+            # Never parse the legacy multi-gigabyte result when restoring a
+            # normalized session. Compact state plus session.sqlite3 are the
+            # v2 recovery contract.
+            errors: List[str] = []
+            config_payload: Dict[str, Any] = {}
+            state_payload: Dict[str, Any] = {}
+            metadata: Dict[str, Any] = {}
+            result_path = _safe_existing_regular_file_within_root_impl(
+                job_dir / "result.json",
+                job_dir,
+            )
+            try:
+                raw_config = _class_analysis_json_artifact_snapshot(
+                    job_dir / "config.json"
+                ).get("payload")
+                if isinstance(raw_config, dict):
+                    config_payload = raw_config
+                else:
+                    errors.append("config_json_invalid")
+            except Exception:
+                errors.append("config_json_invalid")
+            try:
+                raw_state = _class_analysis_json_artifact_snapshot(
+                    job_dir / CLASS_ANALYSIS_JOB_STATE_FILENAME
+                ).get("payload")
+                if isinstance(raw_state, dict):
+                    state_payload = raw_state
+                else:
+                    errors.append("job_state_json_invalid")
+            except Exception:
+                errors.append("job_state_json_invalid")
+            try:
+                metadata = read_session_store_metadata(session_store_path)
+            except Exception:
+                errors.append("session_store_metadata_invalid")
+            try:
+                manifest = read_session_manifest(job_dir)
+                artifact = (
+                    manifest.get("artifacts", {}).get("session_store")
+                    if isinstance(manifest.get("artifacts"), Mapping)
+                    else None
+                )
+                if (
+                    not isinstance(artifact, Mapping)
+                    or str(artifact.get("file") or "")
+                    != CLASS_ANALYSIS_SESSION_STORE_FILENAME
+                    or int(artifact.get("bytes") or -1)
+                    != int(session_store_path.stat().st_size)
+                ):
+                    errors.append("session_store_manifest_binding_invalid")
+            except Exception:
+                errors.append("session_manifest_invalid")
+            restored_status = str(state_payload.get("status") or "failed").lower()
+            if restored_status not in {"completed", "cancelled"}:
+                errors.append("job_state_status_invalid")
+            summary = dict(metadata.get("summary") or {})
+            summary.setdefault("analysis_job_id", safe_job_id)
+            summary.setdefault("object_count", int(metadata.get("point_count") or 0))
+            summary.setdefault("class_counts", dict(metadata.get("class_counts") or {}))
+            summary["session_transport"] = {
+                "schema": str(metadata.get("schema") or ""),
+                "projection_modes": list(metadata.get("projection_modes") or []),
+                "point_count": int(metadata.get("point_count") or 0),
+                "evidence_count": int(metadata.get("evidence_count") or 0),
+            }
+            runtime: Dict[str, Any] = {}
+            terminal_memory = _class_analysis_validated_terminal_job_memory(
+                state_payload,
+                result=None,
+            )
+            if terminal_memory is not None:
+                runtime["job_memory"] = terminal_memory
+            thumb_dir = job_dir / "thumbnails"
+            job = ClassAnalysisJob(
+                job_id=safe_job_id,
+                status="failed" if errors else restored_status,
+                progress=1.0,
+                message=(
+                    "Stored class analysis failed bounded-session verification."
+                    if errors
+                    else str(state_payload.get("message") or "").strip()
+                    or "Restored completed class analysis job from bounded storage."
+                ),
+                request=config_payload,
+                result_path=(str(result_path) if not errors and result_path else None),
+                thumbnail_dir=(str(thumb_dir) if not errors and thumb_dir.is_dir() else None),
+                summary=(
+                    summary
+                    if not errors
+                    else {"artifact_integrity": {"status": "failed", "errors": errors}}
+                ),
+                runtime=runtime,
+                error=(
+                    "class_analysis_bounded_session_invalid:" + ",".join(errors)
+                    if errors
+                    else None
+                ),
+                _artifact_binding={
+                    "session_store_file": CLASS_ANALYSIS_SESSION_STORE_FILENAME,
+                    "session_store_bytes": int(session_store_path.stat().st_size),
+                },
+            )
+            with CLASS_ANALYSIS_JOBS_LOCK:
+                job = CLASS_ANALYSIS_JOBS.setdefault(safe_job_id, job)
+            return job
         result_path = _safe_existing_regular_file_within_root_impl(job_dir / "result.json", job_dir)
         if result_path is None:
             raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="job_not_found")

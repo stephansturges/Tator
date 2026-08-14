@@ -40259,6 +40259,131 @@ def _resolve_transient_session(session_id: str) -> Dict[str, Any]:
     return session
 
 
+def _class_analysis_snapshot_record_identity(record: Mapping[str, Any]) -> str:
+    """Bind an internal transient session to one immutable snapshot record."""
+
+    images: List[Dict[str, str]] = []
+    for raw in record.get("images") or []:
+        if not isinstance(raw, Mapping):
+            return ""
+        relpath = str(raw.get("image_relpath") or "").strip()
+        sha256 = str(raw.get("image_sha256") or "").strip().lower()
+        if not relpath or re.fullmatch(r"[0-9a-f]{64}", sha256) is None:
+            return ""
+        images.append({"image_relpath": relpath, "image_sha256": sha256})
+    if not images:
+        return ""
+    payload = {
+        "snapshot_id": str(record.get("snapshot_id") or "").strip(),
+        "workspace_dir": str(record.get("workspace_dir") or "").strip(),
+        "labelmap": [str(value or "") for value in (record.get("labelmap") or [])],
+        "images": sorted(
+            images,
+            key=lambda row: (row["image_relpath"], row["image_sha256"]),
+        ),
+    }
+    return hashlib.sha256(
+        json.dumps(
+            payload,
+            ensure_ascii=True,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def _transient_session_dataset_root(session: Mapping[str, Any]) -> Path:
+    """Resolve ordinary roots normally and snapshot roots through their registry."""
+
+    if str(session.get("source_kind") or "") != "class_analysis_snapshot":
+        return _validate_linked_dataset_path(str(session.get("dataset_root") or ""))
+    snapshot_id = str(session.get("class_analysis_snapshot_id") or "").strip()
+    expected_identity = str(
+        session.get("class_analysis_snapshot_identity") or ""
+    ).strip()
+    if not snapshot_id or not expected_identity:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_annotation_source_identity_missing",
+        )
+    with CLASS_ANALYSIS_ACTIVE_SNAPSHOTS_LOCK:
+        record = CLASS_ANALYSIS_ACTIVE_SNAPSHOTS.get(snapshot_id)
+        if not isinstance(record, Mapping):
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail="class_analysis_annotation_source_snapshot_missing",
+            )
+        observed_identity = str(record.get("_annotation_source_identity") or "").strip()
+        if not observed_identity:
+            observed_identity = _class_analysis_snapshot_record_identity(record)
+            if observed_identity and isinstance(record, dict):
+                record["_annotation_source_identity"] = observed_identity
+        workspace_value = str(record.get("workspace_dir") or "").strip()
+    if not observed_identity or observed_identity != expected_identity:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_annotation_source_snapshot_changed",
+        )
+    try:
+        workspace = Path(workspace_value).resolve(strict=True)
+        stored_root = Path(str(session.get("dataset_root") or "")).resolve(strict=True)
+        class_root = CLASS_ANALYSIS_ROOT.resolve(strict=True)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_annotation_source_missing",
+        ) from exc
+    if (
+        workspace != stored_root
+        or not workspace.is_dir()
+        or _storage_path_has_symlink_component(workspace)
+        or not _path_is_within_root_impl(workspace, class_root)
+    ):
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_annotation_source_changed",
+        )
+    return workspace
+
+
+def _transient_session_annotation_source_root(
+    session: Mapping[str, Any],
+    dataset_root: Path,
+) -> Path:
+    if str(session.get("source_kind") or "") != "class_analysis_snapshot":
+        return dataset_root
+    job_id = str(session.get("class_analysis_job_id") or "").strip()
+    source_value = str(
+        session.get("class_analysis_annotation_source_root") or ""
+    ).strip()
+    if not job_id or not source_value:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_annotation_source_identity_missing",
+        )
+    try:
+        job_root = _class_analysis_job_dir(job_id).resolve(strict=True)
+        source_root = Path(source_value).resolve(strict=True)
+        expected_root = (job_root / "annotation_source").resolve(strict=True)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_annotation_source_missing",
+        ) from exc
+    if (
+        source_root != expected_root
+        or source_root.is_symlink()
+        or not source_root.is_dir()
+        or _storage_path_has_symlink_component(source_root)
+        or not _path_is_within_root_impl(source_root, job_root)
+    ):
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_annotation_source_changed",
+        )
+    return source_root
+
+
 def _mutate_transient_session(
     session_id: str,
     mutate_fn: Callable[[Dict[str, Any]], Any],
@@ -40335,7 +40460,7 @@ def save_transient_dataset(
                     detail="transient_session_revision_conflict",
                 )
         session = copy.deepcopy(session)
-    dataset_root = _validate_linked_dataset_path(str(session.get("dataset_root") or ""))
+    dataset_root = _transient_session_dataset_root(session)
     base_id = _sanitize_yolo_run_id_impl(dataset_id or dataset_root.name) or "linked_dataset"
     registry_root = _dataset_registry_storage_root(
         create=True, detail="dataset_register_target_invalid"
@@ -40841,8 +40966,12 @@ def get_transient_annotation_manifest(session_id: str):
         source_revision = int(session.get("_state_revision") or 0)
     except Exception:
         source_revision = 0
-    dataset_root = _validate_linked_dataset_path(str(session.get("dataset_root") or ""))
+    dataset_root = _transient_session_dataset_root(session)
     yolo_layout = str(session.get("yolo_layout") or "flat")
+    annotation_source_root = _transient_session_annotation_source_root(
+        session,
+        dataset_root,
+    )
     rows: List[Dict[str, Any]] = []
     overlay_labels = (
         session.get("overlay_labels") if isinstance(session.get("overlay_labels"), dict) else {}
@@ -40862,8 +40991,16 @@ def get_transient_annotation_manifest(session_id: str):
         if key in overlay_labels:
             lines = [str(x).strip() for x in (overlay_labels.get(key) or []) if str(x).strip()]
         else:
-            source_path = _annotation_source_label_path(dataset_root, yolo_layout, split, rel)
-            source_text = _annotation_read_text_within_root(source_path, dataset_root)
+            source_path = _annotation_source_label_path(
+                annotation_source_root,
+                yolo_layout,
+                split,
+                rel,
+            )
+            source_text = _annotation_read_text_within_root(
+                source_path,
+                annotation_source_root,
+            )
             lines = (
                 [ln.strip() for ln in source_text.splitlines() if ln.strip()]
                 if source_text is not None
@@ -40873,7 +41010,7 @@ def get_transient_annotation_manifest(session_id: str):
             text_val = str(overlay_text.get(key) or "")
         else:
             text_val = _annotation_source_text_value(
-                dataset_root,
+                annotation_source_root,
                 rel,
                 split=split,
                 yolo_layout=yolo_layout,
@@ -40930,12 +41067,20 @@ def get_transient_annotation_manifest(session_id: str):
         ),
         "progress": progress,
         "images": rows,
+        "source_kind": str(session.get("source_kind") or ""),
+        "class_analysis_job_id": str(session.get("class_analysis_job_id") or ""),
+        "class_analysis_snapshot_id": str(
+            session.get("class_analysis_snapshot_id") or ""
+        ),
+        "class_analysis_input_digest": str(
+            session.get("class_analysis_input_digest") or ""
+        ),
     }
 
 
 def get_transient_annotation_image(session_id: str, split: str, image_relpath: str):
     session = _resolve_transient_session(session_id)
-    dataset_root = _validate_linked_dataset_path(str(session.get("dataset_root") or ""))
+    dataset_root = _transient_session_dataset_root(session)
     split_norm = _annotation_normalise_split(split)
     rel = _annotation_normalise_image_relpath(image_relpath)
     image_path = _resolve_annotation_image_path(
@@ -40950,8 +41095,12 @@ def save_transient_annotation_snapshot(session_id: str, payload: Dict[str, Any])
     status_value = _annotation_requested_status(payload)
     normalised_records = _normalise_annotation_snapshot_records(payload.get("records"))
     if normalised_records:
-        dataset_root = _validate_linked_dataset_path(str(session.get("dataset_root") or ""))
+        dataset_root = _transient_session_dataset_root(session)
         yolo_layout = str(session.get("yolo_layout") or "flat")
+        annotation_source_root = _transient_session_annotation_source_root(
+            session,
+            dataset_root,
+        )
         _validate_annotation_snapshot_record_images(
             dataset_root,
             yolo_layout,
@@ -40959,6 +41108,7 @@ def save_transient_annotation_snapshot(session_id: str, payload: Dict[str, Any])
         )
     else:
         dataset_root = None
+        annotation_source_root = None
         yolo_layout = str(session.get("yolo_layout") or "flat")
     source_presence: Dict[str, Tuple[bool, bool]] = {}
     session_labels = session.get("overlay_labels") if isinstance(session.get("overlay_labels"), dict) else {}
@@ -40971,14 +41121,14 @@ def save_transient_annotation_snapshot(session_id: str, payload: Dict[str, Any])
             old_has_lines = any(str(item).strip() for item in (session_labels.get(key) or []))
         else:
             source_label_path = _annotation_source_label_path(
-                dataset_root,
+                annotation_source_root,
                 yolo_layout,
                 split,
                 rel,
             )
             source_label_text = _annotation_read_text_within_root(
                 source_label_path,
-                dataset_root,
+                annotation_source_root,
             )
             old_has_lines = bool(source_label_text and source_label_text.strip())
         if key in session_text:
@@ -40986,7 +41136,7 @@ def save_transient_annotation_snapshot(session_id: str, payload: Dict[str, Any])
         else:
             old_has_text = bool(
                 _annotation_source_text_value(
-                    dataset_root,
+                    annotation_source_root,
                     rel,
                     split=split,
                     yolo_layout=yolo_layout,
@@ -42760,7 +42910,7 @@ def _class_analysis_source(payload: Dict[str, Any]) -> Dict[str, Any]:
         if not session_id:
             raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="session_id_required")
         session = _resolve_transient_session(session_id)
-        dataset_root = _validate_linked_dataset_path(str(session.get("dataset_root") or ""))
+        dataset_root = _transient_session_dataset_root(session)
         manifest = get_transient_annotation_manifest(session_id)
         return {
             "source_mode": "transient",
@@ -74612,6 +74762,548 @@ def _class_analysis_active_snapshot_record_workspace(
     return workspace
 
 
+_CLASS_ANALYSIS_ANNOTATION_SOURCE_SCHEMA = (
+    "class-analysis-job-annotation-source-v2"
+)
+_CLASS_ANALYSIS_ANNOTATION_SOURCE_LOCK = threading.Lock()
+
+
+def _class_analysis_materialized_text_stats(path: Path) -> Optional[Tuple[int, int]]:
+    if path.is_symlink() or not path.is_dir():
+        return None
+    count = 0
+    total_bytes = 0
+    for candidate in path.rglob("*"):
+        if candidate.is_symlink():
+            return None
+        if candidate.is_dir():
+            continue
+        if not candidate.is_file() or candidate.suffix.lower() != ".txt":
+            return None
+        count += 1
+        total_bytes += int(candidate.stat().st_size)
+    return count, total_bytes
+
+
+def _class_analysis_replace_materialized_directory(
+    staging: Path,
+    target: Path,
+    workspace: Path,
+) -> None:
+    backup: Optional[Path] = None
+    if target.is_symlink() or (target.exists() and not target.is_dir()):
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_annotation_source_target_invalid",
+        )
+    try:
+        if target.exists():
+            backup = workspace / f".{target.name}.{uuid.uuid4().hex}.previous"
+            os.replace(target, backup)
+        os.replace(staging, target)
+        _fsync_directory(workspace)
+        if backup is not None:
+            shutil.rmtree(backup)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        if not target.exists() and backup is not None and backup.exists():
+            try:
+                os.replace(backup, target)
+                _fsync_directory(workspace)
+            except Exception:
+                logger.exception(
+                    "Failed to restore prior class-analysis annotation source at %s",
+                    target,
+                )
+        raise HTTPException(
+            status_code=HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="class_analysis_annotation_source_materialization_failed",
+        ) from exc
+
+
+def _class_analysis_session_workspace_manifest_path(
+    *,
+    job_id: str,
+    session_manifest: Mapping[str, Any],
+    snapshot_id: str,
+    workspace: Path,
+) -> Path:
+    artifacts = (
+        session_manifest.get("artifacts")
+        if isinstance(session_manifest.get("artifacts"), Mapping)
+        else {}
+    )
+    config_artifact = (
+        artifacts.get("config")
+        if isinstance(artifacts.get("config"), Mapping)
+        else {}
+    )
+    config_name = str(config_artifact.get("file") or "").strip()
+    config_sha256 = str(config_artifact.get("sha256") or "").strip().lower()
+    try:
+        config_bytes_expected = int(config_artifact.get("bytes"))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_annotation_source_config_invalid",
+        ) from exc
+    if (
+        config_name != "config.json"
+        or re.fullmatch(r"[0-9a-f]{64}", config_sha256) is None
+        or config_bytes_expected <= 0
+        or config_bytes_expected > 16 * 1024 * 1024
+    ):
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_annotation_source_config_invalid",
+        )
+    job_root = _class_analysis_job_dir(job_id).resolve(strict=True)
+    config_path = (job_root / config_name).resolve(strict=True)
+    if (
+        config_path.parent != job_root
+        or config_path.is_symlink()
+        or not config_path.is_file()
+    ):
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_annotation_source_config_invalid",
+        )
+    config_bytes = config_path.read_bytes()
+    if (
+        len(config_bytes) != config_bytes_expected
+        or hashlib.sha256(config_bytes).hexdigest() != config_sha256
+    ):
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_annotation_source_config_changed",
+        )
+    try:
+        config = json.loads(config_bytes.decode("utf-8"))
+        if not isinstance(config, Mapping):
+            raise ValueError("config must be an object")
+        configured_workspace = Path(
+            str(config.get("workspace_dir") or "")
+        ).resolve(strict=True)
+        manifest_path = Path(
+            str(config.get("workspace_manifest_path") or "")
+        ).resolve(strict=True)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_annotation_source_config_invalid",
+        ) from exc
+    if (
+        str(config.get("snapshot_id") or config.get("workspace_id") or "").strip()
+        != snapshot_id
+        or configured_workspace != workspace
+        or manifest_path.is_symlink()
+        or not manifest_path.is_file()
+        or not _path_is_within_root_impl(manifest_path, workspace)
+    ):
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_annotation_source_config_changed",
+        )
+    return manifest_path
+
+
+def _class_analysis_materialize_snapshot_annotation_source(
+    *,
+    job_id: str,
+    analysis_input_digest: str,
+    snapshot_id: str,
+    snapshot: Mapping[str, Any],
+    workspace: Path,
+    manifest_path: Path,
+    source_root: Path,
+) -> Dict[str, Any]:
+    """Materialize immutable manifest labels once; human edits stay in overlays."""
+
+    marker_path = source_root / ".annotation_source.json"
+    with _CLASS_ANALYSIS_ANNOTATION_SOURCE_LOCK:
+        try:
+            job_root = _class_analysis_job_dir(job_id).resolve(strict=True)
+            expected_source_root = (job_root / "annotation_source").resolve(
+                strict=False
+            )
+            if (
+                source_root.resolve(strict=False) != expected_source_root
+                or source_root.is_symlink()
+                or not _path_is_within_root_impl(source_root, job_root)
+            ):
+                raise ValueError("source root invalid")
+            source_root.mkdir(parents=False, exist_ok=True)
+            if source_root.is_symlink() or not source_root.is_dir():
+                raise ValueError("source root invalid")
+            resolved_manifest_path = manifest_path.resolve(strict=True)
+            if (
+                resolved_manifest_path != manifest_path
+                or manifest_path.is_symlink()
+                or not _path_is_within_root_impl(manifest_path, workspace)
+            ):
+                raise ValueError("manifest path invalid")
+        except Exception as exc:
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail="class_analysis_annotation_source_path_invalid",
+            ) from exc
+        try:
+            if manifest_path.is_symlink() or not manifest_path.is_file():
+                raise ValueError("manifest missing")
+            manifest_bytes = manifest_path.read_bytes()
+            if not manifest_bytes or len(manifest_bytes) > 256 * 1024 * 1024:
+                raise ValueError("manifest size invalid")
+            manifest_payload = json.loads(manifest_bytes.decode("utf-8"))
+        except Exception as exc:
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail="class_analysis_annotation_source_manifest_invalid",
+            ) from exc
+        if not isinstance(manifest_payload, Mapping):
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail="class_analysis_annotation_source_manifest_invalid",
+            )
+        labelmap = [str(value or "") for value in (snapshot.get("labelmap") or [])]
+        if (
+            str(manifest_payload.get("snapshot_id") or "").strip() != snapshot_id
+            or [str(value or "") for value in (manifest_payload.get("labelmap") or [])]
+            != labelmap
+            or str(manifest_payload.get("yolo_layout") or "flat") != "flat"
+        ):
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail="class_analysis_annotation_source_manifest_changed",
+            )
+        expected_images = {
+            str(item.get("image_relpath") or "").strip(): str(
+                item.get("image_sha256") or ""
+            ).strip().lower()
+            for item in (snapshot.get("images") or [])
+            if isinstance(item, Mapping)
+        }
+        if not expected_images:
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail="class_analysis_annotation_source_snapshot_invalid",
+            )
+        source_rows: List[Tuple[Path, List[str], str]] = []
+        seen_relpaths: Set[str] = set()
+        seen_label_relpaths: Set[str] = set()
+        object_count = 0
+        for raw_row in manifest_payload.get("images") or []:
+            if not isinstance(raw_row, Mapping):
+                raise HTTPException(
+                    status_code=HTTP_409_CONFLICT,
+                    detail="class_analysis_annotation_source_manifest_invalid",
+                )
+            rel = _class_analysis_safe_relpath(
+                str(raw_row.get("image_relpath") or raw_row.get("image_name") or "")
+            )
+            rel_key = rel.as_posix()
+            label_rel_key = rel.with_suffix(".txt").as_posix()
+            row_sha256 = str(raw_row.get("image_sha256") or "").strip().lower()
+            if (
+                rel_key in seen_relpaths
+                or label_rel_key in seen_label_relpaths
+                or rel_key not in expected_images
+                or (row_sha256 and row_sha256 != expected_images[rel_key])
+            ):
+                raise HTTPException(
+                    status_code=HTTP_409_CONFLICT,
+                    detail="class_analysis_annotation_source_manifest_changed",
+                )
+            seen_relpaths.add(rel_key)
+            seen_label_relpaths.add(label_rel_key)
+            label_lines = [
+                str(line).strip()
+                for line in (raw_row.get("label_lines") or [])
+                if str(line).strip()
+            ]
+            object_count += len(label_lines)
+            source_rows.append(
+                (rel, label_lines, str(raw_row.get("text_label") or ""))
+            )
+
+        manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+        marker_expected = {
+            "schema": _CLASS_ANALYSIS_ANNOTATION_SOURCE_SCHEMA,
+            "job_id": job_id,
+            "snapshot_id": snapshot_id,
+            "analysis_input_digest": analysis_input_digest,
+            "manifest_sha256": manifest_sha256,
+            "image_count": len(expected_images),
+            "labeled_image_count": len(source_rows),
+            "object_count": object_count,
+        }
+        if marker_path.exists() or marker_path.is_symlink():
+            try:
+                if marker_path.is_symlink() or not marker_path.is_file():
+                    raise ValueError("marker invalid")
+                marker = json.loads(marker_path.read_text(encoding="utf-8"))
+                if not isinstance(marker, Mapping):
+                    raise ValueError("marker invalid")
+                for key, value in marker_expected.items():
+                    if marker.get(key) != value:
+                        raise ValueError("marker changed")
+                label_stats = _class_analysis_materialized_text_stats(
+                    source_root / "labels"
+                )
+                text_stats = _class_analysis_materialized_text_stats(
+                    source_root / "text_labels"
+                )
+                if (
+                    label_stats
+                    != (
+                        int(marker.get("label_file_count") or 0),
+                        int(marker.get("label_bytes") or 0),
+                    )
+                    or text_stats
+                    != (
+                        int(marker.get("text_file_count") or 0),
+                        int(marker.get("text_bytes") or 0),
+                    )
+                    or not (source_root / "labelmap.txt").is_file()
+                ):
+                    raise ValueError("materialized files changed")
+                return {**dict(marker), "reused": True}
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=HTTP_409_CONFLICT,
+                    detail="class_analysis_annotation_source_materialized_state_changed",
+                ) from exc
+
+        labels_stage = source_root / f".labels.{uuid.uuid4().hex}.tmp"
+        text_stage = source_root / f".text_labels.{uuid.uuid4().hex}.tmp"
+        label_file_count = 0
+        label_bytes = 0
+        text_file_count = 0
+        text_bytes = 0
+        try:
+            labels_stage.mkdir()
+            text_stage.mkdir()
+            for rel, label_lines, text_value in source_rows:
+                label_path = labels_stage / rel.with_suffix(".txt")
+                label_path.parent.mkdir(parents=True, exist_ok=True)
+                label_text = "\n".join(label_lines)
+                if label_text:
+                    label_text += "\n"
+                label_path.write_text(label_text, encoding="utf-8")
+                label_file_count += 1
+                label_bytes += len(label_text.encode("utf-8"))
+                if text_value:
+                    text_path = text_stage / _annotation_text_relpath(rel)
+                    text_path.parent.mkdir(parents=True, exist_ok=True)
+                    text_path.write_text(text_value, encoding="utf-8")
+                    text_file_count += 1
+                    text_bytes += len(text_value.encode("utf-8"))
+            _class_analysis_replace_materialized_directory(
+                labels_stage,
+                source_root / "labels",
+                source_root,
+            )
+            _class_analysis_replace_materialized_directory(
+                text_stage,
+                source_root / "text_labels",
+                source_root,
+            )
+            _annotation_write_text_within_root(
+                source_root / "labelmap.txt",
+                source_root,
+                "\n".join(labelmap) + ("\n" if labelmap else ""),
+            )
+            marker = {
+                **marker_expected,
+                "label_file_count": label_file_count,
+                "label_bytes": label_bytes,
+                "text_file_count": text_file_count,
+                "text_bytes": text_bytes,
+                "materialized_at": time.time(),
+            }
+            _class_analysis_write_json(marker_path, source_root, marker)
+            return {**marker, "reused": False}
+        finally:
+            for staging in (labels_stage, text_stage):
+                if staging.exists() and staging.is_dir() and not staging.is_symlink():
+                    shutil.rmtree(staging, ignore_errors=True)
+
+
+def create_class_analysis_session_annotation_session(job_id: str) -> Dict[str, Any]:
+    """Open the exact saved analysis snapshot through the annotation API."""
+
+    session_manifest = get_class_analysis_session_manifest(job_id)
+    source = (
+        session_manifest.get("source")
+        if isinstance(session_manifest.get("source"), Mapping)
+        else {}
+    )
+    snapshot_id = str(source.get("snapshot_id") or "").strip()
+    if not snapshot_id or str(source.get("mode") or "") != "active_workspace":
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_session_has_no_restorable_annotation_source",
+        )
+    with CLASS_ANALYSIS_ACTIVE_SNAPSHOTS_LOCK:
+        snapshot = copy.deepcopy(CLASS_ANALYSIS_ACTIVE_SNAPSHOTS.get(snapshot_id))
+    if not isinstance(snapshot, Mapping):
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_annotation_source_snapshot_missing",
+        )
+    labelmap = [str(value or "") for value in (snapshot.get("labelmap") or [])]
+    workspace = _class_analysis_active_snapshot_record_workspace(
+        snapshot,
+        snapshot_id=snapshot_id,
+        images=(snapshot.get("images") or []),
+        labelmap=labelmap,
+    )
+    snapshot_identity = _class_analysis_snapshot_record_identity(snapshot)
+    if workspace is None or not snapshot_identity:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_annotation_source_snapshot_changed",
+        )
+    with CLASS_ANALYSIS_ACTIVE_SNAPSHOTS_LOCK:
+        current_snapshot = CLASS_ANALYSIS_ACTIVE_SNAPSHOTS.get(snapshot_id)
+        if isinstance(current_snapshot, dict):
+            current_snapshot["_annotation_source_identity"] = snapshot_identity
+    analysis_input_digest = str(source.get("analysis_input_digest") or "").strip()
+    if re.fullmatch(r"[0-9a-f]{64}", analysis_input_digest) is None:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_annotation_source_input_identity_missing",
+        )
+    manifest_path = _class_analysis_session_workspace_manifest_path(
+        job_id=job_id,
+        session_manifest=session_manifest,
+        snapshot_id=snapshot_id,
+        workspace=workspace,
+    )
+    source_root = _class_analysis_job_dir(job_id) / "annotation_source"
+    materialized = _class_analysis_materialize_snapshot_annotation_source(
+        job_id=job_id,
+        analysis_input_digest=analysis_input_digest,
+        snapshot_id=snapshot_id,
+        snapshot=snapshot,
+        workspace=workspace,
+        manifest_path=manifest_path,
+        source_root=source_root,
+    )
+    expected_object_count = int(source.get("object_count") or 0)
+    if (
+        expected_object_count > 0
+        and int(materialized.get("object_count") or 0) != expected_object_count
+    ):
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="class_analysis_annotation_source_object_count_changed",
+        )
+    session_id = hashlib.sha256(
+        (
+            f"tator:class-analysis-job:{job_id}:{snapshot_id}:"
+            f"{analysis_input_digest}:{materialized.get('manifest_sha256') or ''}"
+        ).encode("utf-8")
+    ).hexdigest()
+    now = time.time()
+    expires_at = now + float(DATASET_TRANSIENT_SESSION_TTL_SECONDS)
+    dataset_label = str(
+        snapshot.get("dataset_label")
+        or session_manifest.get("dataset_label")
+        or "Restored Data Quality Explorer source"
+    )
+    with DATASET_TRANSIENT_LOCK:
+        existing = DATASET_TRANSIENT_SESSIONS.get(session_id)
+        if existing is None:
+            existing = _transient_session_state_load_locked(session_id)
+        reused_session = isinstance(existing, Mapping)
+        if reused_session:
+            session = copy.deepcopy(dict(existing))
+            try:
+                existing_root = Path(str(session.get("dataset_root") or "")).resolve(
+                    strict=True
+                )
+                existing_source_root = Path(
+                    str(session.get("class_analysis_annotation_source_root") or "")
+                ).resolve(strict=True)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=HTTP_409_CONFLICT,
+                    detail="class_analysis_annotation_source_session_changed",
+                ) from exc
+            if (
+                str(session.get("source_kind") or "")
+                != "class_analysis_snapshot"
+                or str(session.get("class_analysis_snapshot_id") or "")
+                != snapshot_id
+                or str(session.get("class_analysis_snapshot_identity") or "")
+                != snapshot_identity
+                or str(session.get("class_analysis_job_id") or "")
+                != str(job_id or "").strip()
+                or str(session.get("class_analysis_input_digest") or "")
+                != analysis_input_digest
+                or existing_source_root != source_root.resolve(strict=True)
+                or existing_root != workspace
+            ):
+                raise HTTPException(
+                    status_code=HTTP_409_CONFLICT,
+                    detail="class_analysis_annotation_source_session_changed",
+                )
+            try:
+                if float(session.get("expires_at") or 0) <= now:
+                    session["annotation_lock"] = {}
+                    session["resumed_after_expiry_at"] = now
+            except Exception:
+                session["annotation_lock"] = {}
+        else:
+            session = {
+                "session_id": session_id,
+                "dataset_root": str(workspace),
+                "created_at": now,
+                "annotation_status": "new",
+                "annotation_notes": "",
+                "annotation_cursor": None,
+                "annotation_progress": {},
+                "annotation_lock": {},
+                "overlay_labels": {},
+                "overlay_text": {},
+                "_state_revision": 0,
+            }
+        session.update(
+            {
+                "label": dataset_label,
+                "classes": labelmap,
+                "yolo_layout": "flat",
+                "updated_at": now,
+                "expires_at": expires_at,
+                "source_kind": "class_analysis_snapshot",
+                "class_analysis_job_id": str(job_id or "").strip(),
+                "class_analysis_snapshot_id": snapshot_id,
+                "class_analysis_snapshot_identity": snapshot_identity,
+                "class_analysis_input_digest": analysis_input_digest,
+                "class_analysis_annotation_source_root": str(source_root),
+            }
+        )
+        session = _transient_session_state_write_locked(session_id, session)
+        DATASET_TRANSIENT_SESSIONS[session_id] = session
+    return {
+        "schema": "class-analysis-annotation-session-v1",
+        "job_id": str(job_id or "").strip(),
+        "snapshot_id": snapshot_id,
+        "analysis_input_digest": analysis_input_digest,
+        "session_id": session_id,
+        "session_revision": int(session.get("_state_revision") or 0),
+        "dataset_label": dataset_label,
+        "image_count": len(snapshot.get("images") or []),
+        "object_count": int(source.get("object_count") or 0),
+        "reused_session": reused_session,
+        "reused_materialization": bool(materialized.get("reused")),
+        "source_manifest_sha256": str(
+            materialized.get("manifest_sha256") or ""
+        ),
+    }
+
+
 def _class_analysis_enqueue_active_workspace(
     *,
     job_id: str,
@@ -94085,7 +94777,7 @@ def _data_ingestion_transient_session_media_rows(
             if exc.status_code not in {HTTP_404_NOT_FOUND, 410} or not raw_open_path:
                 raise
     if session:
-        dataset_root = _validate_linked_dataset_path(str(session.get("dataset_root") or "")).resolve()
+        dataset_root = _transient_session_dataset_root(session).resolve()
         yolo_layout = str(session.get("yolo_layout") or "flat")
         label = str(session.get("label") or dataset_root.name or f"transient:{sid}")
     else:
@@ -117129,6 +117821,9 @@ app.include_router(
         purge_cache_fn=purge_class_analysis_cache,
         set_cache_budget_fn=set_class_analysis_cache_budget,
         latest_session_fn=get_latest_class_analysis_session,
+        open_session_annotation_source_fn=(
+            create_class_analysis_session_annotation_session
+        ),
         get_session_manifest_fn=get_class_analysis_session_manifest,
         get_session_graph_fn=get_class_analysis_session_graph,
         get_session_review_queue_fn=get_class_analysis_session_review_queue,

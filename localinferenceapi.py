@@ -76133,7 +76133,10 @@ def _get_class_analysis_job(job_id: str) -> ClassAnalysisJob:
             except Exception:
                 errors.append("session_store_metadata_invalid")
             try:
-                manifest = read_session_manifest(job_dir)
+                manifest = _read_class_analysis_session_manifest(
+                    CLASS_ANALYSIS_ROOT,
+                    safe_job_id,
+                )
                 artifact = (
                     manifest.get("artifacts", {}).get("session_store")
                     if isinstance(manifest.get("artifacts"), Mapping)

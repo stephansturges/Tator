@@ -562,6 +562,7 @@ from services.class_analysis_session_store import (
     get_class_analysis_point_detail_payload,
     get_class_analysis_point_evidence_payload,
     get_class_analysis_qwen_context,
+    get_class_analysis_review_history_payload,
     get_class_analysis_review_queue_payload,
     heartbeat_class_analysis_evidence_lease,
     heartbeat_class_analysis_evidence_worker,
@@ -17560,20 +17561,65 @@ def _class_analysis_session_store_call(callback: Callable[..., Any], *args, **kw
 
 
 _CLASS_ANALYSIS_SESSION_REVIEW_PROJECTION_LOCK = threading.Lock()
-_CLASS_ANALYSIS_SESSION_REVIEW_PROJECTION_READY: Set[str] = set()
+_CLASS_ANALYSIS_SESSION_REVIEW_PROJECTION_TOKENS: Dict[str, str] = {}
+
+
+def _class_analysis_review_ledger_projection_token(
+    ledger_root: Optional[Path],
+) -> str:
+    """Cheap cross-process change token for the atomic receipt shards."""
+
+    digest = hashlib.sha256()
+    if ledger_root is None:
+        digest.update(b"missing")
+        return digest.hexdigest()
+    for shard_path in sorted(ledger_root.glob("*.json")):
+        if re.fullmatch(r"[0-9a-f]{2}", shard_path.stem) is None:
+            continue
+        try:
+            stat = shard_path.stat()
+        except FileNotFoundError:
+            continue
+        digest.update(shard_path.name.encode("ascii"))
+        digest.update(str(int(stat.st_size)).encode("ascii"))
+        digest.update(str(int(stat.st_mtime_ns)).encode("ascii"))
+    return digest.hexdigest()
+
+
+def _class_analysis_review_projection_entry_order(
+    entry: Mapping[str, Any],
+) -> Tuple[float, str, str, str]:
+    """Order numeric receipt timestamps chronologically, not lexically."""
+
+    raw_updated_at = str(entry.get("updated_at") or "").strip()
+    try:
+        updated_at = float(raw_updated_at)
+    except (TypeError, ValueError):
+        updated_at = 0.0
+    if not math.isfinite(updated_at):
+        updated_at = 0.0
+    return (
+        updated_at,
+        raw_updated_at,
+        str(entry.get("review_object_key") or ""),
+        str(entry.get("point_id") or ""),
+    )
 
 
 def _class_analysis_sync_review_receipt_to_session(
     job_id: str,
     point_id: str,
     receipt: Mapping[str, Any],
-) -> None:
+) -> bool:
     """Best-effort projection; the append-only receipt remains authoritative."""
 
+    safe_job_id = str(job_id or "").strip()
+    with _CLASS_ANALYSIS_SESSION_REVIEW_PROJECTION_LOCK:
+        _CLASS_ANALYSIS_SESSION_REVIEW_PROJECTION_TOKENS.pop(safe_job_id, None)
     try:
-        store_path = _class_analysis_session_store_path(job_id)
+        store_path = _class_analysis_session_store_path(safe_job_id)
         if not store_path.is_file():
-            return
+            return False
         disposition = str(receipt.get("disposition") or "").strip().lower()
         if disposition == "clear":
             clear_class_analysis_review_state(
@@ -17592,50 +17638,118 @@ def _class_analysis_sync_review_receipt_to_session(
                 or receipt.get("updated_at"),
                 payload=receipt,
             )
+        # Keep the ledger token invalid. Another process may have committed a
+        # different receipt between this point projection and token sampling;
+        # the next read must perform the complete authoritative reconciliation.
+        return True
     except Exception:
         logger.exception(
             "Could not project review receipt into session %s/%s",
-            job_id,
+            safe_job_id,
             point_id,
         )
+        return False
 
 
 def _class_analysis_ensure_session_review_projection(job_id: str) -> None:
     safe_job_id = str(job_id or "").strip()
-    if not safe_job_id or safe_job_id in _CLASS_ANALYSIS_SESSION_REVIEW_PROJECTION_READY:
+    if not safe_job_id:
+        return
+    ledger_root = _class_analysis_review_disposition_root(
+        create=False,
+        strict=True,
+    )
+    token = _class_analysis_review_ledger_projection_token(ledger_root)
+    if _CLASS_ANALYSIS_SESSION_REVIEW_PROJECTION_TOKENS.get(safe_job_id) == token:
         return
     with _CLASS_ANALYSIS_SESSION_REVIEW_PROJECTION_LOCK:
-        if safe_job_id in _CLASS_ANALYSIS_SESSION_REVIEW_PROJECTION_READY:
-            return
-        store_path = _class_analysis_session_store_path(safe_job_id)
-        if not store_path.is_file():
-            return
-        entries: List[Dict[str, Any]] = []
         ledger_root = _class_analysis_review_disposition_root(
             create=False,
             strict=True,
         )
-        if ledger_root is not None:
-            for shard_path in sorted(ledger_root.glob("*.json")):
-                shard_id = shard_path.stem
-                if re.fullmatch(r"[0-9a-f]{2}", shard_id) is None:
-                    continue
-                lock = CLASS_ANALYSIS_REVIEW_DISPOSITION_LOCKS[int(shard_id, 16)]
-                with lock:
-                    payload = _class_analysis_load_review_disposition_shard(
-                        ledger_root,
-                        shard_id,
-                        strict=True,
-                    )
-                for entry in (payload.get("entries") or {}).values():
-                    if (
-                        isinstance(entry, Mapping)
-                        and str(entry.get("analysis_job_id") or "") == safe_job_id
-                        and str(entry.get("point_id") or "").strip()
-                    ):
+        token = _class_analysis_review_ledger_projection_token(ledger_root)
+        if _CLASS_ANALYSIS_SESSION_REVIEW_PROJECTION_TOKENS.get(safe_job_id) == token:
+            return
+        store_path = _class_analysis_session_store_path(safe_job_id)
+        if not store_path.is_file():
+            return
+        for _attempt in range(3):
+            token_before = _class_analysis_review_ledger_projection_token(
+                ledger_root
+            )
+            entries: List[Dict[str, Any]] = []
+            if ledger_root is not None:
+                for shard_path in sorted(ledger_root.glob("*.json")):
+                    shard_id = shard_path.stem
+                    if re.fullmatch(r"[0-9a-f]{2}", shard_id) is None:
+                        continue
+                    lock = CLASS_ANALYSIS_REVIEW_DISPOSITION_LOCKS[
+                        int(shard_id, 16)
+                    ]
+                    with lock:
+                        payload = _class_analysis_load_review_disposition_shard(
+                            ledger_root,
+                            shard_id,
+                            strict=True,
+                        )
+                    for entry in (payload.get("entries") or {}).values():
+                        if not isinstance(entry, Mapping):
+                            continue
+                        review_key = str(
+                            entry.get("review_object_key") or ""
+                        ).strip()
+                        point_id = str(entry.get("point_id") or "").strip()
+                        if not point_id and not review_key:
+                            continue
+                        if (
+                            not review_key
+                            and str(entry.get("analysis_job_id") or "")
+                                != safe_job_id
+                        ):
+                            continue
                         entries.append(dict(entry))
-        replace_class_analysis_review_state(store_path, entries)
-        _CLASS_ANALYSIS_SESSION_REVIEW_PROJECTION_READY.add(safe_job_id)
+                    tombstones = payload.get("tombstones")
+                    if isinstance(tombstones, Mapping):
+                        for tombstone in tombstones.values():
+                            if not isinstance(tombstone, Mapping):
+                                continue
+                            review_key = str(
+                                tombstone.get("review_object_key") or ""
+                            ).strip()
+                            if not review_key:
+                                continue
+                            # History deletion and revision-safe clear remove
+                            # the live entry. Preserve that authoritative
+                            # absence as an explicit projection row so the
+                            # session's immutable build-time reviewed bit
+                            # cannot resurrect the deleted decision.
+                            entries.append(
+                                {
+                                    "point_id": "",
+                                    "review_object_key": review_key,
+                                    "disposition": "clear",
+                                    "entry_revision": str(
+                                        tombstone.get("entry_revision") or ""
+                                    ),
+                                    "updated_at": tombstone.get("deleted_at") or 0,
+                                    "tombstone": dict(tombstone),
+                                }
+                            )
+            token_after = _class_analysis_review_ledger_projection_token(
+                ledger_root
+            )
+            if token_before != token_after:
+                continue
+            entries.sort(key=_class_analysis_review_projection_entry_order)
+            replace_class_analysis_review_state(store_path, entries)
+            _CLASS_ANALYSIS_SESSION_REVIEW_PROJECTION_TOKENS[
+                safe_job_id
+            ] = token_after
+            return
+        raise HTTPException(
+            status_code=503,
+            detail="class_analysis_review_projection_changed_during_reconciliation",
+        )
 
 
 def get_class_analysis_session_graph(job_id: str, **filters) -> Dict[str, Any]:
@@ -17648,6 +17762,7 @@ def get_class_analysis_session_graph(job_id: str, **filters) -> Dict[str, Any]:
 
 
 def get_class_analysis_session_review_queue(job_id: str, **pagination) -> Dict[str, Any]:
+    _class_analysis_ensure_session_review_projection(job_id)
     try:
         requested_limit = max(1, min(100, int(pagination.get("limit") or 36)))
     except (TypeError, ValueError):
@@ -17697,6 +17812,18 @@ def get_class_analysis_session_review_queue(job_id: str, **pagination) -> Dict[s
     payload["returned"] = len(payload["items"])
     payload["next_cursor"] = next_cursor
     return payload
+
+
+def get_class_analysis_session_review_history(
+    job_id: str,
+    **options,
+) -> Dict[str, Any]:
+    _class_analysis_ensure_session_review_projection(job_id)
+    return _class_analysis_session_store_call(
+        get_class_analysis_review_history_payload,
+        _class_analysis_session_store_path(job_id),
+        **options,
+    )
 
 
 def get_class_analysis_session_point_detail(job_id: str, point_id: str) -> Dict[str, Any]:
@@ -54036,7 +54163,7 @@ def record_class_analysis_review_disposition(
             point_id,
             payload,
         )
-        _class_analysis_sync_review_receipt_to_session(job_id, point_id, response)
+    _class_analysis_sync_review_receipt_to_session(job_id, point_id, response)
     return _class_analysis_finalize_review_training_capture(response)
 
 
@@ -66117,9 +66244,24 @@ def _class_analysis_apply_refinement_failure(
         )
     config = _class_analysis_refinement_config(request)
     scope = str((result.get("summary") or {}).get("analysis_scope") or "")
-    rough, within = _class_analysis_refinement_rough_candidates(
-        result, scope=scope, config=config
-    )
+    if prepared_context is not None:
+        # Evidence workers receive immutable Stage-1 candidates in bounded
+        # batches. Re-running selected-class sampling per batch silently drops
+        # candidates and makes results depend on batch boundaries.
+        rough = [
+            dict(candidate)
+            for candidate in (result.get("wrong_class_candidates") or [])
+            if isinstance(candidate, Mapping)
+        ]
+        within = [
+            dict(candidate)
+            for candidate in (result.get("within_class_outlier_candidates") or [])
+            if isinstance(candidate, Mapping)
+        ]
+    else:
+        rough, within = _class_analysis_refinement_rough_candidates(
+            result, scope=scope, config=config
+        )
     rough_ready_at = time.time()
     points_by_id = {
         str(point.get("point_id") or ""): point
@@ -69716,6 +69858,36 @@ _CLASS_ANALYSIS_EVIDENCE_WORKERS: Dict[str, threading.Thread] = {}
 _CLASS_ANALYSIS_EVIDENCE_WORKER_INSTANCE = f"{os.getpid()}:{uuid.uuid4().hex}"
 
 
+class _ClassAnalysisEvidenceCancelEvent:
+    """Read-only union of parent cancellation and worker ownership loss."""
+
+    def __init__(
+        self,
+        parent: threading.Event,
+        ownership_lost: threading.Event,
+    ) -> None:
+        self._parent = parent
+        self._ownership_lost = ownership_lost
+
+    def is_set(self) -> bool:
+        return self._parent.is_set() or self._ownership_lost.is_set()
+
+    def set(self) -> None:
+        self._ownership_lost.set()
+
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        deadline = (
+            None
+            if timeout is None
+            else time.monotonic() + max(0.0, float(timeout))
+        )
+        while not self.is_set():
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+        return True
+
+
 def _class_analysis_prepare_background_refinement(
     *,
     result: Dict[str, Any],
@@ -69771,6 +69943,8 @@ def _class_analysis_evidence_records(
     job: ClassAnalysisJob,
     job_dir: Path,
     filename: str,
+    *,
+    point_ids: Optional[Set[str]] = None,
 ) -> List[Dict[str, Any]]:
     path = _safe_existing_regular_file_within_root_impl(job_dir / filename, job_dir)
     if path is None:
@@ -69778,6 +69952,15 @@ def _class_analysis_evidence_records(
     source = _class_analysis_source_locator(job.request)
     dataset_root = Path(str(source["dataset_root"]))
     layout = str(source.get("yolo_layout") or "flat")
+    allowed_ids = (
+        {
+            str(point_id or "").strip()
+            for point_id in point_ids
+            if str(point_id or "").strip()
+        }
+        if point_ids is not None
+        else None
+    )
     rows: List[Dict[str, Any]] = []
     with path.open("r", encoding="utf-8") as handle:
         for raw_line in handle:
@@ -69785,6 +69968,11 @@ def _class_analysis_evidence_records(
                 continue
             value = json.loads(raw_line)
             if not isinstance(value, dict):
+                continue
+            if (
+                allowed_ids is not None
+                and str(value.get("point_id") or "").strip() not in allowed_ids
+            ):
                 continue
             split = _annotation_normalise_split(value.get("split"))
             relpath = _annotation_normalise_image_relpath(value.get("image_relpath"))
@@ -69795,12 +69983,125 @@ def _class_analysis_evidence_records(
     return rows
 
 
+def _class_analysis_merge_evidence_metadata(
+    job: ClassAnalysisJob,
+    job_dir: Path,
+    spatial_records: Sequence[Mapping[str, Any]],
+    candidate_ids: Set[str],
+) -> Tuple[List[Dict[str, Any]], Set[str]]:
+    """Stream Stage-1 fields into the one retained spatial row per object."""
+
+    path = _safe_existing_regular_file_within_root_impl(
+        job_dir / CLASS_ANALYSIS_METADATA_FILENAME,
+        job_dir,
+    )
+    if path is None:
+        return [], set()
+    source = _class_analysis_source_locator(job.request)
+    dataset_root = Path(str(source["dataset_root"]))
+    layout = str(source.get("yolo_layout") or "flat")
+    context_by_id = {
+        str(record.get("point_id") or ""): record
+        for record in spatial_records
+        if isinstance(record, dict)
+        and str(record.get("point_id") or "").strip()
+    }
+    records: List[Dict[str, Any]] = []
+    trusted_ids: Set[str] = set()
+    with path.open("r", encoding="utf-8") as handle:
+        for raw_line in handle:
+            if not raw_line.strip():
+                continue
+            try:
+                value = json.loads(raw_line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(value, dict):
+                continue
+            point_id = str(value.get("point_id") or "").strip()
+            if not point_id:
+                continue
+            trusted_ids.add(point_id)
+            split = _annotation_normalise_split(value.get("split"))
+            relpath = _annotation_normalise_image_relpath(
+                value.get("image_relpath")
+            )
+            value["_image_path"] = str(
+                _resolve_annotation_image_path(
+                    dataset_root,
+                    layout,
+                    split,
+                    relpath,
+                )
+            )
+            merged = context_by_id.get(point_id)
+            if isinstance(merged, dict):
+                merged.update(value)
+                candidate_record = merged
+            else:
+                candidate_record = value
+            if point_id in candidate_ids:
+                records.append(candidate_record)
+    return records, trusted_ids
+
+
+def _class_analysis_evidence_context_source_signature(
+    job: ClassAnalysisJob,
+    job_dir: Path,
+    candidate_ids: Set[str],
+) -> str:
+    """Bind a restart checkpoint to immutable inputs and the exact recipe."""
+
+    files: List[Dict[str, Any]] = []
+    for filename in (
+        CLASS_ANALYSIS_METADATA_FILENAME,
+        CLASS_ANALYSIS_SPATIAL_CONTEXT_METADATA_FILENAME,
+    ):
+        path = _safe_existing_regular_file_within_root_impl(
+            job_dir / filename,
+            job_dir,
+        )
+        if path is None:
+            files.append({"name": filename, "missing": True})
+            continue
+        stat = path.stat()
+        files.append(
+            {
+                "name": filename,
+                "bytes": int(stat.st_size),
+                "mtime_ns": int(stat.st_mtime_ns),
+            }
+        )
+    encoded = json.dumps(
+        {
+            "schema": "class-analysis-evidence-context-source-v3",
+            "job_id": str(job.job_id or ""),
+            "request": json_sanitize(dict(job.request or {})),
+            "files": files,
+            "candidate_ids_sha256": hashlib.sha256(
+                "\n".join(
+                    sorted(
+                        str(point_id or "").strip()
+                        for point_id in candidate_ids
+                        if str(point_id or "").strip()
+                    )
+                ).encode("utf-8")
+            ).hexdigest(),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def _class_analysis_prepare_evidence_context(
     *,
     job: ClassAnalysisJob,
     records: Sequence[Dict[str, Any]],
     spatial_context_records: Sequence[Mapping[str, Any]],
     candidates: Sequence[Mapping[str, Any]],
+    trusted_screened_point_ids: Optional[Set[str]] = None,
+    checkpoint: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Prepare immutable session-wide evidence state exactly once per worker."""
 
@@ -69808,6 +70109,13 @@ def _class_analysis_prepare_evidence_context(
         raise RuntimeError("cancelled")
     config = _class_analysis_refinement_config(job.request)
     config.validate()
+    analysis_scope = str(
+        (job.summary or {}).get("analysis_scope")
+        or (job.request or {}).get("analysis_scope")
+        or "all_classes"
+    )
+    if analysis_scope not in {"selected_class", "all_classes"}:
+        analysis_scope = "all_classes"
     baseline_memory = _class_analysis_memory_snapshot()
     query_records_by_id = {
         str(record.get("point_id") or ""): record
@@ -69842,12 +70150,13 @@ def _class_analysis_prepare_evidence_context(
         processed=0,
         total=len(spatial_context_records),
     )
+    checkpoint_payload = checkpoint if isinstance(checkpoint, Mapping) else {}
+    # This index is cheap to rebuild and contains tuple-rich runtime values.
+    # Reusing its JSON representation changes value types across restarts.
     overlap_index = _class_analysis_patch_build_overlap_index(
         rough_query_records,
         spatial_context_records,
     )
-    prior_started_at = time.time()
-
     def prior_progress(phase: str, processed: int, total: int) -> None:
         _class_analysis_refinement_progress(
             job,
@@ -69859,64 +70168,109 @@ def _class_analysis_prepare_evidence_context(
             total=int(total),
         )
 
-    frequent_overlap_prior = _class_analysis_build_frequent_overlap_prior(
-        spatial_context_records,
-        trusted_screened_point_ids=set(query_records_by_id),
-        fit_screening_scope="all_classes",
-        fit_screening_exhaustive=not bool((job.summary or {}).get("sampled")),
-        excluded_suspicious_point_ids=excluded_ids,
-        should_cancel=job.cancel_event.is_set,
-        progress_callback=prior_progress,
-        memory_check=lambda: _class_analysis_refinement_memory_snapshot(
-            baseline_memory,
-            job=job,
-        ),
-    )
-    frequent_overlap_prior_elapsed = time.time() - prior_started_at
-    anchor_selection: Dict[str, Any] = {}
-    anchors = _class_analysis_refinement_anchor_records(
-        spatial_context_records,
-        excluded_point_ids=excluded_ids,
-        config=config,
-        result_points_by_id=query_records_by_id,
-        diagnostics_out=anchor_selection,
-    )
-    if not anchors:
-        raise RuntimeError("class_analysis_refinement_reference_anchors_missing")
-    fingerprint = _class_analysis_refinement_bank_fingerprint(
-        spatial_context_records,
-        anchor_records=anchors,
-        request=job.request,
-        config=config,
-    )
-    cached = _class_analysis_load_refinement_bank(fingerprint)
-    cache_hit = cached is not None
     warnings: List[str] = []
-    if cached is not None:
+    anchor_selection = (
+        dict(checkpoint_payload.get("anchor_selection") or {})
+        if isinstance(checkpoint_payload.get("anchor_selection"), Mapping)
+        else {}
+    )
+    checkpoint_anchor_ids = [
+        str(point_id or "").strip()
+        for point_id in (checkpoint_payload.get("anchor_point_ids") or [])
+        if str(point_id or "").strip()
+    ]
+    anchors = [
+        spatial_context_by_id[point_id]
+        for point_id in checkpoint_anchor_ids
+        if point_id in spatial_context_by_id
+    ]
+    fingerprint = str(
+        checkpoint_payload.get("reference_bank_fingerprint") or ""
+    ).strip()
+    checkpoint_prior = checkpoint_payload.get("frequent_overlap_prior")
+    cached = (
+        _class_analysis_load_refinement_bank(fingerprint)
+        if fingerprint
+        else None
+    )
+    context_restored = bool(
+        checkpoint_anchor_ids
+        and len(anchors) == len(checkpoint_anchor_ids)
+        and isinstance(checkpoint_prior, Mapping)
+        and cached is not None
+    )
+    if context_restored:
+        frequent_overlap_prior = dict(checkpoint_prior)
+        frequent_overlap_prior_elapsed = 0.0
         bank, grid_shape, exact_view_calibration = cached
         backend_name = "cache"
+        cache_hit = True
+        warnings.append("reused_durable_evidence_context")
     else:
-        bank, grid_shape, backend_name, exact_view_calibration = (
-            _class_analysis_build_refinement_bank(
-                anchors=anchors,
-                spatial_context_records=spatial_context_records,
-                request=job.request,
-                config=config,
+        prior_started_at = time.time()
+        frequent_overlap_prior = _class_analysis_build_frequent_overlap_prior(
+            spatial_context_records,
+            trusted_screened_point_ids=(
+                set(trusted_screened_point_ids)
+                if trusted_screened_point_ids is not None
+                else set(query_records_by_id)
+            ),
+            fit_screening_scope=analysis_scope,
+            fit_screening_exhaustive=not bool((job.summary or {}).get("sampled")),
+            excluded_suspicious_point_ids=excluded_ids,
+            should_cancel=job.cancel_event.is_set,
+            progress_callback=prior_progress,
+            memory_check=lambda: _class_analysis_refinement_memory_snapshot(
+                baseline_memory,
                 job=job,
-                baseline_memory=baseline_memory,
-            )
+            ),
         )
-        if exact_view_calibration.get("cache_reusable") is False:
-            warnings.append(
-                "reference_bank_cache_suppressed_transient_build_failure"
+        frequent_overlap_prior_elapsed = time.time() - prior_started_at
+        anchor_selection = {}
+        anchors = _class_analysis_refinement_anchor_records(
+            spatial_context_records,
+            excluded_point_ids=excluded_ids,
+            config=config,
+            result_points_by_id=spatial_context_by_id,
+            diagnostics_out=anchor_selection,
+        )
+        if not anchors:
+            raise RuntimeError(
+                "class_analysis_refinement_reference_anchors_missing"
             )
+        fingerprint = _class_analysis_refinement_bank_fingerprint(
+            spatial_context_records,
+            anchor_records=anchors,
+            request=job.request,
+            config=config,
+        )
+        cached = _class_analysis_load_refinement_bank(fingerprint)
+        cache_hit = cached is not None
+        if cached is not None:
+            bank, grid_shape, exact_view_calibration = cached
+            backend_name = "cache"
         else:
-            _class_analysis_write_refinement_bank(
-                fingerprint,
-                bank=bank,
-                grid_shape=grid_shape,
-                calibration_diagnostics=exact_view_calibration,
+            bank, grid_shape, backend_name, exact_view_calibration = (
+                _class_analysis_build_refinement_bank(
+                    anchors=anchors,
+                    spatial_context_records=spatial_context_records,
+                    request=job.request,
+                    config=config,
+                    job=job,
+                    baseline_memory=baseline_memory,
+                )
             )
+            if exact_view_calibration.get("cache_reusable") is False:
+                warnings.append(
+                    "reference_bank_cache_suppressed_transient_build_failure"
+                )
+            else:
+                _class_analysis_write_refinement_bank(
+                    fingerprint,
+                    bank=bank,
+                    grid_shape=grid_shape,
+                    calibration_diagnostics=exact_view_calibration,
+                )
     if job.cancel_event.is_set():
         raise RuntimeError("cancelled")
     _class_analysis_refinement_progress(
@@ -69947,6 +70301,8 @@ def _class_analysis_prepare_evidence_context(
         "backend_name": backend_name,
         "cache_hit": cache_hit,
         "warnings": warnings,
+        "analysis_scope": analysis_scope,
+        "context_restored": context_restored,
     }
 
 
@@ -70094,8 +70450,15 @@ def _class_analysis_run_evidence_batch(
         for item in items
         if isinstance(item.get("candidate"), Mapping)
     ]
+    analysis_scope = str(
+        prepared_context.get("analysis_scope")
+        if isinstance(prepared_context, Mapping)
+        else ""
+    ) or str((job.request or {}).get("analysis_scope") or "all_classes")
+    if analysis_scope not in {"selected_class", "all_classes"}:
+        analysis_scope = "all_classes"
     batch_result: Dict[str, Any] = {
-        "summary": {"analysis_scope": "all_classes"},
+        "summary": {"analysis_scope": analysis_scope},
         "points": [dict(candidate) for candidate in candidates],
         "wrong_class_candidates": [dict(candidate) for candidate in candidates],
         "within_class_outlier_candidates": [],
@@ -70135,7 +70498,19 @@ def _class_analysis_run_evidence_batch(
             evidence = candidate.get("refined_outlier")
             identifier = str(candidate.get("point_id") or "")
             if identifier and isinstance(evidence, dict):
-                refined_by_id[identifier] = copy.deepcopy(evidence)
+                durable_evidence = copy.deepcopy(evidence)
+                for key in tuple(durable_evidence):
+                    if (
+                        key == "human_review_rank"
+                        or key == "human_review_rank_contract"
+                        or key.startswith("selector_priority_")
+                        or key.startswith("review_priority_rank")
+                    ):
+                        durable_evidence.pop(key, None)
+                durable_evidence["ranking_scope"] = (
+                    "frozen_stage1_queue_not_batch_local"
+                )
+                refined_by_id[identifier] = durable_evidence
     sidecar = _safe_existing_regular_file_within_root_impl(
         batch_dir / CLASS_ANALYSIS_REFINEMENT_SIDECAR_FILENAME,
         batch_dir,
@@ -70184,6 +70559,7 @@ def _class_analysis_evidence_worker(job_id: str, owner_id: str) -> None:
     backend = "DINOv3 TokenCut"
     last_error = ""
     worker_heartbeat_stop = threading.Event()
+    ownership_lost = threading.Event()
 
     def worker_heartbeat() -> None:
         interval = max(
@@ -70197,12 +70573,15 @@ def _class_analysis_evidence_worker(job_id: str, owner_id: str) -> None:
                     owner_id=owner_id,
                     lease_seconds=CLASS_ANALYSIS_EVIDENCE_WORKER_LEASE_SECONDS,
                 ):
+                    ownership_lost.set()
                     return
             except Exception:
                 logger.exception(
                     "Could not heartbeat spatial-evidence worker for %s",
                     job_id,
                 )
+                ownership_lost.set()
+                return
 
     worker_heartbeat_thread = threading.Thread(
         target=worker_heartbeat,
@@ -70211,43 +70590,123 @@ def _class_analysis_evidence_worker(job_id: str, owner_id: str) -> None:
     )
     worker_heartbeat_thread.start()
     try:
-        job = _get_class_analysis_job(job_id)
+        parent_job = _get_class_analysis_job(job_id)
+        job = copy.copy(parent_job)
+        job.cancel_event = _ClassAnalysisEvidenceCancelEvent(
+            parent_job.cancel_event,
+            ownership_lost,
+        )
         job_dir = _class_analysis_job_dir(job_id, create=False)
         store_path = job_dir / CLASS_ANALYSIS_SESSION_STORE_FILENAME
-        records = _class_analysis_evidence_records(
-            job,
-            job_dir,
-            CLASS_ANALYSIS_METADATA_FILENAME,
-        )
+        frozen_candidates = get_class_analysis_evidence_candidates(store_path)
+        candidate_count = len(frozen_candidates)
+        candidate_ids = {
+            str(candidate.get("point_id") or "").strip()
+            for candidate in frozen_candidates
+            if str(candidate.get("point_id") or "").strip()
+        }
         spatial_records = _class_analysis_evidence_records(
             job,
             job_dir,
             CLASS_ANALYSIS_SPATIAL_CONTEXT_METADATA_FILENAME,
         )
-        if not spatial_records:
-            spatial_records = records
-        frozen_candidates = get_class_analysis_evidence_candidates(store_path)
+        if spatial_records:
+            records, trusted_screened_point_ids = (
+                _class_analysis_merge_evidence_metadata(
+                    job,
+                    job_dir,
+                    spatial_records,
+                    candidate_ids,
+                )
+            )
+        else:
+            spatial_records = _class_analysis_evidence_records(
+                job,
+                job_dir,
+                CLASS_ANALYSIS_METADATA_FILENAME,
+            )
+            trusted_screened_point_ids = {
+                str(record.get("point_id") or "").strip()
+                for record in spatial_records
+                if str(record.get("point_id") or "").strip()
+            }
+            records = [
+                record
+                for record in spatial_records
+                if str(record.get("point_id") or "").strip() in candidate_ids
+            ]
+        context_signature = _class_analysis_evidence_context_source_signature(
+            job,
+            job_dir,
+            candidate_ids,
+        )
+        checkpoint: Dict[str, Any] = {}
+        checkpoint_path = _safe_existing_regular_file_within_root_impl(
+            job_dir / "evidence_context.json",
+            job_dir,
+        )
+        if checkpoint_path is not None:
+            try:
+                with checkpoint_path.open("r", encoding="utf-8") as handle:
+                    candidate_checkpoint = json.load(handle)
+                if (
+                    isinstance(candidate_checkpoint, dict)
+                    and candidate_checkpoint.get("schema")
+                        == "class-analysis-evidence-context-v2"
+                    and str(candidate_checkpoint.get("source_signature") or "")
+                        == context_signature
+                ):
+                    checkpoint = candidate_checkpoint
+            except (OSError, json.JSONDecodeError):
+                logger.warning(
+                    "Ignoring invalid spatial-evidence context checkpoint for %s",
+                    job_id,
+                )
         job._prepared_evidence_context = _class_analysis_prepare_evidence_context(
             job=job,
             records=records,
             spatial_context_records=spatial_records,
             candidates=frozen_candidates,
+            trusted_screened_point_ids=trusted_screened_point_ids,
+            checkpoint=checkpoint,
         )
+        trusted_screened_point_ids.clear()
+        candidate_ids.clear()
+        frozen_candidates = []
+        checkpoint = {}
         prepared_context = job._prepared_evidence_context
         _class_analysis_write_json(
             job_dir / "evidence_context.json",
             job_dir,
             {
-                "schema": "class-analysis-evidence-context-v1",
+                "schema": "class-analysis-evidence-context-v2",
+                "source_signature": context_signature,
+                "analysis_scope": str(
+                    prepared_context.get("analysis_scope") or ""
+                ),
                 "reference_bank_fingerprint": str(
                     prepared_context.get("fingerprint") or ""
                 ),
-                "candidate_count": len(frozen_candidates),
+                "frequent_overlap_prior": json_sanitize(
+                    prepared_context.get("frequent_overlap_prior") or {}
+                ),
+                "anchor_point_ids": [
+                    str(anchor.get("point_id") or "")
+                    for anchor in (prepared_context.get("anchors") or [])
+                    if str(anchor.get("point_id") or "")
+                ],
+                "anchor_selection": json_sanitize(
+                    prepared_context.get("anchor_selection") or {}
+                ),
+                "candidate_count": candidate_count,
                 "record_count": len(records),
                 "spatial_context_count": len(spatial_records),
                 "anchor_count": len(prepared_context.get("anchors") or []),
                 "reference_bank_cache_hit": bool(
                     prepared_context.get("cache_hit")
+                ),
+                "context_restored": bool(
+                    prepared_context.get("context_restored")
                 ),
                 "prepared_at": time.time(),
             },
@@ -70273,17 +70732,22 @@ def _class_analysis_evidence_worker(job_id: str, owner_id: str) -> None:
                 )
                 while not heartbeat_stop.wait(interval):
                     try:
-                        heartbeat_class_analysis_evidence_lease(
+                        heartbeat_count = heartbeat_class_analysis_evidence_lease(
                             store_path,
                             lease_token=lease_token,
                             owner_id=owner_id,
                             lease_seconds=CLASS_ANALYSIS_EVIDENCE_LEASE_SECONDS,
                         )
+                        if heartbeat_count != len(items):
+                            ownership_lost.set()
+                            return
                     except Exception:
                         logger.exception(
                             "Could not heartbeat spatial-evidence lease for %s",
                             job_id,
                         )
+                        ownership_lost.set()
+                        return
 
             heartbeat_thread = threading.Thread(
                 target=heartbeat,
@@ -70299,6 +70763,12 @@ def _class_analysis_evidence_worker(job_id: str, owner_id: str) -> None:
                     spatial_context_records=spatial_records,
                     items=items,
                 )
+                if job.cancel_event.is_set():
+                    raise RuntimeError(
+                        "evidence_worker_lease_lost"
+                        if ownership_lost.is_set()
+                        else "cancelled"
+                    )
                 complete_class_analysis_evidence_batch(
                     store_path,
                     lease_token=lease_token,
@@ -70310,6 +70780,8 @@ def _class_analysis_evidence_worker(job_id: str, owner_id: str) -> None:
                 last_error = ""
             except Exception as exc:
                 last_error = str(exc) or type(exc).__name__
+                if ownership_lost.is_set():
+                    break
                 if job.cancel_event.is_set() or last_error == "cancelled":
                     release_class_analysis_evidence_leases(
                         store_path,
@@ -70378,12 +70850,6 @@ def _class_analysis_evidence_worker(job_id: str, owner_id: str) -> None:
             )
         except Exception:
             logger.exception("Could not release spatial-evidence leases for %s", job_id)
-        try:
-            job = _get_class_analysis_job(job_id)
-            if hasattr(job, "_prepared_evidence_context"):
-                delattr(job, "_prepared_evidence_context")
-        except Exception:
-            pass
         with _CLASS_ANALYSIS_EVIDENCE_WORKERS_LOCK:
             current = _CLASS_ANALYSIS_EVIDENCE_WORKERS.get(job_id)
             if current is threading.current_thread():
@@ -116666,6 +117132,7 @@ app.include_router(
         get_session_manifest_fn=get_class_analysis_session_manifest,
         get_session_graph_fn=get_class_analysis_session_graph,
         get_session_review_queue_fn=get_class_analysis_session_review_queue,
+        get_session_review_history_fn=get_class_analysis_session_review_history,
         get_session_point_detail_fn=get_class_analysis_session_point_detail,
         get_session_point_evidence_fn=get_class_analysis_session_point_evidence,
     )

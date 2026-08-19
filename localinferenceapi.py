@@ -392,8 +392,16 @@ from services.qwen_mlx import (
     normalize_qwen_platform,
     qwen_known_incompatible_mlx_detail,
     qwen_mlx_metadata_for_model,
+    qwen_mlx_uses_mtplx,
     resolve_mlx_model_id,
     select_qwen_platform,
+)
+from services.qwen_mtplx import (
+    MtplxRuntimeHandle,
+    is_mtplx_runtime_handle,
+    mtplx_model_is_local,
+    mtplx_model_path,
+    mtplx_sidecar_manager,
 )
 from services.qwen_model_catalog import (
     QWEN_CUDA_DEFAULT_MODEL,
@@ -564,6 +572,9 @@ from services.class_analysis_session_store import (
     get_class_analysis_qwen_context,
     get_class_analysis_review_history_payload,
     get_class_analysis_review_queue_payload,
+    get_class_analysis_session_identity_summary,
+    get_class_analysis_session_source_identities,
+    ensure_class_analysis_session_store_validated,
     heartbeat_class_analysis_evidence_lease,
     heartbeat_class_analysis_evidence_worker,
     initialize_class_analysis_evidence_tasks,
@@ -2332,7 +2343,11 @@ def _qwen_model_local_state(
     platform = platform_name or _resolve_qwen_runtime_platform(raw_model_id)
     effective_id = _effective_qwen_model_id_for_platform(raw_model_id, platform)
     local_path = Path(entry_path).expanduser() if entry_path else None
-    if local_path and local_path.exists():
+    if qwen_mlx_uses_mtplx(effective_id):
+        snapshot_path = mtplx_model_path(effective_id)
+        local = mtplx_model_is_local(effective_id)
+        partial = bool(snapshot_path.exists() and not local)
+    elif local_path and local_path.exists():
         snapshot_path = local_path.resolve()
         local = True
         partial = False
@@ -7419,10 +7434,72 @@ def _effective_qwen_model_id_for_platform(model_id: Optional[str], platform_name
 
 def _load_qwen_mlx_runtime(model_id: str, adapter_path: Optional[Path] = None) -> QwenRuntime:
     _raise_if_qwen_cancelled()
+    resolved_model_id = _effective_qwen_model_id_for_platform(model_id, QWEN_PLATFORM_MLX)
+    if qwen_mlx_uses_mtplx(resolved_model_id):
+        if adapter_path:
+            raise HTTPException(
+                status_code=HTTP_400_BAD_REQUEST,
+                detail="qwen_mtplx_adapter_training_unsupported",
+            )
+        availability = _qwen_model_local_state(resolved_model_id, QWEN_PLATFORM_MLX)
+        _qwen_progress_update(
+            phase="download" if availability.get("needs_download") else "load",
+            phase_label="Starting MTPLX",
+            progress=0.10 if availability.get("needs_download") else 0.18,
+            message=(
+                "Downloading Qwen3.8 and starting native MTPLX speculative decoding"
+                if availability.get("needs_download")
+                else "Starting native MTPLX speculative decoding"
+            ),
+            model_id=str(resolved_model_id),
+            platform=QWEN_PLATFORM_MLX,
+        )
+
+        def _report_mtplx_wait(message: str) -> None:
+            _raise_if_qwen_cancelled()
+            _qwen_progress_update(
+                phase="download" if availability.get("needs_download") else "load",
+                phase_label="Starting MTPLX",
+                progress=0.24,
+                message=message,
+                model_id=str(resolved_model_id),
+                platform=QWEN_PLATFORM_MLX,
+            )
+
+        try:
+            handle = mtplx_sidecar_manager.ensure(
+                str(resolved_model_id),
+                cancel_check=_raise_if_qwen_cancelled,
+                wait_callback=_report_mtplx_wait,
+            )
+        except Exception as exc:  # noqa: BLE001
+            if isinstance(exc, QwenCancellationRequested):
+                raise
+            detail = str(exc).strip() or type(exc).__name__
+            _qwen_progress_log(f"MTPLX Qwen load failed: {detail}")
+            raise HTTPException(
+                status_code=HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"qwen_mtplx_load_failed:{detail}",
+            ) from exc
+        _qwen_progress_update(
+            phase="load",
+            phase_label="Loaded",
+            progress=0.38,
+            message="Qwen3.8 is ready through native MTPLX MTP decoding",
+            model_id=str(resolved_model_id),
+            platform=QWEN_PLATFORM_MLX,
+        )
+        return QwenRuntime(
+            model=handle,
+            processor=handle,
+            platform=QWEN_PLATFORM_MLX,
+            model_id=str(resolved_model_id),
+            config={"inference_backend": "mtplx", "runtime_profile": "turbo"},
+        )
     if MLX_VLM_LOAD is None or MLX_VLM_GENERATE is None:
         detail = _qwen_mlx_dependency_error() or "mlx_vlm_unavailable"
         raise HTTPException(status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=f"qwen_mlx_missing:{detail}")
-    resolved_model_id = _effective_qwen_model_id_for_platform(model_id, QWEN_PLATFORM_MLX)
+    mtplx_sidecar_manager.stop()
     catalog_incompatible_detail = _qwen_mlx_catalog_incompatibility_detail(str(resolved_model_id))
     if catalog_incompatible_detail:
         detail = f"qwen_mlx_incompatible_checkpoint:{catalog_incompatible_detail}"
@@ -7879,6 +7956,7 @@ def _unload_qwen_runtime() -> None:
     global qwen_model, qwen_processor, qwen_device, qwen_last_error, loaded_qwen_model_id
     global qwen_runtime_platform, qwen_loaded_effective_model_id, qwen_runtime_config
     global qwen_caption_cache, qwen_caption_order, qwen_caption_pinned_cache_key
+    mtplx_sidecar_manager.stop()
     state = {
         "qwen_model": qwen_model,
         "qwen_processor": qwen_processor,
@@ -8776,6 +8854,111 @@ def _run_qwen_chat_mlx(
     assistant_prefix: Optional[str] = None,
 ) -> str:
     _raise_if_qwen_cancelled()
+    if is_mtplx_runtime_handle(runtime.model):
+        disable_thinking = _qwen_disable_thinking_requested(chat_template_kwargs)
+        effective_messages = (
+            _qwen_messages_with_no_think(messages)
+            if disable_thinking and _qwen_model_id_is_thinking(runtime.model_id)
+            else messages
+        )
+        rendered_prompt = _flatten_qwen_messages_for_mlx(effective_messages)
+        prompt_tokens = _estimate_qwen_prompt_tokens(rendered_prompt, tokenizer=None)
+        explicit_budget = _caption_explicit_token_budget_active()
+        effective_max_new_tokens = _qwen_caption_prompt_aware_max_new_tokens(
+            max_new_tokens,
+            prompt_tokens=prompt_tokens,
+            model_id=runtime.model_id,
+            explicit=explicit_budget,
+        )
+        call_id = qwen_llm_call_id_var.get()
+        if call_id:
+            _qwen_caption_io_record(
+                {
+                    "event": "rendered_prompt",
+                    "call_id": call_id,
+                    "source": "qwen_chat_mtplx",
+                    "runtime_platform": QWEN_PLATFORM_MLX,
+                    "model_id": runtime.model_id,
+                    "rendered_prompt": rendered_prompt,
+                }
+            )
+            _qwen_caption_io_prompt_budget(
+                call_id=call_id,
+                source="qwen_chat_mtplx",
+                runtime_platform=QWEN_PLATFORM_MLX,
+                model_id=runtime.model_id,
+                prompt_tokens=prompt_tokens,
+                requested_max_new_tokens=(
+                    int(max_new_tokens) if max_new_tokens is not None else QWEN_MAX_NEW_TOKENS
+                ),
+                effective_max_new_tokens=effective_max_new_tokens,
+                explicit_max_new_tokens=explicit_budget,
+            )
+        _qwen_progress_update(
+            phase="prompt",
+            phase_label="Preparing Prompt",
+            progress=0.50,
+            message="Rendered MTPLX vision prompt",
+            input_tokens=prompt_tokens,
+            max_new_tokens=effective_max_new_tokens,
+        )
+        gen_kwargs = _mlx_generation_kwargs(effective_max_new_tokens, decode_override)
+        loop_guard = _QwenCaptionStreamLoopGuard()
+        mtplx_enable_thinking = bool(
+            (chat_template_kwargs or {}).get("enable_thinking") is True
+        )
+
+        def _receive_mtplx_piece(piece: str) -> None:
+            _raise_if_qwen_cancelled()
+            _qwen_progress_token(
+                piece,
+                generated_tokens=None,
+                max_new_tokens=effective_max_new_tokens,
+            )
+            loop_guard.append(piece)
+            live_callback = qwen_live_output_callback_var.get()
+            if live_callback is not None:
+                try:
+                    live_callback(loop_guard.text())
+                except Exception:
+                    pass
+
+        with qwen_mlx_generation_lock:
+            output_text = mtplx_sidecar_manager.chat(
+                runtime.model,
+                effective_messages,
+                max_tokens=int(gen_kwargs["max_tokens"]),
+                temperature=float(gen_kwargs.get("temperature", 0.0)),
+                top_p=float(gen_kwargs.get("top_p", 1.0)),
+                top_k=(int(gen_kwargs["top_k"]) if "top_k" in gen_kwargs else None),
+                enable_thinking=mtplx_enable_thinking,
+                tools=tools,
+                assistant_prefix=assistant_prefix,
+                cancel_check=_raise_if_qwen_cancelled,
+                token_callback=_receive_mtplx_piece,
+            )
+        raw_loop_output = output_text
+        output_text = _qwen_maybe_trim_repetition_loop_output(
+            output_text,
+            triggered=loop_guard.triggered,
+            replace_live_output=True,
+        )
+        if loop_guard.triggered and _qwen_caption_generation_active():
+            raise QwenCaptionLoopDetected(
+                "qwen_caption_repetition_loop",
+                raw_output=raw_loop_output,
+                trimmed_output=output_text,
+                degenerate_reason=loop_guard.reason,
+            )
+        _qwen_progress_update(
+            phase="generate",
+            phase_label="Generated",
+            progress=0.90,
+            message="MTPLX Qwen response generated",
+            token_preview=output_text,
+            append_token_preview_to_live_output=True,
+        )
+        return output_text
     if MLX_VLM_GENERATE is None:
         raise RuntimeError(_qwen_mlx_dependency_error() or "mlx_vlm_generate_unavailable")
     disable_thinking = _qwen_disable_thinking_requested(chat_template_kwargs)
@@ -16771,6 +16954,9 @@ CLASS_ANALYSIS_CLASS_REASSIGNMENT_ATTESTATION_SCHEMA = (
 CLASS_ANALYSIS_CLASS_REASSIGNMENT_VERIFICATION_METHOD = (
     "exact_single_label_class_geometry_transition_v1"
 )
+CLASS_ANALYSIS_CLASS_REASSIGNMENT_ALREADY_COMMITTED_VERIFICATION_METHOD = (
+    "exact_single_label_current_class_geometry_v1"
+)
 CLASS_ANALYSIS_SINGLE_BBOX_DELETION_ATTESTATION_SCHEMA = (
     "class-analysis-single-bbox-deletion-attestation-v1"
 )
@@ -16798,6 +16984,7 @@ CLASS_ANALYSIS_REVIEW_DISPOSITIONS = frozenset(
         "delete_current_box",
         "delete_overlapping_box",
         "keep_both_boxes",
+        "resolved_no_change",
         "unresolved",
     }
 )
@@ -16806,6 +16993,7 @@ CLASS_ANALYSIS_DUAL_BBOX_REVIEW_DISPOSITIONS = frozenset(
         "delete_current_box",
         "delete_overlapping_box",
         "keep_both_boxes",
+        "resolved_no_change",
         "unresolved",
     }
 )
@@ -17673,6 +17861,7 @@ def _class_analysis_ensure_session_review_projection(job_id: str) -> None:
         store_path = _class_analysis_session_store_path(safe_job_id)
         if not store_path.is_file():
             return
+        ensure_class_analysis_session_store_validated(store_path)
         for _attempt in range(3):
             token_before = _class_analysis_review_ledger_projection_token(
                 ledger_root
@@ -19692,7 +19881,7 @@ def _annotation_effective_label_lines(
 ANNOTATION_IMAGE_LABEL_REVISION_SCHEMA = "annotation-image-label-revision-v1"
 ANNOTATION_IMAGE_SOURCE_IDENTITY_SCHEMA = "annotation-image-source-identity-v1"
 CLASS_ANALYSIS_DUAL_BBOX_ANNOTATION_COMMIT_SCHEMA = (
-    "class-analysis-dual-bbox-annotation-commit-v1"
+    "class-analysis-dual-bbox-annotation-commit-v2"
 )
 
 
@@ -22208,9 +22397,19 @@ def _annotation_export_freeze_plan(
 def _annotation_export_write_plan(
     plan: Sequence[Mapping[str, Any]],
     destination: Path,
+    progress: Optional[Callable[[int, int, int, int], None]] = None,
 ) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     part_path = destination.parent / f".{destination.name}.part-{uuid.uuid4().hex}"
+    total_files = len(plan)
+    total_bytes = sum(
+        len(entry.get("data"))
+        if isinstance(entry.get("data"), bytes)
+        else int((entry.get("state") or (0,))[0])
+        for entry in plan
+    )
+    processed_bytes = 0
+    last_progress_at = 0.0
     try:
         with zipfile.ZipFile(
             part_path,
@@ -22218,28 +22417,66 @@ def _annotation_export_write_plan(
             compression=zipfile.ZIP_STORED,
             allowZip64=True,
         ) as archive:
-            for entry in plan:
+            for index, entry in enumerate(plan, start=1):
                 arcname = str(entry.get("arcname") or "")
                 data = entry.get("data")
                 if isinstance(data, bytes):
                     archive.writestr(arcname, data)
-                    continue
-                path = Path(entry.get("path"))
-                expected_state = tuple(entry.get("state") or ())
-                if _annotation_export_file_state(path) != expected_state:
-                    raise HTTPException(
-                        status_code=HTTP_409_CONFLICT,
-                        detail="annotation_export_source_changed_retry",
-                    )
-                archive.write(path, arcname=arcname)
-                if _annotation_export_file_state(path) != expected_state:
-                    raise HTTPException(
-                        status_code=HTTP_409_CONFLICT,
-                        detail="annotation_export_source_changed_retry",
-                    )
+                    entry_size = len(data)
+                else:
+                    path = Path(entry.get("path"))
+                    expected_state = tuple(entry.get("state") or ())
+                    if _annotation_export_file_state(path) != expected_state:
+                        raise HTTPException(
+                            status_code=HTTP_409_CONFLICT,
+                            detail="annotation_export_source_changed_retry",
+                        )
+                    archive.write(path, arcname=arcname)
+                    if _annotation_export_file_state(path) != expected_state:
+                        raise HTTPException(
+                            status_code=HTTP_409_CONFLICT,
+                            detail="annotation_export_source_changed_retry",
+                        )
+                    entry_size = int((expected_state or (0,))[0])
+                processed_bytes += entry_size
+                now = time.monotonic()
+                if progress is not None and (
+                    index == total_files
+                    or index == 1
+                    or index % 64 == 0
+                    or now - last_progress_at >= 0.25
+                ):
+                    progress(index, total_files, processed_bytes, total_bytes)
+                    last_progress_at = now
         os.replace(part_path, destination)
     finally:
         part_path.unlink(missing_ok=True)
+
+
+def _annotation_export_require_disk_capacity(
+    plan: Sequence[Mapping[str, Any]],
+    cache_dir: Path,
+) -> int:
+    """Fail before snapshotting when the immutable copy and ZIP cannot fit."""
+    uncompressed_bytes = sum(
+        len(entry.get("data"))
+        if isinstance(entry.get("data"), bytes)
+        else int((entry.get("state") or (0,))[0])
+        for entry in plan
+    )
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    headroom = max(512 * 1024 * 1024, min(4 * 1024**3, uncompressed_bytes // 10))
+    required_bytes = (2 * uncompressed_bytes) + headroom
+    available_bytes = int(shutil.disk_usage(cache_dir).free)
+    if available_bytes < required_bytes:
+        raise HTTPException(
+            status_code=507,
+            detail=(
+                "annotation_export_insufficient_disk_space:"
+                f"required_bytes={required_bytes}:available_bytes={available_bytes}"
+            ),
+        )
+    return uncompressed_bytes
 
 
 def _annotation_export_prune_cache(cache_dir: Path, keep_token: str) -> None:
@@ -22312,6 +22549,7 @@ def _annotation_export_prepare_cached(
     plan: Sequence[Mapping[str, Any]],
     session_revision: int,
     generation: Optional[int] = None,
+    archive_progress: Optional[Callable[[int, int, int, int], None]] = None,
 ) -> Dict[str, Any]:
     resolved_generation = (
         _annotation_export_identity_generation(identity)
@@ -22335,7 +22573,7 @@ def _annotation_export_prepare_cached(
     cache_hit = cached is not None
     if cached is None:
         zip_path.unlink(missing_ok=True)
-        _annotation_export_write_plan(plan, zip_path)
+        _annotation_export_write_plan(plan, zip_path, progress=archive_progress)
         if _annotation_export_identity_generation(identity) != resolved_generation:
             zip_path.unlink(missing_ok=True)
             raise HTTPException(
@@ -22396,6 +22634,128 @@ def _annotation_export_expected_revision(payload: Mapping[str, Any]) -> Optional
     return value
 
 
+def _annotation_export_require_class_analysis_checkpoint(
+    payload: Mapping[str, Any],
+    *,
+    source_mode: str,
+    source_id: str,
+    authoritative_job_id: str = "",
+) -> None:
+    """Reject DQE exports unless this exact annotation source is checkpoint-ready."""
+
+    asserted_job_id = str(payload.get("class_analysis_job_id") or "").strip()
+    store = _class_analysis_annotation_entity_store()
+    binding = store.get_source_job_binding(source_mode, source_id)
+    bound_job_id = str((binding or {}).get("job_id") or "").strip()
+    authoritative_job_id = str(authoritative_job_id or "").strip()
+    if (
+        authoritative_job_id
+        and asserted_job_id
+        and authoritative_job_id != asserted_job_id
+    ):
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={
+                "code": "class_analysis_export_source_job_mismatch",
+                "message": "The requested analysis job does not match the restored annotation source.",
+                "source_mode": source_mode,
+                "source_id": source_id,
+                "bound_job_id": authoritative_job_id,
+                "asserted_job_id": asserted_job_id,
+            },
+        )
+    job_id = str(authoritative_job_id or asserted_job_id or bound_job_id).strip()
+    if bound_job_id and job_id and bound_job_id != job_id:
+        try:
+            bound_snapshot = _class_analysis_annotation_recovery_snapshot(bound_job_id)
+        except HTTPException as exc:
+            if int(exc.status_code) != HTTP_404_NOT_FOUND:
+                raise
+            bound_snapshot = {"status": "missing"}
+        if str(bound_snapshot.get("status") or "") == "recovery_required":
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail={
+                    "code": "class_analysis_export_source_job_mismatch",
+                    "message": "The annotation source still has recoverable work from another analysis job.",
+                    "source_mode": source_mode,
+                    "source_id": source_id,
+                    "bound_job_id": bound_job_id,
+                    "asserted_job_id": job_id,
+                },
+            )
+    if not job_id:
+        return
+    job = _get_class_analysis_job(job_id)
+    summary = dict(getattr(job, "summary", None) or {})
+    request = dict(getattr(job, "request", None) or {})
+    request_source = request.get("annotation_source") or request.get("source") or {}
+    if not isinstance(request_source, Mapping):
+        request_source = {}
+    job_source_mode = str(
+        summary.get("source_mode")
+        or request.get("source_mode")
+        or request_source.get("kind")
+        or request_source.get("mode")
+        or ""
+    ).strip()
+    job_source_id = str(
+        summary.get("source_id")
+        or request.get("source_id")
+        or request_source.get("id")
+        or ""
+    ).strip()
+    source_binding_proven = bool(
+        authoritative_job_id or bound_job_id == job_id
+    )
+    if not source_binding_proven and (
+        (job_source_mode and job_source_mode != source_mode)
+        or (job_source_id and job_source_id != source_id)
+    ):
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={
+                "code": "class_analysis_export_source_job_mismatch",
+                "message": "The analysis job belongs to a different annotation source.",
+                "source_mode": source_mode,
+                "source_id": source_id,
+                "job_id": job_id,
+            },
+        )
+    if (
+        (not job_source_mode or not job_source_id)
+        and not source_binding_proven
+    ):
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={
+                "code": "class_analysis_export_source_binding_unverifiable",
+                "message": "The analysis job does not carry enough source identity to authorize this export.",
+                "source_mode": source_mode,
+                "source_id": source_id,
+                "job_id": job_id,
+            },
+        )
+    if bound_job_id != job_id:
+        store.bind_source_job(source_mode, source_id, job_id)
+    snapshot = _class_analysis_annotation_recovery_snapshot(job_id)
+    if snapshot.get("checkpoint_ready") is True:
+        return
+    raise HTTPException(
+        status_code=HTTP_409_CONFLICT,
+        detail={
+            "code": "class_analysis_checkpoint_not_ready",
+            "status": str(snapshot.get("status") or "recovery_required"),
+            "job_id": job_id,
+            "operation_count": int(snapshot.get("operation_count") or 0),
+            "identity_conflict_count": int(
+                snapshot.get("identity_conflict_count") or 0
+            ),
+            "reason_codes": list(snapshot.get("reason_codes") or []),
+        },
+    )
+
+
 def _annotation_export_caption_overrides(
     dataset_id: str,
     entry: Mapping[str, Any],
@@ -22425,6 +22785,10 @@ def _annotation_export_job_public(job: Mapping[str, Any]) -> Dict[str, Any]:
         "token",
         "cache_hit",
         "file_count",
+        "processed_files",
+        "total_files",
+        "processed_bytes",
+        "total_bytes",
         "uncompressed_bytes",
         "archive_bytes",
         "error",
@@ -22487,7 +22851,7 @@ def _annotation_export_background_worker(job_id: str) -> None:
             _annotation_export_update_job(
                 job_id,
                 status="preparing",
-                stage="snapshotting",
+                stage="indexing",
                 progress=0.02,
             )
 
@@ -22499,6 +22863,8 @@ def _annotation_export_background_worker(job_id: str) -> None:
                     stage="snapshotting",
                     progress=0.05 + 0.55 * fraction,
                     file_count=total,
+                    processed_files=processed,
+                    total_files=total,
                 )
 
             if source_kind == "linked":
@@ -22523,6 +22889,20 @@ def _annotation_export_background_worker(job_id: str) -> None:
                         text_overrides=_annotation_export_caption_overrides(source_id, entry),
                         labelmap=labelmap,
                     )
+                    uncompressed_bytes = _annotation_export_require_disk_capacity(
+                        plan,
+                        snapshot_dir.parent,
+                    )
+                    _annotation_export_update_job(
+                        job_id,
+                        status="preparing",
+                        stage="snapshotting",
+                        progress=0.05,
+                        file_count=len(plan),
+                        total_files=len(plan),
+                        uncompressed_bytes=uncompressed_bytes,
+                        total_bytes=uncompressed_bytes,
+                    )
                     frozen_plan = _annotation_export_freeze_plan(
                         plan,
                         snapshot_dir,
@@ -22530,39 +22910,59 @@ def _annotation_export_background_worker(job_id: str) -> None:
                     )
             elif source_kind == "transient":
                 with DATASET_TRANSIENT_LOCK:
-                    session = dict(_resolve_transient_session(source_id))
+                    session = copy.deepcopy(
+                        dict(_resolve_transient_session(source_id))
+                    )
                     revision = int(session.get("_state_revision") or 0)
                     if revision != expected_revision:
                         raise HTTPException(
                             status_code=HTTP_409_CONFLICT,
                             detail="annotation_export_revision_conflict",
                         )
-                    dataset_root = _validate_linked_dataset_path(
-                        str(session.get("dataset_root") or "")
+                # Only clone the small mutable session record while holding
+                # the global registry lock. Building and freezing a large ZIP
+                # plan can take minutes and must not block label saves,
+                # heartbeats, or review-state persistence for every session.
+                dataset_root = _validate_linked_dataset_path(
+                    str(session.get("dataset_root") or "")
+                )
+                yolo_layout = str(session.get("yolo_layout") or "flat")
+                inline_entries: Dict[str, str] = {}
+                for key, lines in dict(session.get("overlay_labels") or {}).items():
+                    split, rel = _annotation_overlay_key_to_split_rel(key)
+                    inline_entries[(Path(split) / rel.with_suffix(".txt")).as_posix()] = "\n".join(
+                        str(line).strip() for line in (lines or []) if str(line).strip()
                     )
-                    yolo_layout = str(session.get("yolo_layout") or "flat")
-                    inline_entries: Dict[str, str] = {}
-                    for key, lines in dict(session.get("overlay_labels") or {}).items():
-                        split, rel = _annotation_overlay_key_to_split_rel(key)
-                        inline_entries[(Path(split) / rel.with_suffix(".txt")).as_posix()] = "\n".join(
-                            str(line).strip() for line in (lines or []) if str(line).strip()
-                        )
-                    for key, value in dict(session.get("overlay_text") or {}).items():
-                        split, rel = _annotation_overlay_key_to_split_rel(key)
-                        inline_entries[
-                            (Path("text_labels") / split / rel.with_suffix(".txt")).as_posix()
-                        ] = str(value or "").strip()
-                    plan = _annotation_export_build_plan(
-                        dataset_root=dataset_root,
-                        yolo_layout=yolo_layout,
-                        text_overrides=inline_entries,
-                        labelmap=list(session.get("classes") or []),
-                    )
-                    frozen_plan = _annotation_export_freeze_plan(
-                        plan,
-                        snapshot_dir,
-                        report_snapshot,
-                    )
+                for key, value in dict(session.get("overlay_text") or {}).items():
+                    split, rel = _annotation_overlay_key_to_split_rel(key)
+                    inline_entries[
+                        (Path("text_labels") / split / rel.with_suffix(".txt")).as_posix()
+                    ] = str(value or "").strip()
+                plan = _annotation_export_build_plan(
+                    dataset_root=dataset_root,
+                    yolo_layout=yolo_layout,
+                    text_overrides=inline_entries,
+                    labelmap=list(session.get("classes") or []),
+                )
+                uncompressed_bytes = _annotation_export_require_disk_capacity(
+                    plan,
+                    snapshot_dir.parent,
+                )
+                _annotation_export_update_job(
+                    job_id,
+                    status="preparing",
+                    stage="snapshotting",
+                    progress=0.05,
+                    file_count=len(plan),
+                    total_files=len(plan),
+                    uncompressed_bytes=uncompressed_bytes,
+                    total_bytes=uncompressed_bytes,
+                )
+                frozen_plan = _annotation_export_freeze_plan(
+                    plan,
+                    snapshot_dir,
+                    report_snapshot,
+                )
             else:
                 raise HTTPException(
                     status_code=HTTP_400_BAD_REQUEST,
@@ -22576,11 +22976,34 @@ def _annotation_export_background_worker(job_id: str) -> None:
                 stage="archiving",
                 progress=0.65,
             )
+
+            def report_archive(
+                processed: int,
+                total: int,
+                processed_bytes: int,
+                total_bytes: int,
+            ) -> None:
+                if total_bytes > 0:
+                    fraction = processed_bytes / total_bytes
+                else:
+                    fraction = (processed / total) if total else 1.0
+                _annotation_export_update_job(
+                    job_id,
+                    status="preparing",
+                    stage="archiving",
+                    progress=0.65 + 0.33 * max(0.0, min(1.0, fraction)),
+                    processed_files=processed,
+                    total_files=total,
+                    processed_bytes=processed_bytes,
+                    total_bytes=total_bytes,
+                )
+
             result = _annotation_export_prepare_cached(
                 identity=identity,
                 plan=frozen_plan,
                 session_revision=expected_revision,
                 generation=generation,
+                archive_progress=report_archive,
             )
             if _annotation_export_job_cancelled(job_id, identity, generation):
                 raise HTTPException(status_code=HTTP_409_CONFLICT, detail="annotation_export_source_revoked")
@@ -22690,6 +23113,11 @@ def prepare_dataset_annotation_export(dataset_id: str, payload: Dict[str, Any]):
     background = bool((payload or {}).get("background", False))
     if background:
         with _dataset_annotation_mutation_lock(entry):
+            _annotation_export_require_class_analysis_checkpoint(
+                payload or {},
+                source_mode="linked",
+                source_id=dataset_id,
+            )
             _meta_path, meta = _annotation_load_or_create_meta(entry)
             revision = int(meta.get("annotation_revision") or 0)
             if expected_revision is not None and expected_revision != revision:
@@ -22705,6 +23133,11 @@ def prepare_dataset_annotation_export(dataset_id: str, payload: Dict[str, Any]):
         )
     with _annotation_export_cache_lock(identity):
         with _dataset_annotation_mutation_lock(entry):
+            _annotation_export_require_class_analysis_checkpoint(
+                payload or {},
+                source_mode="linked",
+                source_id=dataset_id,
+            )
             dataset_root = _dataset_effective_root_from_entry(entry)
             _meta_path, meta = _annotation_load_or_create_meta(entry)
             revision = int(meta.get("annotation_revision") or 0)
@@ -22738,6 +23171,17 @@ def prepare_transient_annotation_export(session_id: str, payload: Dict[str, Any]
     if background:
         with DATASET_TRANSIENT_LOCK:
             session = dict(_resolve_transient_session(session_id))
+            _annotation_export_require_class_analysis_checkpoint(
+                payload or {},
+                source_mode="transient",
+                source_id=session_id,
+                authoritative_job_id=(
+                    str(session.get("class_analysis_job_id") or "").strip()
+                    if str(session.get("source_kind") or "")
+                    == "class_analysis_snapshot"
+                    else ""
+                ),
+            )
             revision = int(session.get("_state_revision") or 0)
             if expected_revision is not None and expected_revision != revision:
                 raise HTTPException(
@@ -22753,6 +23197,17 @@ def prepare_transient_annotation_export(session_id: str, payload: Dict[str, Any]
     with _annotation_export_cache_lock(identity):
         with DATASET_TRANSIENT_LOCK:
             session = dict(_resolve_transient_session(session_id))
+            _annotation_export_require_class_analysis_checkpoint(
+                payload or {},
+                source_mode="transient",
+                source_id=session_id,
+                authoritative_job_id=(
+                    str(session.get("class_analysis_job_id") or "").strip()
+                    if str(session.get("source_kind") or "")
+                    == "class_analysis_snapshot"
+                    else ""
+                ),
+            )
             revision = int(session.get("_state_revision") or 0)
             if expected_revision is not None and expected_revision != revision:
                 raise HTTPException(
@@ -40579,7 +41034,9 @@ def stop_dataset_annotation_session(dataset_id: str, payload: Dict[str, Any]):
 
 def get_dataset_annotation_manifest(dataset_id: str):
     entry = _resolve_dataset_entry(dataset_id)
-    return _annotation_manifest_for_entry(entry)
+    return _class_analysis_enrich_annotation_manifest(
+        _annotation_manifest_for_entry(entry)
+    )
 
 
 def _resolve_annotation_image_path(
@@ -40618,6 +41075,16 @@ def save_dataset_annotation_snapshot(dataset_id: str, payload: Dict[str, Any]):
         dataset_root = _dataset_effective_root_from_entry(entry)
         _meta_path, meta = _annotation_load_or_create_meta(entry)
         _require_annotation_lock_owner(meta, payload)
+        expected_session_revision = payload.get("expected_session_revision")
+        current_session_revision = int(meta.get("annotation_revision") or 0)
+        if (
+            expected_session_revision is not None
+            and int(expected_session_revision) != current_session_revision
+        ):
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail="annotation_session_revision_changed",
+            )
         status_value = _annotation_requested_status(payload)
         normalised_records = _normalise_annotation_snapshot_records(payload.get("records"))
         yolo_layout = str(entry.get("yolo_layout") or "flat")
@@ -41049,7 +41516,7 @@ def get_transient_annotation_manifest(session_id: str):
         expected_revision=source_revision,
         increment_revision=False,
     )
-    return {
+    return _class_analysis_enrich_annotation_manifest({
         "session_id": session_id,
         "session_revision": source_revision,
         "dataset_label": session.get("label") or dataset_root.name,
@@ -41075,7 +41542,7 @@ def get_transient_annotation_manifest(session_id: str):
         "class_analysis_input_digest": str(
             session.get("class_analysis_input_digest") or ""
         ),
-    }
+    })
 
 
 def get_transient_annotation_image(session_id: str, split: str, image_relpath: str):
@@ -41231,10 +41698,21 @@ def save_transient_annotation_snapshot(session_id: str, payload: Dict[str, Any])
         if "cursor" in payload:
             current["annotation_cursor"] = payload.get("cursor")
 
-    committed_session, _outcome, _committed = _mutate_transient_session(
+    expected_session_revision = payload.get("expected_session_revision")
+    committed_session, _outcome, committed = _mutate_transient_session(
         session_id,
         _apply_snapshot,
+        expected_revision=(
+            int(expected_session_revision)
+            if expected_session_revision is not None
+            else None
+        ),
     )
+    if not committed:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="annotation_session_revision_changed",
+        )
     saved_record_by_key: Dict[str, Dict[str, Any]] = {}
     for split, rel, has_lines, lines, _has_text, _text in normalised_records:
         key = f"{split}:{rel.as_posix()}"
@@ -41876,11 +42354,14 @@ def _class_analysis_capabilities() -> Dict[str, Any]:
     return {
         "encoders": ["dinov3", "clip", "cradio"],
         "review_disposition_api_version": 3,
-        "review_class_reassignment_api_version": 2,
+        "review_class_reassignment_api_version": 3,
         "review_single_bbox_deletion_api_version": 2,
         "review_history_delete_api_version": 1,
         "dual_bbox_resolution_api_version": 1,
-        "dual_bbox_annotation_transaction_api_version": 2,
+        "dual_bbox_annotation_transaction_api_version": 5,
+        "annotation_entity_transaction_api_version": 6,
+        "annotation_entity_batch_api_version": 1,
+        "class_analysis_export_checkpoint_api_version": 2,
         "vignette_training_capture": {
             "api_version": 1,
             "schema": CLASS_ANALYSIS_TRAINING_ACTION_SCHEMA,
@@ -43240,8 +43721,13 @@ def _class_analysis_review_object_key(
     geometry: Mapping[str, Any],
     image_width: Optional[int] = None,
     image_height: Optional[int] = None,
+    annotation_entity_id: str = "",
 ) -> str:
     """Fingerprint one annotation without depending on label-file line order."""
+
+    stable_entity_id = str(annotation_entity_id or "").strip()
+    if stable_entity_id:
+        return f"cro_{hashlib.sha256(('entity:' + stable_entity_id).encode('utf-8')).hexdigest()}"
 
     raw_source_key = str(source_key or "").strip()
     if raw_source_key.startswith("active:"):
@@ -45017,6 +45503,49 @@ def _class_analysis_validated_review_disposition_entry(
             )
         except (HTTPException, TypeError, ValueError, OverflowError):
             reassignment_target = None
+        reassignment_verification_method = str(
+            stored_reassignment_attestation.get("verification_method") or ""
+        ) if isinstance(stored_reassignment_attestation, Mapping) else ""
+        reassignment_transition_mode = str(
+            stored_reassignment_attestation.get("transition_mode") or ""
+        ) if isinstance(stored_reassignment_attestation, Mapping) else ""
+        reassignment_is_already_committed = bool(
+            reassignment_verification_method
+            == CLASS_ANALYSIS_CLASS_REASSIGNMENT_ALREADY_COMMITTED_VERIFICATION_METHOD
+        )
+        reassignment_revisions_match = bool(
+            isinstance(stored_reassignment_attestation, Mapping)
+            and str(
+                stored_reassignment_attestation.get("before_revision") or ""
+            )
+            == str(
+                stored_reassignment_attestation.get("committed_revision") or ""
+            )
+        )
+        reassignment_transition_contract_valid = bool(
+            (
+                reassignment_is_already_committed
+                and reassignment_transition_mode == "already_committed"
+                and not str(
+                    stored_reassignment_attestation.get(
+                        "reconstructed_before_label_line_sha256"
+                    )
+                    or ""
+                )
+                and stored_reassignment_attestation.get(
+                    "reconstructed_before_label_line_index"
+                ) is None
+            )
+            or (
+                not reassignment_is_already_committed
+                and reassignment_transition_mode in {
+                    "geometry_precommitted",
+                    "geometry_and_class_same_commit",
+                }
+                and reassignment_verification_method
+                    == CLASS_ANALYSIS_CLASS_REASSIGNMENT_VERIFICATION_METHOD
+            )
+        )
         reassignment_attestation_valid = bool(
             isinstance(stored_reassignment_attestation, Mapping)
             and stored_reassignment_attestation.get("schema")
@@ -45057,12 +45586,8 @@ def _class_analysis_validated_review_disposition_entry(
                     or ""
                 ),
             ) is not None
-            and str(
-                stored_reassignment_attestation.get("before_revision") or ""
-            ) != str(
-                stored_reassignment_attestation.get("committed_revision")
-                or ""
-            )
+            and reassignment_revisions_match
+                == reassignment_is_already_committed
             and re.fullmatch(
                 r"asi1_[0-9a-f]{64}",
                 str(
@@ -45095,16 +45620,7 @@ def _class_analysis_validated_review_disposition_entry(
                     "committed_bbox_xyxy",
                 )
             )
-            and str(
-                stored_reassignment_attestation.get("transition_mode") or ""
-            ) in {
-                "geometry_precommitted",
-                "geometry_and_class_same_commit",
-            }
-            and str(
-                stored_reassignment_attestation.get("verification_method")
-                or ""
-            ) == CLASS_ANALYSIS_CLASS_REASSIGNMENT_VERIFICATION_METHOD
+            and reassignment_transition_contract_valid
             and math.isfinite(reassignment_verified_at)
             and reassignment_verified_at > 0.0
             and str(
@@ -45622,6 +46138,9 @@ def _class_analysis_record_review_disposition_entry(
     class_reassignment_attestation = point.get(
         "class_reassignment_attestation"
     )
+    review_annotation_attestation = point.get(
+        "review_annotation_attestation"
+    )
     dual_bbox_pair_resolution = point.get(
         "dual_bbox_pair_resolution"
     )
@@ -45933,6 +46452,13 @@ def _class_analysis_record_review_disposition_entry(
             ):
                 entry["single_bbox_deletion_attestation"] = copy.deepcopy(
                     dict(single_bbox_deletion_attestation)
+                )
+            if (
+                disposition == "confirm_current"
+                and isinstance(review_annotation_attestation, Mapping)
+            ):
+                entry["review_annotation_attestation"] = copy.deepcopy(
+                    dict(review_annotation_attestation)
                 )
             entries[review_object_key] = entry
             payload["updated_at"] = now
@@ -46444,6 +46970,17 @@ def _class_analysis_apply_review_dispositions(
     for point in points:
         candidate_keys.extend(disposition_keys_for_candidate(point))
     dispositions = _class_analysis_lookup_review_dispositions(candidate_keys)
+    # Skip is a navigation decision for one frozen analysis generation. Unlike
+    # confirm/resolve receipts, it must not hide the same entity in a later run.
+    dispositions = {
+        key: entry
+        for key, entry in dispositions.items()
+        if not (
+            str(entry.get("disposition") or "").strip().lower() == "skip"
+            and str(entry.get("analysis_job_id") or "").strip()
+            != analysis_job_id
+        )
+    }
     unverified_single_bbox_deletion_history_count = sum(
         1
         for entry in dispositions.values()
@@ -51851,6 +52388,313 @@ def _class_analysis_dual_bbox_annotation_source_contract(
     return target
 
 
+def _class_analysis_dual_bbox_rerun_required_detail(
+    *,
+    job: ClassAnalysisJob,
+    point: Mapping[str, Any],
+    conflict: Mapping[str, Any],
+    reason: str,
+) -> Dict[str, Any]:
+    """Persist and return the terminal recovery envelope for a stale pair."""
+
+    current_entity = (
+        conflict.get("current_entity")
+        if isinstance(conflict.get("current_entity"), Mapping)
+        else {}
+    )
+    source_identity = str(
+        current_entity.get("annotation_source_identity")
+        or point.get("annotation_source_identity")
+        or ""
+    ).strip()
+    source_record_key = str(
+        current_entity.get("source_record_key")
+        or point.get("source_record_key")
+        or ""
+    ).strip()
+    diagnostic_persisted = False
+    if source_identity and source_record_key:
+        try:
+            _class_analysis_annotation_entity_store().mark_conflict(
+                source_identity,
+                source_record_key,
+                reason,
+            )
+            diagnostic_persisted = True
+        except Exception:
+            logger.exception(
+                "Could not persist pair-identity conflict for %s/%s",
+                job.job_id,
+                point.get("point_id"),
+            )
+    return {
+        "code": "annotation_entity_changed_rerun_required",
+        "status": "rerun_required",
+        "rerun_required": True,
+        "job_id": str(job.job_id or ""),
+        "point_id": str(point.get("point_id") or ""),
+        "reason": str(reason or "annotation_entity_changed"),
+        "diagnostic_persisted": diagnostic_persisted,
+    }
+
+
+def _class_analysis_dual_bbox_entity_descriptor(
+    value: Any,
+) -> Optional[Dict[str, Any]]:
+    if not isinstance(value, Mapping):
+        return None
+    try:
+        entity_revision = int(value.get("entity_revision") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    descriptor = {
+        "annotation_entity_id": str(
+            value.get("annotation_entity_id") or ""
+        ).strip(),
+        "entity_revision": entity_revision,
+        "record_revision": str(value.get("record_revision") or "").strip(),
+        "annotation_source_identity": str(
+            value.get("annotation_source_identity") or ""
+        ).strip(),
+        "source_record_key": str(
+            value.get("source_record_key") or ""
+        ).strip(),
+    }
+    if (
+        not descriptor["annotation_entity_id"]
+        or descriptor["entity_revision"] <= 0
+        or re.fullmatch(
+            r"alr1_[0-9a-f]{64}",
+            descriptor["record_revision"],
+        )
+        is None
+        or re.fullmatch(
+            r"asi1_[0-9a-f]{64}",
+            descriptor["annotation_source_identity"],
+        )
+        is None
+        or not descriptor["source_record_key"]
+    ):
+        return None
+    return descriptor
+
+
+def _class_analysis_dual_bbox_entity_preconditions(
+    *,
+    job: ClassAnalysisJob,
+    point: Mapping[str, Any],
+    conflict: Mapping[str, Any],
+    payload: Mapping[str, Any],
+) -> Dict[str, Any]:
+    """Bind one destructive pair request to both frozen entities."""
+
+    current = _class_analysis_dual_bbox_entity_descriptor(
+        conflict.get("current_entity")
+    )
+    other = _class_analysis_dual_bbox_entity_descriptor(
+        conflict.get("other_entity")
+    )
+
+    def _rerun(reason: str) -> None:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail=_class_analysis_dual_bbox_rerun_required_detail(
+                job=job,
+                point=point,
+                conflict=conflict,
+                reason=reason,
+            ),
+        )
+
+    try:
+        point_entity_revision = int(
+            point.get("annotation_entity_revision") or 0
+        )
+    except (TypeError, ValueError, OverflowError):
+        point_entity_revision = 0
+    if (
+        current is None
+        or other is None
+        or current["annotation_entity_id"] == other["annotation_entity_id"]
+        or current["record_revision"] != other["record_revision"]
+        or current["annotation_source_identity"]
+        != other["annotation_source_identity"]
+        or current["source_record_key"] != other["source_record_key"]
+        or str(point.get("annotation_entity_id") or "").strip()
+        != current["annotation_entity_id"]
+        or point_entity_revision != current["entity_revision"]
+        or str(
+            point.get("annotation_entity_record_revision") or ""
+        ).strip()
+        != current["record_revision"]
+    ):
+        _rerun("dual_bbox_frozen_entity_identity_missing_or_stale")
+
+    expected_record_revision = str(
+        payload.get("expected_entity_record_revision") or ""
+    ).strip()
+    requested = payload.get("entity_preconditions")
+    requested = requested if isinstance(requested, Mapping) else {}
+
+    def _requested_role(role: str) -> Dict[str, Any]:
+        value = requested.get(role)
+        value = value if isinstance(value, Mapping) else {}
+        try:
+            revision = int(value.get("entity_revision") or 0)
+        except (TypeError, ValueError, OverflowError):
+            revision = 0
+        return {
+            "annotation_entity_id": str(
+                value.get("annotation_entity_id") or ""
+            ).strip(),
+            "entity_revision": revision,
+        }
+
+    canonical = {
+        "record_revision": current["record_revision"],
+        "annotation_source_identity": current["annotation_source_identity"],
+        "source_record_key": current["source_record_key"],
+        "current": {
+            "annotation_entity_id": current["annotation_entity_id"],
+            "entity_revision": current["entity_revision"],
+        },
+        "other": {
+            "annotation_entity_id": other["annotation_entity_id"],
+            "entity_revision": other["entity_revision"],
+        },
+    }
+    if (
+        expected_record_revision != canonical["record_revision"]
+        or _requested_role("current") != canonical["current"]
+        or _requested_role("other") != canonical["other"]
+    ):
+        _rerun("dual_bbox_entity_preconditions_stale")
+    return canonical
+
+
+def _class_analysis_prepare_dual_bbox_entity_commit(
+    *,
+    job: ClassAnalysisJob,
+    point: Mapping[str, Any],
+    conflict: Mapping[str, Any],
+    action: str,
+    preconditions: Mapping[str, Any],
+    current_lines: Sequence[Any],
+    post_lines: Sequence[Any],
+) -> Dict[str, Any]:
+    from services.annotation_entities import (
+        AnnotationEntityError,
+        AnnotationRevisionConflict,
+        apply_annotation_entity_actions,
+        canonical_label_line,
+        live_label_lines,
+    )
+
+    source_identity = str(preconditions["annotation_source_identity"])
+    source_record_key = str(preconditions["source_record_key"])
+
+    def _rerun(reason: str) -> None:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail=_class_analysis_dual_bbox_rerun_required_detail(
+                job=job,
+                point=point,
+                conflict=conflict,
+                reason=reason,
+            ),
+        )
+
+    record = _class_analysis_annotation_entity_store().get_record(
+        source_identity,
+        source_record_key,
+    )
+    if not isinstance(record, Mapping):
+        _rerun("dual_bbox_entity_record_missing")
+    if (
+        str(record.get("annotation_source_identity") or "")
+        != source_identity
+        or str(record.get("record_revision") or "")
+        != str(preconditions["record_revision"])
+    ):
+        _rerun("dual_bbox_entity_record_revision_changed")
+    entities = {
+        str(entity.get("annotation_entity_id") or ""): dict(entity)
+        for entity in (record.get("entities") or [])
+        if isinstance(entity, Mapping)
+    }
+    for role in ("current", "other"):
+        expected = preconditions[role]
+        entity = entities.get(str(expected["annotation_entity_id"]))
+        if (
+            entity is None
+            or bool(entity.get("deleted"))
+            or int(entity.get("entity_revision") or 0)
+            != int(expected["entity_revision"])
+        ):
+            _rerun(f"dual_bbox_{role}_entity_changed")
+    try:
+        canonical_current = [
+            canonical_label_line(line)
+            for line in current_lines
+            if str(line or "").strip()
+        ]
+        if live_label_lines(record) != canonical_current:
+            _rerun("dual_bbox_entity_sidecar_out_of_sync")
+        deleted_role = (
+            "current" if action == "delete_current_box" else "other"
+        )
+        deleted = preconditions[deleted_role]
+        updated, _results = apply_annotation_entity_actions(
+            record,
+            [
+                {
+                    "annotation_entity_id": deleted["annotation_entity_id"],
+                    "expected_entity_revision": deleted["entity_revision"],
+                    "action": "delete",
+                }
+            ],
+            expected_record_revision=str(preconditions["record_revision"]),
+        )
+        canonical_post = [
+            canonical_label_line(line)
+            for line in post_lines
+            if str(line or "").strip()
+        ]
+    except (AnnotationRevisionConflict, AnnotationEntityError) as exc:
+        _rerun(f"dual_bbox_entity_compare_and_swap_failed:{exc}")
+    if live_label_lines(updated) != canonical_post:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="dual_bbox_annotation_entity_post_state_invalid",
+        )
+    updated_entities = {
+        str(entity.get("annotation_entity_id") or ""): dict(entity)
+        for entity in (updated.get("entities") or [])
+        if isinstance(entity, Mapping)
+    }
+    entity_results: List[Dict[str, Any]] = []
+    for role in ("current", "other"):
+        before = preconditions[role]
+        entity = updated_entities[str(before["annotation_entity_id"])]
+        deleted = bool(entity.get("deleted"))
+        entity_results.append(
+            {
+                "role": role,
+                "annotation_entity_id": str(
+                    entity["annotation_entity_id"]
+                ),
+                "entity_revision": int(entity["entity_revision"]),
+                "outcome": "deleted" if deleted else "retained",
+                "deleted": deleted,
+            }
+        )
+    return {
+        "updated_record": updated,
+        "record_revision": str(updated["record_revision"]),
+        "entity_results": entity_results,
+    }
+
+
 def _class_analysis_dual_bbox_commit_attestation(
     *,
     operation_id: str,
@@ -51865,6 +52709,9 @@ def _class_analysis_dual_bbox_commit_attestation(
     committed_revision: str,
     image_sha256: str,
     committed_label_count: int,
+    entity_preconditions: Mapping[str, Any],
+    entity_record_revision: str,
+    entity_results: Sequence[Mapping[str, Any]],
     idempotent_replay: bool,
     session_revision: Optional[int] = None,
 ) -> Dict[str, Any]:
@@ -51897,7 +52744,12 @@ def _class_analysis_dual_bbox_commit_attestation(
         "committed_revision": committed_revision,
         "image_sha256": image_sha256,
         "committed_label_count": int(committed_label_count),
-        "verification_method": "single_image_compare_and_swap_exact_pair_v1",
+        "entity_preconditions": copy.deepcopy(dict(entity_preconditions)),
+        "entity_record_revision": str(entity_record_revision),
+        "entity_results": [
+            dict(value) for value in entity_results
+        ],
+        "verification_method": "stable_two_entity_compare_and_swap_v2",
         "committed_at": time.time(),
     }
     if session_revision is not None:
@@ -51914,6 +52766,8 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
     payload: Dict[str, Any],
 ) -> Dict[str, Any]:
     """Commit exactly one server-bound box deletion on one annotation image."""
+
+    from services.annotation_entities import canonical_label_line
 
     raw_job_id = str(job_id or "")
     if (
@@ -51954,10 +52808,12 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
     conflict, pair_review_key, _current_key, _other_key = (
         _class_analysis_validated_dual_bbox_conflict(job, point, payload)
     )
+    existing_pair_review: Optional[Mapping[str, Any]] = None
+    stored_replay_attestation: Optional[Dict[str, Any]] = None
+    entity_store = _class_analysis_annotation_entity_store()
     existing_pair_review = _class_analysis_lookup_review_dispositions(
         [pair_review_key]
     ).get(pair_review_key)
-    stored_replay_attestation: Optional[Dict[str, Any]] = None
     if isinstance(existing_pair_review, Mapping):
         existing_resolution = (
             existing_pair_review.get("dual_bbox_pair_resolution")
@@ -51982,9 +52838,43 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
             == operation_id
         )
         if not exact_committed_replay:
-            # Annotation mutation must never get ahead of a conflicting human
-            # review row. The user must Restore the exact saved pair decision
-            # before choosing a destructive box action.
+            pending_operation = entity_store.get_operation(operation_id)
+            pending_request = (
+                pending_operation.get("request") or {}
+                if pending_operation is not None
+                else {}
+            )
+            pending_preconditions = (
+                pending_request.get("entity_preconditions") or {}
+            )
+            if (
+                pending_operation is not None
+                and str(pending_operation.get("state") or "")
+                not in {"complete", "conflict", "rejected"}
+                and str(pending_request.get("transaction_kind") or "")
+                == "dual_bbox_delete_v1"
+                and str(pending_request.get("job_id") or "") == raw_job_id
+                and str(pending_request.get("point_id") or "")
+                == str(point.get("point_id") or point_id or "")
+                and str(pending_request.get("pair_review_key") or "")
+                == str(pair_review_key)
+            ):
+                source_identity = str(
+                    pending_preconditions.get("annotation_source_identity")
+                    or pending_request.get("expected_source_identity")
+                    or ""
+                )
+                image_key = str(
+                    pending_preconditions.get("source_record_key") or ""
+                )
+                if source_identity and image_key:
+                    entity_store.mark_operation_conflict(
+                        operation_id=operation_id,
+                        source_identity=source_identity,
+                        image_key=image_key,
+                        detail="dual_bbox_review_disposition_exists",
+                        response=pending_operation.get("response") or {},
+                    )
             raise HTTPException(
                 status_code=HTTP_409_CONFLICT,
                 detail={
@@ -51992,17 +52882,41 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
                     "pair_review_key": pair_review_key,
                 },
             )
-        stored_replay_attestation = copy.deepcopy(
-            dict(existing_attestation)
-        )
+        stored_replay_attestation = copy.deepcopy(dict(existing_attestation))
     target = _class_analysis_dual_bbox_annotation_source_contract(
         job=job,
         point=point,
         conflict=conflict,
         payload=payload,
     )
+    target_source_mode = str(
+        target.get("source_mode") or target.get("mode") or target.get("source_kind") or ""
+    ).strip()
+    target_source_id = str(
+        target.get("source_id")
+        or target.get("dataset_id")
+        or target.get("session_id")
+        or ""
+    ).strip()
+    try:
+        binding = entity_store.claim_source_job(
+            target_source_mode,
+            target_source_id,
+            raw_job_id,
+            source_descriptor=target,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={
+                "code": str(exc),
+                "source_mode": target_source_mode,
+                "source_id": target_source_id,
+            },
+        ) from exc
+    binding_generation = int(binding.get("binding_generation") or 0)
     expected_revision = str(
-        payload.get("expected_record_revision") or ""
+        payload.get("expected_annotation_record_revision") or ""
     ).strip()
     expected_source_identity = str(
         payload.get("expected_source_identity") or ""
@@ -52017,6 +52931,12 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
             status_code=HTTP_400_BAD_REQUEST,
             detail="dual_bbox_annotation_source_identity_required",
         )
+    entity_preconditions = _class_analysis_dual_bbox_entity_preconditions(
+        job=job,
+        point=point,
+        conflict=conflict,
+        payload=payload,
+    )
     normalised = _normalise_annotation_snapshot_records(
         [payload.get("record")]
     )
@@ -52044,7 +52964,136 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
             detail="dual_bbox_annotation_image_identity_missing",
         )
 
-    if stored_replay_attestation is not None:
+    canonical_post_lines = [
+        canonical_label_line(line)
+        for line in post_lines
+        if canonical_label_line(line)
+    ]
+    canonical_request: Dict[str, Any] = {
+        "transaction_kind": "dual_bbox_delete_v1",
+        "job_id": raw_job_id,
+        "point_id": str(point.get("point_id") or point_id or ""),
+        "operation_id": operation_id,
+        "review_client_action_id": review_client_action_id,
+        "action": action,
+        "origin": _class_analysis_review_origin(
+            payload.get("origin") or "desktop"
+        ),
+        "capture_training_data": payload.get("capture_training_data") is True,
+        "annotation_source": {
+            "kind": target_source_mode,
+            "id": target_source_id,
+        },
+        "binding_generation": binding_generation,
+        "annotation_target": dict(target),
+        "dual_bbox_conflict": copy.deepcopy(dict(conflict)),
+        "pair_review_key": str(pair_review_key),
+        "expected_annotation_record_revision": expected_revision,
+        "expected_entity_record_revision": str(
+            payload.get("expected_entity_record_revision") or ""
+        ).strip(),
+        "entity_preconditions": copy.deepcopy(dict(entity_preconditions)),
+        "expected_source_identity": expected_source_identity,
+        "record": {
+            "split": split,
+            "image_relpath": rel.as_posix(),
+            "label_lines": canonical_post_lines,
+        },
+    }
+    for key in ("review_id",):
+        if payload.get(key) is not None and str(payload.get(key) or "").strip():
+            canonical_request[key] = payload.get(key)
+    journal_request = dict(canonical_request)
+    request_hash = entity_store.request_hash(canonical_request)
+    try:
+        entity_store.assert_source_generation(
+            target_source_mode,
+            target_source_id,
+            raw_job_id,
+            binding_generation,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={
+                "code": str(exc),
+                "binding_generation": binding_generation,
+            },
+        ) from exc
+    try:
+        operation = entity_store.get_operation(
+            operation_id,
+            request_hash=request_hash,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    if operation is not None and str(operation.get("state") or "") == "complete":
+        replay = _class_analysis_annotation_operation_public(operation)
+        replay["commit_status"] = "already_committed"
+        if isinstance(replay.get("review_disposition"), Mapping):
+            replay["review_disposition"] = {
+                **dict(replay["review_disposition"]),
+                "idempotent_replay": True,
+            }
+        return replay
+    if operation is not None and str(operation.get("state") or "") in {
+        "conflict",
+        "rejected",
+    }:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail=(operation.get("error") or {}).get("detail")
+            or "dual_bbox_annotation_transaction_conflict",
+        )
+
+    existing_pair_review = _class_analysis_lookup_review_dispositions(
+        [pair_review_key]
+    ).get(pair_review_key)
+    if isinstance(existing_pair_review, Mapping):
+        existing_resolution = (
+            existing_pair_review.get("dual_bbox_pair_resolution")
+            if isinstance(
+                existing_pair_review.get("dual_bbox_pair_resolution"),
+                Mapping,
+            )
+            else {}
+        )
+        existing_attestation = (
+            existing_resolution.get("annotation_commit_attestation")
+            if isinstance(
+                existing_resolution.get("annotation_commit_attestation"),
+                Mapping,
+            )
+            else {}
+        )
+        exact_committed_replay = bool(
+            str(existing_pair_review.get("disposition") or "").strip()
+            == action
+            and str(existing_attestation.get("operation_id") or "").strip()
+            == operation_id
+        )
+        if not exact_committed_replay:
+            if operation is not None:
+                entity_store.mark_operation_conflict(
+                    operation_id=operation_id,
+                    source_identity=expected_source_identity,
+                    image_key=str(entity_preconditions["source_record_key"]),
+                    detail="dual_bbox_review_disposition_exists",
+                    response=operation.get("response") or {},
+                )
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail={
+                    "code": "dual_bbox_review_disposition_exists",
+                    "pair_review_key": pair_review_key,
+                },
+            )
+        stored_replay_attestation = copy.deepcopy(dict(existing_attestation))
+
+    if stored_replay_attestation is not None and operation is None:
         # A lost-response retry must reuse the exact proof that was committed
         # with the durable pair decision.  Regenerating an attestation here
         # changes committed_at (and therefore its hash), which can make the
@@ -52075,6 +53124,8 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
             == post_revision
             and str(stored_replay_attestation.get("image_sha256") or "")
             == expected_image_sha256
+            and stored_replay_attestation.get("entity_preconditions")
+            == entity_preconditions
             and isinstance(
                 stored_replay_attestation.get("committed_label_count"), int
             )
@@ -52128,12 +53179,20 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
             "review_disposition": review_receipt,
             "annotation_record_revision": post_revision,
             "annotation_source_identity": expected_source_identity,
+            "annotation_entity_record_revision": str(
+                attestation.get("entity_record_revision") or ""
+            ),
+            "annotation_entity_results": copy.deepcopy(
+                list(attestation.get("entity_results") or [])
+            ),
             **(
                 {"session_revision": int(stored_session_revision)}
                 if stored_session_revision is not None
                 else {}
             ),
         }
+
+    prepared_entity_commit: Optional[Dict[str, Any]] = None
 
     def _validate_state(
         current_lines: Sequence[Any],
@@ -52142,6 +53201,22 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
         image_path: Path,
         source_identity: str,
     ) -> bool:
+        nonlocal operation, prepared_entity_commit
+        try:
+            entity_store.assert_source_generation(
+                target_source_mode,
+                target_source_id,
+                raw_job_id,
+                binding_generation,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail={
+                    "code": str(exc),
+                    "binding_generation": binding_generation,
+                },
+            ) from exc
         if source_identity != expected_source_identity:
             raise HTTPException(
                 status_code=HTTP_409_CONFLICT,
@@ -52152,18 +53227,79 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
                 status_code=HTTP_409_CONFLICT,
                 detail="dual_bbox_annotation_image_identity_stale",
             )
-        current_revision = _annotation_image_label_revision(current_lines)
+        canonical_current_lines = [
+            canonical_label_line(line)
+            for line in current_lines
+            if canonical_label_line(line)
+        ]
+        current_revision = _annotation_image_label_revision(
+            canonical_current_lines
+        )
         idempotent_replay = current_revision == post_revision
-        if not idempotent_replay and current_revision != expected_revision:
+        if operation is None and idempotent_replay:
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail=_class_analysis_dual_bbox_rerun_required_detail(
+                    job=job,
+                    point=point,
+                    conflict=conflict,
+                    reason="dual_bbox_already_absent_without_exact_receipt",
+                ),
+            )
+        if operation is None and current_revision != expected_revision:
             raise HTTPException(
                 status_code=HTTP_409_CONFLICT,
                 detail="dual_bbox_annotation_revision_stale",
             )
         with Image.open(image_path) as loaded:
             width, height = loaded.size
+        before_lines = canonical_current_lines
+        stored_plan: Dict[str, Any] = {}
+        if operation is not None:
+            stored_plan = dict(
+                (operation.get("response") or {}).get("plan") or {}
+            )
+            planned_before = list(
+                stored_plan.get("before_label_lines") or []
+            )
+            planned_after = list(
+                stored_plan.get("after_label_lines") or []
+            )
+            if (
+                not planned_before
+                or planned_after != canonical_post_lines
+                or tuple(canonical_current_lines) not in {
+                    tuple(planned_before),
+                    tuple(planned_after),
+                }
+            ):
+                detail = _class_analysis_dual_bbox_rerun_required_detail(
+                    job=job,
+                    point=point,
+                    conflict=conflict,
+                    reason="dual_bbox_annotation_journal_state_conflict",
+                )
+                raise HTTPException(
+                    status_code=HTTP_409_CONFLICT,
+                    detail=detail,
+                )
+            if (
+                str(operation.get("state") or "prepared") != "prepared"
+                and canonical_current_lines != planned_after
+            ):
+                raise HTTPException(
+                    status_code=HTTP_409_CONFLICT,
+                    detail=_class_analysis_dual_bbox_rerun_required_detail(
+                        job=job,
+                        point=point,
+                        conflict=conflict,
+                        reason="dual_bbox_committed_label_state_missing",
+                    ),
+                )
+            before_lines = planned_before
         _class_analysis_validate_dual_bbox_post_state(
-            before_lines=current_lines,
-            after_lines=post_lines,
+            before_lines=before_lines,
+            after_lines=canonical_post_lines,
             point=point,
             conflict=conflict,
             action=action,
@@ -52172,6 +53308,100 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
             image_height=int(height),
             idempotent_replay=idempotent_replay,
         )
+        planned_entity_commit = stored_plan.get("prepared_entity_commit")
+        operation_state = str(
+            operation.get("state") if operation is not None else "prepared"
+        )
+        if operation is None or operation_state in {
+            "prepared",
+            "annotation_committed",
+        }:
+            current_entity_commit = (
+                _class_analysis_prepare_dual_bbox_entity_commit(
+                    job=job,
+                    point=point,
+                    conflict=conflict,
+                    action=action,
+                    preconditions=entity_preconditions,
+                    current_lines=before_lines,
+                    post_lines=canonical_post_lines,
+                )
+            )
+            if (
+                isinstance(planned_entity_commit, Mapping)
+                and dict(planned_entity_commit) != current_entity_commit
+            ):
+                raise HTTPException(
+                    status_code=HTTP_409_CONFLICT,
+                    detail=_class_analysis_dual_bbox_rerun_required_detail(
+                        job=job,
+                        point=point,
+                        conflict=conflict,
+                        reason="dual_bbox_entity_plan_changed",
+                    ),
+                )
+            prepared_entity_commit = current_entity_commit
+        elif isinstance(planned_entity_commit, Mapping):
+            prepared_entity_commit = copy.deepcopy(
+                dict(planned_entity_commit)
+            )
+        else:
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail=_class_analysis_dual_bbox_rerun_required_detail(
+                    job=job,
+                    point=point,
+                    conflict=conflict,
+                    reason="dual_bbox_entity_plan_missing",
+                ),
+            )
+        if operation is None:
+            deleted_point_id = str(
+                point.get("point_id")
+                if action == "delete_current_box"
+                else conflict.get("other_point_id")
+                or ""
+            ).strip()
+            resolved_point_ids = list(dict.fromkeys(filter(None, (
+                str(point.get("point_id") or point_id or "").strip(),
+                str(conflict.get("other_point_id") or "").strip(),
+            ))))
+            initial_response = {
+                "transaction_kind": "dual_bbox_delete_v1",
+                "job_id": raw_job_id,
+                "point_id": str(point.get("point_id") or point_id or ""),
+                "resolved_point_ids": resolved_point_ids,
+                "deleted_point_id": deleted_point_id,
+                "plan": {
+                    "before_label_lines": before_lines,
+                    "after_label_lines": canonical_post_lines,
+                    "prepared_entity_commit": copy.deepcopy(
+                        dict(prepared_entity_commit)
+                    ),
+                    "annotation_target": dict(target),
+                    "source_identity": expected_source_identity,
+                    "image_sha256": expected_image_sha256,
+                    "image_key": str(
+                        entity_preconditions["source_record_key"]
+                    ),
+                },
+            }
+            operation = entity_store.begin_operation(
+                operation_id=operation_id,
+                request_hash=request_hash,
+                request=journal_request,
+                job_id=raw_job_id,
+                source_identity=expected_source_identity,
+                source_mode=target_source_mode,
+                source_id=target_source_id,
+                binding_generation=binding_generation,
+                transaction_kind="dual_bbox_delete_v1",
+                response=initial_response,
+            )
+            entity_store.bind_job_sources(
+                raw_job_id,
+                [expected_source_identity],
+            )
         return idempotent_replay
 
     source_mode = target["source_mode"]
@@ -52207,8 +53437,9 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
                 image_path=image_path,
                 source_identity=source_identity,
             )
-            if not idempotent_replay:
-                save_dataset_annotation_snapshot(
+            operation_state = str(operation.get("state") or "prepared")
+            if operation_state == "prepared" and not idempotent_replay:
+                saved_snapshot = save_dataset_annotation_snapshot(
                     source_id,
                     {
                         "session_id": payload.get("session_id"),
@@ -52221,6 +53452,12 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
                         ],
                     },
                 )
+                if saved_snapshot.get("session_revision") is not None:
+                    session_revision = int(
+                        saved_snapshot["session_revision"]
+                    )
+            elif meta.get("annotation_revision") is not None:
+                session_revision = int(meta.get("annotation_revision") or 0)
             committed_lines = _annotation_effective_label_lines(entry, split, rel)
             if _annotation_image_label_revision(committed_lines) != post_revision:
                 raise HTTPException(
@@ -52280,7 +53517,10 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
                 image_path=image_path,
                 source_identity=source_identity,
             )
-            if not idempotent_replay:
+            if (
+                str(operation.get("state") or "prepared") == "prepared"
+                and not idempotent_replay
+            ):
                 overlay[key] = list(post_lines)
                 current["overlay_labels"] = overlay
                 progress = current.get("annotation_progress")
@@ -52327,56 +53567,328 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
                 detail="dual_bbox_annotation_commit_unverified",
             )
 
-    attestation = _class_analysis_dual_bbox_commit_attestation(
-        operation_id=operation_id,
-        job=job,
-        point=point,
-        conflict=conflict,
-        pair_review_key=pair_review_key,
-        action=action,
-        target=target,
-        source_identity=expected_source_identity,
-        before_revision=expected_revision,
-        committed_revision=post_revision,
-        image_sha256=expected_image_sha256,
-        committed_label_count=len(post_lines),
-        idempotent_replay=idempotent_replay,
-        session_revision=session_revision,
-    )
-    review_receipt = _record_class_analysis_review_disposition_locked(
-        raw_job_id,
-        str(point.get("point_id") or point_id or ""),
-        {
-            "disposition": action,
-            "origin": str(payload.get("origin") or "desktop"),
-            "client_action_id": review_client_action_id,
-            "capture_training_data": (
-                payload.get("capture_training_data") is True
-            ),
-            "label_commit_status": "committed",
-            "annotation_target": dict(target),
-            "dual_bbox_conflict": dict(conflict),
-            "annotation_commit_attestation": attestation,
-            **(
-                {"review_id": str(payload.get("review_id") or "").strip()}
-                if str(payload.get("review_id") or "").strip()
-                else {}
-            ),
-        },
-    )
-    return {
-        "status": attestation["status"],
-        "committed": True,
-        "annotation_commit_attestation": attestation,
-        "review_disposition": review_receipt,
-        "annotation_record_revision": post_revision,
-        "annotation_source_identity": expected_source_identity,
-        **(
-            {"session_revision": session_revision}
-            if session_revision is not None
-            else {}
-        ),
+    if operation is None or not isinstance(prepared_entity_commit, Mapping):
+        raise HTTPException(
+            status_code=HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="dual_bbox_annotation_transaction_not_prepared",
+        )
+    response = dict(operation.get("response") or {})
+    annotation_snapshot: Dict[str, Any] = {
+        "status": "saved",
+        "records": [
+            {
+                "split": split,
+                "image_relpath": rel.as_posix(),
+                "annotation_source_identity": expected_source_identity,
+                "annotation_record_revision": post_revision,
+            }
+        ],
     }
+    if session_revision is not None:
+        annotation_snapshot["session_revision"] = int(session_revision)
+    response["annotation_snapshot"] = annotation_snapshot
+    state = str(operation.get("state") or "prepared")
+    if state == "prepared":
+        operation = entity_store.advance_operation(
+            operation_id,
+            "annotation_committed",
+            response=response,
+        )
+        state = "annotation_committed"
+
+    if state == "annotation_committed":
+        try:
+            operation = entity_store.put_record_and_advance_operation(
+                operation_id=operation_id,
+                source_identity=str(
+                    entity_preconditions["annotation_source_identity"]
+                ),
+                image_key=str(entity_preconditions["source_record_key"]),
+                record=dict(prepared_entity_commit["updated_record"]),
+                state="entity_committed",
+                response=response,
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "code": "annotation_transaction_recovery_required",
+                    "status": "recovery_required",
+                    "operation_id": operation_id,
+                    "reason": f"dual_bbox_entity_commit_pending:{exc}",
+                },
+            ) from exc
+        state = "entity_committed"
+
+    persisted_entity_record = entity_store.get_record(
+        str(entity_preconditions["annotation_source_identity"]),
+        str(entity_preconditions["source_record_key"]),
+    )
+    if (
+        not isinstance(persisted_entity_record, Mapping)
+        or str(persisted_entity_record.get("record_revision") or "")
+        != str(prepared_entity_commit["record_revision"])
+    ):
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail=_class_analysis_dual_bbox_rerun_required_detail(
+                job=job,
+                point=point,
+                conflict=conflict,
+                reason="dual_bbox_entity_commit_unverified",
+            ),
+        )
+
+    if state in {"entity_committed", "recovery_required"}:
+        attestation_value = response.get("annotation_commit_attestation")
+        if isinstance(attestation_value, Mapping):
+            attestation = (
+                _class_analysis_validate_dual_bbox_annotation_commit_attestation(
+                    job=job,
+                    point=point,
+                    conflict=conflict,
+                    pair_review_key=pair_review_key,
+                    action=action,
+                    value=attestation_value,
+                )
+            )
+        else:
+            attestation = _class_analysis_dual_bbox_commit_attestation(
+                operation_id=operation_id,
+                job=job,
+                point=point,
+                conflict=conflict,
+                pair_review_key=pair_review_key,
+                action=action,
+                target=target,
+                source_identity=expected_source_identity,
+                before_revision=expected_revision,
+                committed_revision=post_revision,
+                image_sha256=expected_image_sha256,
+                committed_label_count=len(canonical_post_lines),
+                entity_preconditions=entity_preconditions,
+                entity_record_revision=str(
+                    prepared_entity_commit["record_revision"]
+                ),
+                entity_results=prepared_entity_commit["entity_results"],
+                idempotent_replay=idempotent_replay,
+                session_revision=session_revision,
+            )
+            response["annotation_commit_attestation"] = attestation
+            response["committed"] = True
+            response["commit_status"] = attestation["status"]
+            operation = entity_store.advance_operation(
+                operation_id,
+                state,
+                response=response,
+            )
+        live_entities = [
+            dict(entity)
+            for entity in persisted_entity_record.get("entities", [])
+            if isinstance(entity, Mapping) and not bool(entity.get("deleted"))
+        ]
+        deleted_entity = next(
+            (
+                dict(result)
+                for result in prepared_entity_commit["entity_results"]
+                if bool(result.get("deleted"))
+            ),
+            {},
+        )
+        response.update(
+            {
+                "committed": True,
+                "annotation_commit_attestation": attestation,
+                "annotation_record_revision": post_revision,
+                "annotation_source_identity": expected_source_identity,
+                "annotation_entity_record_revision": str(
+                    prepared_entity_commit["record_revision"]
+                ),
+                "annotation_entity_results": copy.deepcopy(
+                    list(prepared_entity_commit["entity_results"])
+                ),
+                "records": [
+                    {
+                        "annotation_source_identity": expected_source_identity,
+                        "image_key": str(entity_preconditions["source_record_key"]),
+                        "record_revision": str(prepared_entity_commit["record_revision"]),
+                        "annotation_record_revision": post_revision,
+                        "label_lines": canonical_post_lines,
+                        "annotation_entities": live_entities,
+                    }
+                ],
+                "actions": [
+                    {
+                        "point_id": str(response.get("deleted_point_id") or ""),
+                        "action": "delete",
+                        "annotation_entity_id": str(
+                            deleted_entity.get("annotation_entity_id") or ""
+                        ),
+                    }
+                ],
+                **(
+                    {"session_revision": int(session_revision)}
+                    if session_revision is not None
+                    else {}
+                ),
+            }
+        )
+        operation = entity_store.advance_operation(
+            operation_id,
+            state,
+            response=response,
+        )
+        review_receipt: Optional[Dict[str, Any]] = None
+        review_failures: List[Dict[str, Any]] = []
+        try:
+            review_receipt = _record_class_analysis_review_disposition_locked(
+                raw_job_id,
+                str(point.get("point_id") or point_id or ""),
+                {
+                    "disposition": action,
+                    "origin": str(payload.get("origin") or "desktop"),
+                    "client_action_id": review_client_action_id,
+                    "capture_training_data": (
+                        payload.get("capture_training_data") is True
+                    ),
+                    "label_commit_status": "committed",
+                    "annotation_target": dict(target),
+                    "dual_bbox_conflict": dict(conflict),
+                    "annotation_commit_attestation": attestation,
+                    **(
+                        {
+                            "review_id": str(
+                                payload.get("review_id") or ""
+                            ).strip()
+                        }
+                        if str(payload.get("review_id") or "").strip()
+                        else {}
+                    ),
+                },
+            )
+        except HTTPException as exc:
+            if int(exc.status_code) in {408, 425, 429} or int(
+                exc.status_code
+            ) >= HTTP_500_INTERNAL_SERVER_ERROR:
+                operation = entity_store.advance_operation(
+                    operation_id,
+                    "recovery_required",
+                    response=response,
+                    error={"detail": "dual_bbox_review_commit_pending"},
+                )
+                raise HTTPException(
+                    status_code=HTTP_503_SERVICE_UNAVAILABLE,
+                    detail={
+                        "code": "annotation_transaction_recovery_required",
+                        "status": "recovery_required",
+                        "operation_id": operation_id,
+                        "mutation_committed": True,
+                        "reason": f"dual_bbox_review_commit_pending:{exc.detail}",
+                        "operation": _class_analysis_annotation_operation_public(operation),
+                    },
+                ) from exc
+            review_failures.append(
+                {
+                    "point_id": str(point.get("point_id") or point_id or ""),
+                    "status_code": int(exc.status_code),
+                    "reason": str(exc.detail),
+                }
+            )
+        except Exception as exc:
+            operation = entity_store.advance_operation(
+                operation_id,
+                "recovery_required",
+                response=response,
+                error={"detail": "dual_bbox_review_commit_pending"},
+            )
+            raise HTTPException(
+                status_code=HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "code": "annotation_transaction_recovery_required",
+                    "status": "recovery_required",
+                    "operation_id": operation_id,
+                    "mutation_committed": True,
+                    "reason": f"dual_bbox_review_commit_pending:{exc}",
+                    "operation": _class_analysis_annotation_operation_public(operation),
+                },
+            ) from exc
+        live_entities = [
+            dict(entity)
+            for entity in persisted_entity_record.get("entities", [])
+            if isinstance(entity, Mapping) and not bool(entity.get("deleted"))
+        ]
+        deleted_entity = next(
+            (
+                dict(result)
+                for result in prepared_entity_commit["entity_results"]
+                if bool(result.get("deleted"))
+            ),
+            {},
+        )
+        response.update(
+            {
+                "committed": True,
+                "annotation_commit_attestation": attestation,
+                "review_receipts": (
+                    [review_receipt] if review_receipt is not None else []
+                ),
+                "review_failures": review_failures,
+                "annotation_record_revision": post_revision,
+                "annotation_source_identity": expected_source_identity,
+                "annotation_entity_record_revision": str(
+                    prepared_entity_commit["record_revision"]
+                ),
+                "annotation_entity_results": copy.deepcopy(
+                    list(prepared_entity_commit["entity_results"])
+                ),
+                "records": [
+                    {
+                        "annotation_source_identity": expected_source_identity,
+                        "image_key": str(
+                            entity_preconditions["source_record_key"]
+                        ),
+                        "record_revision": str(
+                            prepared_entity_commit["record_revision"]
+                        ),
+                        "annotation_record_revision": post_revision,
+                        "label_lines": canonical_post_lines,
+                        "annotation_entities": live_entities,
+                    }
+                ],
+                "actions": [
+                    {
+                        "point_id": str(
+                            response.get("deleted_point_id") or ""
+                        ),
+                        "action": "delete",
+                        "annotation_entity_id": str(
+                            deleted_entity.get("annotation_entity_id") or ""
+                        ),
+                    }
+                ],
+                **(
+                    {"session_revision": int(session_revision)}
+                    if session_revision is not None
+                    else {}
+                ),
+            }
+        )
+        if review_receipt is not None:
+            response["review_disposition"] = review_receipt
+        operation = entity_store.advance_operation(
+            operation_id,
+            "review_committed",
+            response=response,
+        )
+        state = "review_committed"
+
+    if state == "review_committed":
+        operation = entity_store.advance_operation(
+            operation_id,
+            "complete",
+            response=response,
+        )
+    return _class_analysis_annotation_operation_public(operation)
 
 
 def _class_analysis_validate_dual_bbox_annotation_commit_attestation(
@@ -52408,6 +53920,113 @@ def _class_analysis_validate_dual_bbox_annotation_commit_attestation(
         else point.get("point_id")
         or ""
     ).strip()
+    frozen_current = _class_analysis_dual_bbox_entity_descriptor(
+        conflict.get("current_entity")
+    )
+    frozen_other = _class_analysis_dual_bbox_entity_descriptor(
+        conflict.get("other_entity")
+    )
+    expected_entity_preconditions = (
+        {
+            "record_revision": frozen_current["record_revision"],
+            "annotation_source_identity": (
+                frozen_current["annotation_source_identity"]
+            ),
+            "source_record_key": frozen_current["source_record_key"],
+            "current": {
+                "annotation_entity_id": (
+                    frozen_current["annotation_entity_id"]
+                ),
+                "entity_revision": frozen_current["entity_revision"],
+            },
+            "other": {
+                "annotation_entity_id": frozen_other["annotation_entity_id"],
+                "entity_revision": frozen_other["entity_revision"],
+            },
+        }
+        if frozen_current is not None
+        and frozen_other is not None
+        and frozen_current["record_revision"]
+        == frozen_other["record_revision"]
+        and frozen_current["annotation_source_identity"]
+        == frozen_other["annotation_source_identity"]
+        and frozen_current["source_record_key"]
+        == frozen_other["source_record_key"]
+        else None
+    )
+    entity_results = (
+        attestation.get("entity_results")
+        if isinstance(attestation.get("entity_results"), list)
+        else []
+    )
+    entity_results_by_role = {
+        str(result.get("role") or ""): result
+        for result in entity_results
+        if isinstance(result, Mapping)
+    }
+    expected_deleted_role = (
+        "current" if action == "delete_current_box" else "other"
+    )
+    expected_retained_role = (
+        "other" if expected_deleted_role == "current" else "current"
+    )
+
+    def _entity_result_revision(role: str) -> int:
+        try:
+            return int(
+                entity_results_by_role.get(role, {}).get(
+                    "entity_revision"
+                )
+                or 0
+            )
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+    entity_result_contract_valid = bool(
+        expected_entity_preconditions is not None
+        and set(entity_results_by_role) == {"current", "other"}
+        and str(
+            entity_results_by_role["current"].get(
+                "annotation_entity_id"
+            )
+            or ""
+        )
+        == expected_entity_preconditions["current"]["annotation_entity_id"]
+        and str(
+            entity_results_by_role["other"].get(
+                "annotation_entity_id"
+            )
+            or ""
+        )
+        == expected_entity_preconditions["other"]["annotation_entity_id"]
+        and entity_results_by_role[expected_deleted_role].get("deleted")
+        is True
+        and str(
+            entity_results_by_role[expected_deleted_role].get("outcome")
+            or ""
+        )
+        == "deleted"
+        and _entity_result_revision(expected_deleted_role)
+        == int(
+            expected_entity_preconditions[expected_deleted_role][
+                "entity_revision"
+            ]
+        )
+        + 1
+        and entity_results_by_role[expected_retained_role].get("deleted")
+        is False
+        and str(
+            entity_results_by_role[expected_retained_role].get("outcome")
+            or ""
+        )
+        == "retained"
+        and _entity_result_revision(expected_retained_role)
+        == int(
+            expected_entity_preconditions[expected_retained_role][
+                "entity_revision"
+            ]
+        )
+    )
     if (
         attestation.get("schema")
         != CLASS_ANALYSIS_DUAL_BBOX_ANNOTATION_COMMIT_SCHEMA
@@ -52425,6 +54044,17 @@ def _class_analysis_validate_dual_bbox_annotation_commit_attestation(
         != expected_surviving_point_id
         or str(attestation.get("attestation_sha256") or "")
         != _class_analysis_dual_bbox_commit_attestation_hash(attestation)
+        or str(attestation.get("verification_method") or "")
+        != "stable_two_entity_compare_and_swap_v2"
+        or not isinstance(attestation.get("entity_preconditions"), Mapping)
+        or attestation.get("entity_preconditions")
+        != expected_entity_preconditions
+        or not entity_result_contract_valid
+        or re.fullmatch(
+            r"alr1_[0-9a-f]{64}",
+            str(attestation.get("entity_record_revision") or ""),
+        )
+        is None
     ):
         raise HTTPException(
             status_code=HTTP_409_CONFLICT,
@@ -52534,6 +54164,43 @@ def _class_analysis_validate_dual_bbox_annotation_commit_attestation(
         image_height=int(height),
         idempotent_replay=True,
     )
+    entity_preconditions = attestation["entity_preconditions"]
+    entity_record = _class_analysis_annotation_entity_store().get_record(
+        str(entity_preconditions.get("annotation_source_identity") or ""),
+        str(entity_preconditions.get("source_record_key") or ""),
+    )
+    entity_by_id = {
+        str(entity.get("annotation_entity_id") or ""): entity
+        for entity in ((entity_record or {}).get("entities") or [])
+        if isinstance(entity, Mapping)
+    }
+    valid_entity_state = bool(
+        isinstance(entity_record, Mapping)
+        and str(entity_record.get("record_revision") or "")
+        == str(attestation.get("entity_record_revision") or "")
+    )
+    for result in attestation.get("entity_results") or []:
+        entity = entity_by_id.get(
+            str(result.get("annotation_entity_id") or "")
+        )
+        valid_entity_state = bool(
+            valid_entity_state
+            and entity is not None
+            and int(entity.get("entity_revision") or 0)
+            == int(result.get("entity_revision") or 0)
+            and bool(entity.get("deleted")) is bool(result.get("deleted"))
+            and str(result.get("outcome") or "")
+            == (
+                "deleted"
+                if bool(entity.get("deleted"))
+                else "retained"
+            )
+        )
+    if not valid_entity_state:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="dual_bbox_deletion_entity_attestation_stale",
+        )
     return attestation
 
 
@@ -52802,8 +54469,9 @@ def _class_analysis_validate_class_reassignment_commit(
     expected_source_identity: str,
     target_class: str,
     geometry_edit: Any,
+    allow_already_committed: bool = False,
 ) -> Dict[str, Any]:
-    """Prove one persisted label changed class, with optional geometry edit.
+    """Prove a class transition or the exact already-committed target state.
 
     The proof supports both user sequences: resize first and save, then change
     class; or resize and change class in the same save.  It reconstructs the
@@ -52814,7 +54482,7 @@ def _class_analysis_validate_class_reassignment_commit(
     if (
         re.fullmatch(r"alr1_[0-9a-f]{64}", before_revision) is None
         or re.fullmatch(r"alr1_[0-9a-f]{64}", committed_revision) is None
-        or before_revision == committed_revision
+        or (before_revision == committed_revision) != allow_already_committed
         or re.fullmatch(r"asi1_[0-9a-f]{64}", expected_source_identity)
         is None
     ):
@@ -52935,6 +54603,40 @@ def _class_analysis_validate_class_reassignment_commit(
     edit["changed"] = (
         edit["analysis_geometry"] != edit["committed_geometry"]
     )
+    if allow_already_committed:
+        attestation: Dict[str, Any] = {
+            "schema": CLASS_ANALYSIS_CLASS_REASSIGNMENT_ATTESTATION_SCHEMA,
+            "committed": True,
+            "analysis_job_id": str(job.job_id or ""),
+            "point_id": str(point.get("point_id") or ""),
+            "source_review_object_key": str(
+                point.get("review_object_key") or ""
+            ),
+            "annotation_target": dict(target),
+            "source_identity": state["source_identity"],
+            "before_revision": before_revision,
+            "committed_revision": committed_revision,
+            "image_sha256": state["image_sha256"],
+            "before_class": before_class,
+            "committed_class": target_class,
+            "committed_label_count": len(state["current_lines"]),
+            "committed_label_line_sha256": hashlib.sha256(
+                " ".join(committed_line.split()).encode("utf-8")
+            ).hexdigest(),
+            "committed_label_line_index": committed_index,
+            "reconstructed_before_label_line_sha256": "",
+            "reconstructed_before_label_line_index": None,
+            "transition_mode": "already_committed",
+            "geometry_edit": edit,
+            "verification_method": (
+                CLASS_ANALYSIS_CLASS_REASSIGNMENT_ALREADY_COMMITTED_VERIFICATION_METHOD
+            ),
+            "verified_at": time.time(),
+        }
+        attestation["attestation_sha256"] = (
+            _class_analysis_class_reassignment_attestation_hash(attestation)
+        )
+        return attestation
     frozen_label_line = str(
         (point_snapshot.get("bbox") or {}).get("label_line") or ""
     ).strip()
@@ -53417,6 +55119,40 @@ def _class_analysis_validate_single_bbox_deletion_commit(
     return attestation
 
 
+def _class_analysis_require_no_other_pending_dual_bbox_operation(
+    *,
+    job_id: str,
+    pair_review_key: str,
+    client_action_id: str,
+) -> None:
+    """Reserve a pair review key while its destructive journal is unfinished."""
+
+    for operation in _class_analysis_annotation_entity_store().list_operations(
+        job_id=str(job_id)
+    ):
+        request = operation.get("request") or {}
+        owner_action_ids = {
+            str(operation.get("operation_id") or ""),
+            str(request.get("review_client_action_id") or ""),
+        }
+        if (
+            str(request.get("transaction_kind") or "")
+            != "dual_bbox_delete_v1"
+            or str(request.get("pair_review_key") or "")
+            != str(pair_review_key)
+            or str(client_action_id) in owner_action_ids
+        ):
+            continue
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={
+                "code": "dual_bbox_annotation_transaction_in_progress",
+                "pair_review_key": str(pair_review_key),
+                "operation_id": str(operation.get("operation_id") or ""),
+            },
+        )
+
+
 def _record_class_analysis_review_disposition_locked(
     job_id: str,
     point_id: str,
@@ -53599,6 +55335,11 @@ def _record_class_analysis_review_disposition_locked(
             job,
             point,
             payload,
+        )
+        _class_analysis_require_no_other_pending_dual_bbox_operation(
+            job_id=raw_job_id,
+            pair_review_key=pair_review_key,
+            client_action_id=client_action_id,
         )
         if disposition != "clear":
             commit_attestation = None
@@ -53816,7 +55557,13 @@ def _record_class_analysis_review_disposition_locked(
                 status_code=HTTP_400_BAD_REQUEST,
                 detail="review_reassignment_target_unknown",
             )
-        if str(payload.get("label_commit_status") or "").strip().lower() != "committed":
+        reassignment_commit_status = str(
+            payload.get("label_commit_status") or ""
+        ).strip().lower()
+        if reassignment_commit_status not in {
+            "committed",
+            "already_committed",
+        }:
             raise HTTPException(
                 status_code=HTTP_400_BAD_REQUEST,
                 detail="review_reassignment_label_commit_required",
@@ -53965,6 +55712,15 @@ def _record_class_analysis_review_disposition_locked(
                 stored_reassignment_attestation.get("source_identity")
                 or ""
             ) == supplied_source_identity
+            and str(
+                stored_reassignment_attestation.get("verification_method")
+                or ""
+            )
+                == (
+                    CLASS_ANALYSIS_CLASS_REASSIGNMENT_ALREADY_COMMITTED_VERIFICATION_METHOD
+                    if reassignment_commit_status == "already_committed"
+                    else CLASS_ANALYSIS_CLASS_REASSIGNMENT_VERIFICATION_METHOD
+                )
         )
         if exact_idempotent_replay:
             if isinstance(stored_reassignment_attestation, Mapping):
@@ -54002,6 +55758,10 @@ def _record_class_analysis_review_disposition_locked(
                         expected_source_identity=supplied_source_identity,
                         target_class=target_class,
                         geometry_edit=supplied_geometry_edit,
+                        allow_already_committed=(
+                            reassignment_commit_status
+                            == "already_committed"
+                        ),
                     )
                 )
                 point = {
@@ -54079,16 +55839,29 @@ def _record_class_analysis_review_disposition_locked(
             }
         return response
     if entry is None:
-        entry = _class_analysis_record_review_disposition_entry(
-            result=raw_result,
-            point=point,
-            disposition=disposition,
-            origin=str(payload.get("origin") or "desktop"),
-            client_action_id=client_action_id,
-            training_capture_requested=(
-                payload.get("capture_training_data") is True
-            ),
-        )
+        if disposition == "confirm_current":
+            entry = _class_analysis_record_confirm_current_disposition(
+                job=job,
+                result=raw_result,
+                point=point,
+                payload=payload,
+                origin=str(payload.get("origin") or "desktop"),
+                client_action_id=client_action_id,
+                training_capture_requested=(
+                    payload.get("capture_training_data") is True
+                ),
+            )
+        else:
+            entry = _class_analysis_record_review_disposition_entry(
+                result=raw_result,
+                point=point,
+                disposition=disposition,
+                origin=str(payload.get("origin") or "desktop"),
+                client_action_id=client_action_id,
+                training_capture_requested=(
+                    payload.get("capture_training_data") is True
+                ),
+            )
     response = {
         "schema": CLASS_ANALYSIS_REVIEW_DISPOSITION_RECEIPT_SCHEMA,
         "status": "recorded",
@@ -54134,6 +55907,12 @@ def _record_class_analysis_review_disposition_locked(
         ):
             response["status"] = "already_absent"
             response["annotation_state"] = "already_absent"
+    if disposition == "confirm_current" and isinstance(
+        entry.get("review_annotation_attestation"), Mapping
+    ):
+        response["annotation_entity_attestation"] = copy.deepcopy(
+            dict(entry["review_annotation_attestation"])
+        )
     if pair_review_key:
         response["pair_review_key"] = pair_review_key
         response["current_review_object_key"] = current_review_object_key
@@ -54324,12 +56103,49 @@ def commit_class_analysis_dual_bbox_annotation_transaction(
 ) -> Dict[str, Any]:
     """Atomically commit one pair deletion and its review row."""
 
-    with CLASS_ANALYSIS_REVIEW_MUTATION_TRANSACTION_LOCK:
-        response = _commit_class_analysis_dual_bbox_annotation_transaction_locked(
-            job_id,
-            point_id,
-            payload,
-        )
+    with _CLASS_ANALYSIS_ANNOTATION_ENTITY_LOCK:
+        with CLASS_ANALYSIS_REVIEW_MUTATION_TRANSACTION_LOCK:
+            try:
+                response = (
+                    _commit_class_analysis_dual_bbox_annotation_transaction_locked(
+                        job_id,
+                        point_id,
+                        payload,
+                    )
+                )
+            except HTTPException as exc:
+                detail = exc.detail if isinstance(exc.detail, Mapping) else {}
+                if (
+                    detail.get("rerun_required") is True
+                    or str(detail.get("status") or "") == "rerun_required"
+                ):
+                    operation_id = str(
+                        (payload or {}).get("operation_id") or ""
+                    ).strip()
+                    store = _class_analysis_annotation_entity_store()
+                    operation = store.get_operation(operation_id)
+                    if operation is not None and str(
+                        operation.get("state") or ""
+                    ) not in {"complete", "conflict", "rejected"}:
+                        request = operation.get("request") or {}
+                        preconditions = request.get("entity_preconditions") or {}
+                        source_identity = str(
+                            preconditions.get("annotation_source_identity")
+                            or request.get("expected_source_identity")
+                            or ""
+                        )
+                        image_key = str(
+                            preconditions.get("source_record_key") or ""
+                        )
+                        if source_identity and image_key:
+                            store.mark_operation_conflict(
+                                operation_id=operation_id,
+                                source_identity=source_identity,
+                                image_key=image_key,
+                                detail=dict(detail),
+                                response=operation.get("response") or {},
+                            )
+                raise
     review_receipt = response.get("review_disposition")
     if isinstance(review_receipt, dict):
         _class_analysis_sync_review_receipt_to_session(
@@ -59505,7 +61321,7 @@ def _class_analysis_collect_records(
     materialize_crops: bool = True,
 ) -> Tuple[List[Dict[str, Any]], List[Any], Dict[str, Any]]:
     source = _class_analysis_source(payload)
-    manifest = source["manifest"]
+    manifest = _class_analysis_initialize_annotation_manifest_entities(source["manifest"])
     labelmap = [str(x) for x in source.get("labelmap") or []]
     scope = str(payload.get("analysis_scope") or "selected_class").strip().lower()
     if scope not in {"selected_class", "all_classes"}:
@@ -59645,6 +61461,15 @@ def _class_analysis_collect_records(
         prepared_spatial_context_records: List[Dict[str, Any]] = []
         prepared_crops: List[Any] = []
         capture_metadata = _class_analysis_capture_metadata(row)
+        row_entities = row.get("annotation_entities_by_label_row")
+        if not isinstance(row_entities, list):
+            row_entities = []
+        source_identity = str(row.get("annotation_source_identity") or "").strip()
+        entity_record_revision = str(
+            row.get("annotation_entity_record_revision") or ""
+        ).strip()
+        identity_status = str(row.get("annotation_identity_status") or "uninitialized")
+        source_record_key = f"{split}:{rel.as_posix()}"
         candidate_count = 0
         try:
             for line_idx, line in enumerate(label_lines):
@@ -59655,8 +61480,34 @@ def _class_analysis_collect_records(
                     continue
                 class_id = int(parsed["class_id"])
                 class_name = labelmap[class_id] if 0 <= class_id < len(labelmap) else f"class_{class_id}"
+                entity = (
+                    row_entities[line_idx]
+                    if line_idx < len(row_entities) and isinstance(row_entities[line_idx], dict)
+                    else {}
+                )
+                annotation_entity_id = str(
+                    entity.get("annotation_entity_id") or ""
+                ).strip()
+                annotation_entity_revision = int(entity.get("entity_revision") or 0)
+                annotation_attestation = (
+                    hashlib.sha256(
+                        "\0".join(
+                            [
+                                source_identity,
+                                source_record_key,
+                                annotation_entity_id,
+                                str(annotation_entity_revision),
+                                entity_record_revision,
+                            ]
+                        ).encode("utf-8")
+                    ).hexdigest()
+                    if annotation_entity_id
+                    else ""
+                )
                 point_seed = "|".join(
-                    [
+                    [annotation_entity_id]
+                    if annotation_entity_id
+                    else [
                         source_key,
                         split,
                         rel.as_posix(),
@@ -59684,6 +61535,7 @@ def _class_analysis_collect_records(
                     geometry=parsed,
                     image_width=image_width,
                     image_height=image_height,
+                    annotation_entity_id=annotation_entity_id,
                 )
                 # Selected-class jobs need a separate, lean record for every
                 # annotation because only selected objects become query
@@ -59694,6 +61546,13 @@ def _class_analysis_collect_records(
                         {
                             "point_id": point_id,
                             "review_object_key": review_object_key,
+                            "annotation_entity_id": annotation_entity_id,
+                            "annotation_entity_revision": annotation_entity_revision,
+                            "annotation_entity_record_revision": entity_record_revision,
+                            "annotation_source_identity": source_identity,
+                            "source_record_key": source_record_key,
+                            "identity_status": identity_status,
+                            "annotation_attestation": annotation_attestation,
                             "split": split,
                             "image_relpath": rel.as_posix(),
                             "image_name": row.get("image_name") or rel.name,
@@ -59762,6 +61621,13 @@ def _class_analysis_collect_records(
                     {
                         "point_id": point_id,
                         "review_object_key": review_object_key,
+                        "annotation_entity_id": annotation_entity_id,
+                        "annotation_entity_revision": annotation_entity_revision,
+                        "annotation_entity_record_revision": entity_record_revision,
+                        "annotation_source_identity": source_identity,
+                        "source_record_key": source_record_key,
+                        "identity_status": identity_status,
+                        "annotation_attestation": annotation_attestation,
                         "source_mode": source.get("source_mode"),
                         "source_id": source.get("source_id"),
                         "source_key": source_key,
@@ -71550,6 +73416,59 @@ def _class_analysis_dual_bbox_conflict(
             "current_review_object_key": current_review_object_key,
             "other_review_object_key": other_review_object_key,
         }
+    try:
+        current_entity = {
+            "annotation_entity_id": str(
+                target.get("annotation_entity_id") or ""
+            ).strip(),
+            "entity_revision": int(target.get("annotation_entity_revision") or 0),
+            "record_revision": str(
+                target.get("annotation_entity_record_revision") or ""
+            ).strip(),
+            "annotation_source_identity": str(
+                target.get("annotation_source_identity") or ""
+            ).strip(),
+            "source_record_key": str(
+                target.get("source_record_key") or ""
+            ).strip(),
+        }
+        other_entity = {
+            "annotation_entity_id": str(
+                other.get("annotation_entity_id") or ""
+            ).strip(),
+            "entity_revision": int(other.get("annotation_entity_revision") or 0),
+            "record_revision": str(
+                other.get("annotation_entity_record_revision") or ""
+            ).strip(),
+            "annotation_source_identity": str(
+                other.get("annotation_source_identity") or ""
+            ).strip(),
+            "source_record_key": str(
+                other.get("source_record_key") or ""
+            ).strip(),
+        }
+    except (TypeError, ValueError, OverflowError):
+        current_entity = {}
+        other_entity = {}
+    if (
+        str(target.get("identity_status") or "") == "ready"
+        and str(other.get("identity_status") or "") == "ready"
+        and all(current_entity.values())
+        and all(other_entity.values())
+        and current_entity["record_revision"] == other_entity["record_revision"]
+        and current_entity["annotation_source_identity"]
+        == other_entity["annotation_source_identity"]
+        and current_entity["source_record_key"]
+        == other_entity["source_record_key"]
+        and current_entity["annotation_entity_id"]
+        != other_entity["annotation_entity_id"]
+    ):
+        identity_fields.update(
+            {
+                "current_entity": current_entity,
+                "other_entity": other_entity,
+            }
+        )
     return {
         "enabled": True,
         "kind": "near_identical_cross_class_bbox",
@@ -73527,6 +75446,15 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
             expected_point_count=(len(raw_points) if isinstance(raw_points, list) else 0),
             cancel_check=job.cancel_event.is_set,
         )
+        _class_analysis_annotation_entity_store().bind_job_sources(
+            str(job.job_id or ""),
+            {
+                str(point.get("annotation_source_identity") or "").strip()
+                for point in (raw_points if isinstance(raw_points, list) else [])
+                if isinstance(point, Mapping)
+                and str(point.get("annotation_source_identity") or "").strip()
+            },
+        )
         if bool(job.request.get("refine_outliers")):
             initialize_class_analysis_evidence_tasks(
                 out_dir / CLASS_ANALYSIS_SESSION_STORE_FILENAME,
@@ -75129,6 +77057,157 @@ def _class_analysis_materialize_snapshot_annotation_source(
                     shutil.rmtree(staging, ignore_errors=True)
 
 
+def _class_analysis_find_restored_annotation_session_locked(
+    *,
+    job_id: str,
+    snapshot_id: str,
+    snapshot_identity: str,
+    analysis_input_digest: str,
+    workspace: Path,
+    source_root: Path,
+) -> Optional[Dict[str, Any]]:
+    """Recover one durable editable lineage for a saved analysis.
+
+    Older releases derived the transient session id from materialization
+    details that could change across backend upgrades. That could fork one
+    saved analysis into multiple editable sessions and make acknowledged edits
+    appear to vanish after reconnect. Prefer the most advanced compatible
+    persisted lineage instead of silently starting another one.
+    """
+
+    safe_job_id = str(job_id or "").strip()
+    expected_workspace = workspace.resolve(strict=True)
+    expected_source_root = source_root.resolve(strict=True)
+    candidates: Dict[str, Dict[str, Any]] = {}
+
+    def consider(raw: Any) -> None:
+        if not isinstance(raw, Mapping):
+            return
+        session = dict(raw)
+        session_id = str(session.get("session_id") or "").strip()
+        if (
+            not session_id
+            or str(session.get("source_kind") or "")
+                != "class_analysis_snapshot"
+            or str(session.get("class_analysis_job_id") or "")
+                != safe_job_id
+            or str(session.get("class_analysis_snapshot_id") or "")
+                != snapshot_id
+            or str(session.get("class_analysis_snapshot_identity") or "")
+                != snapshot_identity
+            or str(session.get("class_analysis_input_digest") or "")
+                != analysis_input_digest
+        ):
+            return
+        try:
+            candidate_workspace = Path(
+                str(session.get("dataset_root") or "")
+            ).resolve(strict=True)
+            raw_source_root = str(
+                session.get("class_analysis_annotation_source_root") or ""
+            ).strip()
+            candidate_source_root = (
+                Path(raw_source_root).resolve(strict=True)
+                if raw_source_root
+                else expected_source_root
+            )
+        except Exception:
+            return
+        if (
+            candidate_workspace != expected_workspace
+            or candidate_source_root != expected_source_root
+        ):
+            return
+        candidates[session_id] = session
+
+    pointer_path = source_root / ".annotation_session.json"
+    if pointer_path.exists() or pointer_path.is_symlink():
+        try:
+            if pointer_path.is_symlink() or not pointer_path.is_file():
+                raise ValueError("session lineage pointer invalid")
+            pointer_payload = json.loads(
+                pointer_path.read_text(encoding="utf-8")
+            )
+            if (
+                not isinstance(pointer_payload, Mapping)
+                or pointer_payload.get("schema")
+                    != "class-analysis-annotation-session-pointer-v1"
+                or str(pointer_payload.get("job_id") or "") != safe_job_id
+                or str(pointer_payload.get("snapshot_id") or "")
+                    != snapshot_id
+                or str(pointer_payload.get("snapshot_identity") or "")
+                    != snapshot_identity
+                or str(pointer_payload.get("analysis_input_digest") or "")
+                    != analysis_input_digest
+            ):
+                raise ValueError("session lineage pointer changed")
+            pointed_session_id = str(
+                pointer_payload.get("session_id") or ""
+            ).strip()
+            if not pointed_session_id:
+                raise ValueError("session lineage pointer missing id")
+            pointed_session = DATASET_TRANSIENT_SESSIONS.get(
+                pointed_session_id
+            )
+            if not isinstance(pointed_session, Mapping):
+                pointed_session = _transient_session_state_load_locked(
+                    pointed_session_id
+                )
+            consider(pointed_session)
+            if pointed_session_id not in candidates:
+                raise ValueError("session lineage pointer target changed")
+            return copy.deepcopy(candidates[pointed_session_id])
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail="class_analysis_annotation_session_lineage_invalid",
+            ) from exc
+
+    for session in DATASET_TRANSIENT_SESSIONS.values():
+        consider(session)
+    state_root = _transient_session_state_storage_root(create=True)
+    try:
+        state_paths = list(state_root.iterdir())
+    except OSError:
+        state_paths = []
+    for state_path in state_paths:
+        if state_path.suffix != ".json" or state_path.name.startswith("."):
+            continue
+        consider(_transient_session_state_read_path_locked(state_path))
+    if not candidates:
+        return None
+
+    def rank(session: Mapping[str, Any]) -> Tuple[int, float, int, str]:
+        try:
+            revision = max(0, int(session.get("_state_revision") or 0))
+        except (TypeError, ValueError):
+            revision = 0
+        try:
+            updated_at = float(
+                session.get("_state_persisted_at")
+                or session.get("updated_at")
+                or session.get("created_at")
+                or 0.0
+            )
+        except (TypeError, ValueError):
+            updated_at = 0.0
+        if not math.isfinite(updated_at):
+            updated_at = 0.0
+        has_current_source_root = int(bool(
+            str(session.get("class_analysis_annotation_source_root") or "").strip()
+        ))
+        return (
+            revision,
+            updated_at,
+            has_current_source_root,
+            str(session.get("session_id") or ""),
+        )
+
+    return copy.deepcopy(max(candidates.values(), key=rank))
+
+
 def create_class_analysis_session_annotation_session(job_id: str) -> Dict[str, Any]:
     """Open the exact saved analysis snapshot through the annotation API."""
 
@@ -75199,10 +77278,10 @@ def create_class_analysis_session_annotation_session(job_id: str) -> Dict[str, A
             status_code=HTTP_409_CONFLICT,
             detail="class_analysis_annotation_source_object_count_changed",
         )
-    session_id = hashlib.sha256(
+    canonical_session_id = hashlib.sha256(
         (
-            f"tator:class-analysis-job:{job_id}:{snapshot_id}:"
-            f"{analysis_input_digest}:{materialized.get('manifest_sha256') or ''}"
+            f"tator:class-analysis-annotation-session-v2:{job_id}:"
+            f"{snapshot_id}:{analysis_input_digest}"
         ).encode("utf-8")
     ).hexdigest()
     now = time.time()
@@ -75213,9 +77292,17 @@ def create_class_analysis_session_annotation_session(job_id: str) -> Dict[str, A
         or "Restored Data Quality Explorer source"
     )
     with DATASET_TRANSIENT_LOCK:
-        existing = DATASET_TRANSIENT_SESSIONS.get(session_id)
-        if existing is None:
-            existing = _transient_session_state_load_locked(session_id)
+        existing = _class_analysis_find_restored_annotation_session_locked(
+            job_id=job_id,
+            snapshot_id=snapshot_id,
+            snapshot_identity=snapshot_identity,
+            analysis_input_digest=analysis_input_digest,
+            workspace=workspace,
+            source_root=source_root,
+        )
+        session_id = str(
+            existing.get("session_id") if isinstance(existing, Mapping) else ""
+        ).strip() or canonical_session_id
         reused_session = isinstance(existing, Mapping)
         if reused_session:
             session = copy.deepcopy(dict(existing))
@@ -75223,9 +77310,14 @@ def create_class_analysis_session_annotation_session(job_id: str) -> Dict[str, A
                 existing_root = Path(str(session.get("dataset_root") or "")).resolve(
                     strict=True
                 )
-                existing_source_root = Path(
-                    str(session.get("class_analysis_annotation_source_root") or "")
-                ).resolve(strict=True)
+                existing_source_root_raw = str(
+                    session.get("class_analysis_annotation_source_root") or ""
+                ).strip()
+                existing_source_root = (
+                    Path(existing_source_root_raw).resolve(strict=True)
+                    if existing_source_root_raw
+                    else source_root.resolve(strict=True)
+                )
             except Exception as exc:
                 raise HTTPException(
                     status_code=HTTP_409_CONFLICT,
@@ -75286,6 +77378,19 @@ def create_class_analysis_session_annotation_session(job_id: str) -> Dict[str, A
         )
         session = _transient_session_state_write_locked(session_id, session)
         DATASET_TRANSIENT_SESSIONS[session_id] = session
+        _class_analysis_write_json(
+            source_root / ".annotation_session.json",
+            source_root,
+            {
+                "schema": "class-analysis-annotation-session-pointer-v1",
+                "job_id": str(job_id or "").strip(),
+                "snapshot_id": snapshot_id,
+                "snapshot_identity": snapshot_identity,
+                "analysis_input_digest": analysis_input_digest,
+                "session_id": session_id,
+                "updated_at": now,
+            },
+        )
     return {
         "schema": "class-analysis-annotation-session-v1",
         "job_id": str(job_id or "").strip(),
@@ -75297,6 +77402,9 @@ def create_class_analysis_session_annotation_session(job_id: str) -> Dict[str, A
         "image_count": len(snapshot.get("images") or []),
         "object_count": int(source.get("object_count") or 0),
         "reused_session": reused_session,
+        "recovered_session_lineage": bool(
+            reused_session and session_id != canonical_session_id
+        ),
         "reused_materialization": bool(materialized.get("reused")),
         "source_manifest_sha256": str(
             materialized.get("manifest_sha256") or ""
@@ -111393,6 +113501,12 @@ def _builtin_qwen_model_entries() -> List[Dict[str, Any]]:
             "load_strict": bool(entry.get("load_strict", True)),
             "source": str(entry.get("source") or "mlx-community"),
             "runtime_platform": QWEN_PLATFORM_MLX,
+            "inference_backend": entry.get("inference_backend"),
+            "runtime_profile": entry.get("runtime_profile"),
+            "runtime_package": entry.get("runtime_package"),
+            "runtime_credit_label": entry.get("runtime_credit_label"),
+            "runtime_credit_url": entry.get("runtime_credit_url"),
+            "experimental": bool(entry.get("experimental")),
             "quantization": entry.get("quantization"),
             "abliterated": bool(entry.get("abliterated")),
             "variant": entry.get("variant"),
@@ -117783,6 +119897,2179 @@ app.router.add_event_handler("startup", _startup_evict_expired_transient_session
 app.router.add_event_handler("startup", _start_class_analysis_startup_cleanup)
 
 
+_CLASS_ANALYSIS_ANNOTATION_ENTITY_STORE = None
+_CLASS_ANALYSIS_ANNOTATION_ENTITY_LOCK = threading.RLock()
+
+
+def _class_analysis_annotation_entity_store():
+    global _CLASS_ANALYSIS_ANNOTATION_ENTITY_STORE
+    if _CLASS_ANALYSIS_ANNOTATION_ENTITY_STORE is None:
+        from services.annotation_entity_store import AnnotationEntityStore
+
+        _CLASS_ANALYSIS_ANNOTATION_ENTITY_STORE = AnnotationEntityStore()
+    return _CLASS_ANALYSIS_ANNOTATION_ENTITY_STORE
+
+
+def _class_analysis_annotation_image_key(record: Dict[str, Any]) -> str:
+    split = _annotation_normalise_split(record.get("split"))
+    relpath = _annotation_normalise_image_relpath(
+        record.get("image_relpath") or record.get("image_name")
+    )
+    return f"{split}:{relpath.as_posix()}"
+
+
+def _class_analysis_enrich_annotation_manifest(
+    manifest: Any,
+    *,
+    initialize: bool = False,
+) -> Any:
+    """Attach non-exported stable IDs to each manifest row.
+
+    Legacy records are migrated only when the mapping is deterministic.  A
+    conflict is reported on that image and preserved in the sidecar store; no
+    label row is changed by this read path.
+    """
+
+    if not isinstance(manifest, dict):
+        return manifest
+    rows = manifest.get("images")
+    if not isinstance(rows, list):
+        rows = manifest.get("records")
+    if not isinstance(rows, list):
+        return manifest
+    from services.annotation_entities import (
+        AnnotationIdentityConflict,
+        bind_label_rows_to_entities,
+        live_annotation_entities,
+        migrate_legacy_annotation_record,
+    )
+
+    store = _class_analysis_annotation_entity_store()
+    for raw in rows:
+        if not isinstance(raw, dict):
+            continue
+        source_identity = str(raw.get("annotation_source_identity") or "").strip()
+        label_lines = raw.get("label_lines")
+        if not source_identity or not isinstance(label_lines, list):
+            continue
+        current_lines = [str(line).strip() for line in label_lines if str(line).strip()]
+        try:
+            image_key = _class_analysis_annotation_image_key(raw)
+        except HTTPException:
+            continue
+        existing = store.get_record(source_identity, image_key)
+        if existing is None and not initialize:
+            raw["annotation_identity_status"] = "uninitialized"
+            continue
+        try:
+            record = (
+                migrate_legacy_annotation_record(
+                    source_identity=source_identity,
+                    source_lines=current_lines,
+                    current_lines=current_lines,
+                    existing_record=existing,
+                )
+                if initialize
+                else existing
+            )
+            if record is None:
+                raise AnnotationIdentityConflict("annotation identity is not initialized")
+            bound_entities = bind_label_rows_to_entities(record, current_lines)
+        except AnnotationIdentityConflict as exc:
+            detail = str(exc)
+            if initialize:
+                store.mark_conflict(source_identity, image_key, detail)
+            raw["annotation_identity_status"] = "identity_conflict"
+            raw["annotation_identity_detail"] = detail
+            continue
+        if initialize:
+            store.put_record(source_identity, image_key, record)
+        raw["annotation_identity_status"] = "ready"
+        raw["annotation_entity_record_revision"] = record["record_revision"]
+        raw["annotation_entities"] = live_annotation_entities(record)
+        raw["annotation_entities_by_label_row"] = bound_entities
+    return manifest
+
+
+def _class_analysis_initialize_annotation_manifest_entities(manifest: Any) -> Any:
+    """Initialize/reconcile entity metadata once at analysis start under one lock."""
+    with _CLASS_ANALYSIS_ANNOTATION_ENTITY_LOCK:
+        return _class_analysis_enrich_annotation_manifest(manifest, initialize=True)
+
+
+_get_transient_annotation_manifest_without_entities = get_transient_annotation_manifest
+_get_dataset_annotation_manifest_without_entities = get_dataset_annotation_manifest
+
+
+def get_transient_annotation_manifest(session_id: str):
+    return _class_analysis_enrich_annotation_manifest(
+        _get_transient_annotation_manifest_without_entities(session_id)
+    )
+
+
+def get_dataset_annotation_manifest(dataset_id: str):
+    return _class_analysis_enrich_annotation_manifest(
+        _get_dataset_annotation_manifest_without_entities(dataset_id)
+    )
+
+
+def _class_analysis_annotation_transaction_manifest(
+    source_kind: str,
+    source_id: str,
+) -> Dict[str, Any]:
+    if source_kind == "transient":
+        return get_transient_annotation_manifest(source_id)
+    if source_kind == "dataset":
+        return get_dataset_annotation_manifest(source_id)
+    raise HTTPException(
+        status_code=HTTP_400_BAD_REQUEST,
+        detail="annotation_transaction_source_kind_invalid",
+    )
+
+
+def _class_analysis_annotation_transaction_record(
+    source_kind: str,
+    source_id: str,
+    split: str,
+    image_relpath: str,
+) -> Dict[str, Any]:
+    """Read and identity-enrich one annotation row without scanning a dataset."""
+
+    split_norm = _annotation_normalise_split(split)
+    rel = _annotation_normalise_image_relpath(image_relpath)
+    if source_kind == "dataset":
+        entry = _resolve_dataset_entry(source_id)
+        dataset_root = _dataset_effective_root_from_entry(entry)
+        yolo_layout = str(entry.get("yolo_layout") or "flat")
+        image_path = _resolve_annotation_image_path(
+            dataset_root,
+            yolo_layout,
+            split_norm,
+            rel,
+        )
+        label_lines = [
+            str(line).strip()
+            for line in _annotation_effective_label_lines(entry, split_norm, rel)
+            if str(line).strip()
+        ]
+        source_mode = "linked"
+    elif source_kind == "transient":
+        session = _resolve_transient_session(source_id)
+        dataset_root = _transient_session_dataset_root(session)
+        yolo_layout = str(session.get("yolo_layout") or "flat")
+        image_path = _resolve_annotation_image_path(
+            dataset_root,
+            yolo_layout,
+            split_norm,
+            rel,
+        )
+        key = f"{split_norm}:{rel.as_posix()}"
+        overlay_labels = (
+            session.get("overlay_labels")
+            if isinstance(session.get("overlay_labels"), dict)
+            else {}
+        )
+        if key in overlay_labels:
+            label_lines = [
+                str(line).strip()
+                for line in (overlay_labels.get(key) or [])
+                if str(line).strip()
+            ]
+        else:
+            annotation_source_root = _transient_session_annotation_source_root(
+                session,
+                dataset_root,
+            )
+            source_path = _annotation_source_label_path(
+                annotation_source_root,
+                yolo_layout,
+                split_norm,
+                rel,
+            )
+            source_text = _annotation_read_text_within_root(
+                source_path,
+                annotation_source_root,
+            )
+            label_lines = (
+                [line.strip() for line in source_text.splitlines() if line.strip()]
+                if source_text is not None
+                else []
+            )
+        source_mode = "transient"
+    else:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail="annotation_transaction_source_kind_invalid",
+        )
+    row = {
+        "split": split_norm,
+        "image_relpath": rel.as_posix(),
+        "image_name": rel.name,
+        "label_lines": label_lines,
+        "annotation_record_revision": _annotation_image_label_revision(label_lines),
+        "annotation_source_identity": _annotation_image_source_identity(
+            source_mode=source_mode,
+            source_id=source_id,
+            split=split_norm,
+            image_relpath=rel,
+            image_path=image_path,
+            yolo_layout=yolo_layout,
+        ),
+    }
+    enriched = _class_analysis_enrich_annotation_manifest({"images": [row]})
+    rows = enriched.get("images") if isinstance(enriched, dict) else None
+    if not isinstance(rows, list) or len(rows) != 1:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail="annotation_review_source_row_unavailable",
+        )
+    return rows[0]
+
+
+def _class_analysis_annotation_transaction_save(
+    source_kind: str,
+    source_id: str,
+    payload: Dict[str, Any],
+):
+    if source_kind == "transient":
+        return save_transient_annotation_snapshot(source_id, payload)
+    if source_kind == "dataset":
+        return save_dataset_annotation_snapshot(source_id, payload)
+    raise HTTPException(
+        status_code=HTTP_400_BAD_REQUEST,
+        detail="annotation_transaction_source_kind_invalid",
+    )
+
+
+def _class_analysis_resolve_transaction_entity(
+    *,
+    job_id: str,
+    point: Mapping[str, Any],
+    current_row: Mapping[str, Any],
+    image_key: str,
+    source_identity: str,
+    record: Mapping[str, Any],
+    requested_action: Mapping[str, Any],
+    store: Any,
+) -> Dict[str, Any]:
+    """Resolve one action to an immutable point identity; never sort duplicates."""
+
+    from services.annotation_entities import canonical_label_line, live_annotation_entities
+
+    point_id = str(point.get("point_id") or requested_action.get("point_id") or "").strip()
+    entity_id = str(point.get("annotation_entity_id") or "").strip()
+    point_has_entity_identity = bool(entity_id)
+    entity_revision = int(point.get("annotation_entity_revision") or 0)
+    record_revision = str(point.get("annotation_entity_record_revision") or "").strip()
+    identity_status = str(point.get("identity_status") or "").strip()
+    attestation = str(point.get("annotation_attestation") or "").strip()
+
+    point_source_identity = str(point.get("annotation_source_identity") or "").strip()
+    if point_source_identity and point_source_identity != source_identity:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail=f"annotation_entity_point_source_changed:{point_id}",
+        )
+    point_record_key = str(point.get("source_record_key") or "").strip()
+    if point_record_key and point_record_key != image_key:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail=f"annotation_entity_point_record_changed:{point_id}",
+        )
+
+    if not entity_id:
+        binding = store.get_point_binding(job_id, point_id)
+        if binding is not None:
+            if (
+                str(binding.get("source_identity") or "") != source_identity
+                or str(binding.get("image_key") or "") != image_key
+            ):
+                raise HTTPException(
+                    status_code=HTTP_409_CONFLICT,
+                    detail=f"annotation_entity_legacy_binding_changed:{point_id}",
+                )
+            entity_id = str(binding.get("annotation_entity_id") or "")
+            entity_revision = int(binding.get("entity_revision") or 0)
+            record_revision = str(binding.get("record_revision") or "")
+            identity_status = str(binding.get("status") or "legacy_exact")
+            attestation = str(binding.get("attestation") or "")
+        else:
+            try:
+                source_ordinal = int(point.get("label_line_index"))
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=HTTP_409_CONFLICT,
+                    detail=f"annotation_entity_rerun_required:{point_id}",
+                ) from exc
+            point_line = canonical_label_line(point.get("label_line"))
+            candidates = [
+                entity
+                for entity in live_annotation_entities(record)
+                if entity.get("source_row_ordinal") is not None
+                and int(entity["source_row_ordinal"]) == source_ordinal
+                and canonical_label_line(entity.get("label_line")) == point_line
+            ]
+            if len(candidates) != 1:
+                raise HTTPException(
+                    status_code=HTTP_409_CONFLICT,
+                    detail=f"annotation_entity_ambiguous_rerun_required:{point_id}",
+                )
+            entity = candidates[0]
+            entity_id = str(entity["annotation_entity_id"])
+            entity_revision = int(entity["entity_revision"])
+            record_revision = str(record.get("record_revision") or "")
+            identity_status = "legacy_exact"
+            attestation = hashlib.sha256(
+                "\0".join(
+                    [
+                        source_identity,
+                        image_key,
+                        entity_id,
+                        str(entity_revision),
+                        record_revision,
+                        point_line,
+                    ]
+                ).encode("utf-8")
+            ).hexdigest()
+            store.put_point_binding(
+                job_id=job_id,
+                point_id=point_id,
+                source_identity=source_identity,
+                image_key=image_key,
+                annotation_entity_id=entity_id,
+                entity_revision=entity_revision,
+                record_revision=record_revision,
+                status=identity_status,
+                attestation=attestation,
+            )
+
+    if identity_status in {"identity_conflict", "ambiguous", "uninitialized"}:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail=f"annotation_entity_rerun_required:{point_id}",
+        )
+    requested_entity_id = str(requested_action.get("annotation_entity_id") or "").strip()
+    if point_has_entity_identity and not requested_entity_id:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail=f"annotation_entity_id_required:{point_id}",
+        )
+    if requested_entity_id and requested_entity_id != entity_id:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail=f"annotation_entity_point_identity_changed:{point_id}",
+        )
+    expected_entity_revision = requested_action.get("expected_entity_revision")
+    if point_has_entity_identity and expected_entity_revision is None:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail=f"annotation_entity_revision_required:{point_id}",
+        )
+    if expected_entity_revision is not None:
+        try:
+            requested_entity_revision = int(expected_entity_revision)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=HTTP_400_BAD_REQUEST,
+                detail=f"annotation_entity_revision_invalid:{point_id}",
+            ) from exc
+        if requested_entity_revision != entity_revision:
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail=f"annotation_entity_point_revision_changed:{point_id}",
+            )
+    if point_has_entity_identity and not attestation:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail=f"annotation_entity_attestation_required:{point_id}",
+        )
+    if point_has_entity_identity:
+        expected_attestation = hashlib.sha256(
+            "\0".join(
+                [
+                    source_identity,
+                    image_key,
+                    entity_id,
+                    str(entity_revision),
+                    record_revision,
+                ]
+            ).encode("utf-8")
+        ).hexdigest()
+        if not hmac.compare_digest(attestation, expected_attestation):
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail=f"annotation_entity_attestation_invalid:{point_id}",
+            )
+    return {
+        **dict(requested_action),
+        "point_id": point_id,
+        "annotation_entity_id": entity_id,
+        "expected_entity_revision": entity_revision,
+        "expected_record_revision": str(record.get("record_revision") or ""),
+        "attested_record_revision": record_revision,
+        "identity_status": identity_status or "ready",
+        "annotation_attestation": attestation,
+    }
+
+
+def _class_analysis_validate_confirm_current_annotation(
+    *,
+    job: Any,
+    point: Mapping[str, Any],
+    payload: Mapping[str, Any],
+) -> Dict[str, Any]:
+    """Prove that Confirm Current still names the same live entity and class."""
+
+    from services.annotation_entities import canonical_label_line, live_annotation_entities
+
+    point_id = str(point.get("point_id") or "").strip()
+    precondition = payload.get("annotation_precondition")
+    if not isinstance(precondition, Mapping):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "annotation_precondition_required",
+                "point_id": point_id,
+            },
+        )
+    source = precondition.get("annotation_source")
+    if not isinstance(source, Mapping):
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={
+                "code": "annotation_review_source_required",
+                "point_id": point_id,
+            },
+        )
+    source_kind = str(source.get("kind") or "").strip().lower()
+    source_id = str(source.get("id") or "").strip()
+    split = _annotation_normalise_split(precondition.get("split"))
+    rel = _annotation_normalise_image_relpath(precondition.get("image_relpath"))
+    if source_kind not in {"dataset", "transient"} or not source_id:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={
+                "code": "annotation_review_source_required",
+                "point_id": point_id,
+            },
+        )
+    point_split = str(point.get("split") or "").strip()
+    point_relpath = str(
+        point.get("image_relpath")
+        or point.get("image_name")
+        or point.get("frontend_image_key")
+        or ""
+    ).replace("\\", "/").strip()
+    if (
+        (point_split and point_split != split)
+        or (point_relpath and not point_relpath.endswith(rel.as_posix()))
+    ):
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={
+                "code": "annotation_review_point_image_changed",
+                "point_id": point_id,
+            },
+        )
+
+    current_row = _class_analysis_annotation_transaction_record(
+        source_kind,
+        source_id,
+        split,
+        rel.as_posix(),
+    )
+    image_key = _class_analysis_annotation_image_key(current_row)
+    source_identity = str(
+        current_row.get("annotation_source_identity") or ""
+    ).strip()
+    expected_source_identity = str(
+        precondition.get("annotation_source_identity") or ""
+    ).strip()
+    if not source_identity or expected_source_identity != source_identity:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={
+                "code": "annotation_review_source_changed",
+                "point_id": point_id,
+            },
+        )
+    current_label_revision = str(
+        current_row.get("annotation_record_revision") or ""
+    ).strip()
+    if str(
+        precondition.get("expected_annotation_record_revision") or ""
+    ).strip() != current_label_revision:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={
+                "code": "annotation_review_label_revision_changed",
+                "point_id": point_id,
+            },
+        )
+
+    store = _class_analysis_annotation_entity_store()
+    record = store.get_record(source_identity, image_key)
+    if record is None:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={
+                "code": "annotation_entity_rerun_required",
+                "point_id": point_id,
+            },
+        )
+    current_record_revision = str(record.get("record_revision") or "").strip()
+    if (
+        not current_record_revision
+        or str(current_row.get("annotation_entity_record_revision") or "").strip()
+        != current_record_revision
+        or str(precondition.get("expected_record_revision") or "").strip()
+        != current_record_revision
+    ):
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={
+                "code": "annotation_entity_sidecar_out_of_sync",
+                "point_id": point_id,
+            },
+        )
+
+    authoritative = _class_analysis_resolve_transaction_entity(
+        job_id=str(getattr(job, "job_id", "") or ""),
+        point=point,
+        current_row=current_row,
+        image_key=image_key,
+        source_identity=source_identity,
+        record=record,
+        requested_action={
+            "point_id": point_id,
+            "annotation_entity_id": precondition.get("annotation_entity_id"),
+            "expected_entity_revision": precondition.get(
+                "expected_entity_revision"
+            ),
+        },
+        store=store,
+    )
+    entity_id = str(authoritative.get("annotation_entity_id") or "").strip()
+    live_matches = [
+        entity
+        for entity in live_annotation_entities(record)
+        if str(entity.get("annotation_entity_id") or "").strip() == entity_id
+    ]
+    expected_entity_revision = int(
+        authoritative.get("expected_entity_revision") or 0
+    )
+    if (
+        len(live_matches) != 1
+        or int(live_matches[0].get("entity_revision") or 0)
+        != expected_entity_revision
+    ):
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={
+                "code": "annotation_review_entity_changed",
+                "point_id": point_id,
+            },
+        )
+
+    summary = dict(getattr(job, "summary", None) or {})
+    labelmap = [str(name or "").strip() for name in (summary.get("labelmap") or [])]
+    frozen_class_name = str(point.get("class_name") or "").strip()
+    frozen_line = canonical_label_line(point.get("label_line"))
+    try:
+        frozen_class_value = float(frozen_line.split()[0])
+        if not math.isfinite(frozen_class_value) or not frozen_class_value.is_integer():
+            raise ValueError("invalid frozen class")
+        frozen_class_id = int(frozen_class_value)
+    except (IndexError, TypeError, ValueError):
+        frozen_class_id = (
+            labelmap.index(frozen_class_name)
+            if frozen_class_name in labelmap
+            else -1
+        )
+    try:
+        current_class_value = float(
+            canonical_label_line(live_matches[0].get("label_line")).split()[0]
+        )
+        if not math.isfinite(current_class_value) or not current_class_value.is_integer():
+            raise ValueError("invalid current class")
+        current_class_id = int(current_class_value)
+    except (IndexError, TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={
+                "code": "annotation_review_live_class_invalid",
+                "point_id": point_id,
+            },
+        ) from exc
+    expected_class_name = str(precondition.get("expected_class_name") or "").strip()
+    try:
+        expected_class_id = int(precondition.get("expected_class_id"))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={
+                "code": "annotation_review_expected_class_invalid",
+                "point_id": point_id,
+            },
+        ) from exc
+    current_class_name = (
+        labelmap[current_class_id]
+        if 0 <= current_class_id < len(labelmap)
+        else ""
+    )
+    if (
+        frozen_class_id < 0
+        or expected_class_id != frozen_class_id
+        or expected_class_name != frozen_class_name
+        or current_class_id != frozen_class_id
+        or (
+            frozen_class_name
+            and current_class_name
+            and current_class_name != frozen_class_name
+        )
+    ):
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={
+                "code": "annotation_review_class_changed",
+                "point_id": point_id,
+            },
+        )
+
+    attestation = {
+        "schema": "class-analysis-review-annotation-attestation-v1",
+        "analysis_job_id": str(getattr(job, "job_id", "") or ""),
+        "point_id": point_id,
+        "annotation_entity_id": entity_id,
+        "entity_revision": expected_entity_revision,
+        "record_revision": current_record_revision,
+        "annotation_record_revision": current_label_revision,
+        "annotation_source_identity": source_identity,
+        "image_key": image_key,
+        "class_id": current_class_id,
+        "class_name": current_class_name or frozen_class_name,
+        "verification_method": "stable_entity_live_class_cas_v1",
+    }
+    attestation["attestation_sha256"] = hashlib.sha256(
+        json.dumps(
+            attestation,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    return attestation
+
+
+def _class_analysis_record_confirm_current_disposition(
+    *,
+    job: Any,
+    result: Mapping[str, Any],
+    point: Mapping[str, Any],
+    payload: Mapping[str, Any],
+    origin: str,
+    client_action_id: str,
+    training_capture_requested: bool,
+) -> Dict[str, Any]:
+    """Validate and record Confirm Current atomically with source mutations."""
+
+    review_object_key = str(point.get("review_object_key") or "").strip()
+    existing = _class_analysis_lookup_review_dispositions(
+        [review_object_key]
+    ).get(review_object_key)
+    if (
+        isinstance(existing, Mapping)
+        and str(existing.get("client_action_id") or "") == client_action_id
+        and str(existing.get("disposition") or "").strip().lower()
+        == "confirm_current"
+        and str(
+            existing.get("analysis_job_id") or existing.get("job_id") or ""
+        ).strip()
+        == str(getattr(job, "job_id", "") or "").strip()
+        and str(existing.get("point_id") or "").strip()
+        == str(point.get("point_id") or "").strip()
+    ):
+        replay_point = dict(point)
+        stored_attestation = existing.get("review_annotation_attestation")
+        if isinstance(stored_attestation, Mapping):
+            replay_point["review_annotation_attestation"] = copy.deepcopy(
+                dict(stored_attestation)
+            )
+        return _class_analysis_record_review_disposition_entry(
+            result=result,
+            point=replay_point,
+            disposition="confirm_current",
+            origin=origin,
+            client_action_id=client_action_id,
+            training_capture_requested=training_capture_requested,
+        )
+
+    precondition = payload.get("annotation_precondition")
+    if not isinstance(precondition, Mapping):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "annotation_precondition_required",
+                "point_id": str(point.get("point_id") or ""),
+            },
+        )
+    source = (
+        precondition.get("annotation_source")
+        if isinstance(precondition, Mapping)
+        else None
+    )
+    source_kind = (
+        str(source.get("kind") or "").strip().lower()
+        if isinstance(source, Mapping)
+        else ""
+    )
+    source_id = (
+        str(source.get("id") or "").strip()
+        if isinstance(source, Mapping)
+        else ""
+    )
+    if source_kind == "dataset" and source_id:
+        source_lock = _dataset_annotation_mutation_lock(
+            _resolve_dataset_entry(source_id)
+        )
+    elif source_kind == "transient" and source_id:
+        source_lock = DATASET_TRANSIENT_LOCK
+    else:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={
+                "code": "annotation_review_source_required",
+                "point_id": str(point.get("point_id") or ""),
+            },
+        )
+    with source_lock:
+        attestation = _class_analysis_validate_confirm_current_annotation(
+            job=job,
+            point=point,
+            payload=payload,
+        )
+        return _class_analysis_record_review_disposition_entry(
+            result=result,
+            point={
+                **dict(point),
+                "review_annotation_attestation": attestation,
+            },
+            disposition="confirm_current",
+            origin=origin,
+            client_action_id=client_action_id,
+            training_capture_requested=training_capture_requested,
+        )
+
+
+def _class_analysis_annotation_operation_public(operation: Mapping[str, Any]) -> Dict[str, Any]:
+    response = dict(operation.get("response") or {})
+    response.pop("plan", None)
+    state = str(operation.get("state") or "prepared")
+    phase = str(operation.get("phase") or state)
+    status = str(operation.get("status") or state)
+    request = operation.get("request") or {}
+    response["status"] = status
+    response["phase"] = phase
+    response["transaction_status"] = state
+    response["transaction_kind"] = str(
+        request.get("transaction_kind")
+        or response.get("transaction_kind")
+        or "annotation_entity_actions_v1"
+    )
+    response["client_action_id"] = str(operation.get("operation_id") or "")
+    response["job_id"] = str(operation.get("job_id") or response.get("job_id") or "")
+    response["binding_generation"] = int(operation.get("binding_generation") or 0)
+    response["mutation_committed"] = bool(
+        response.get("committed")
+        or state
+        in {
+            "annotation_committed",
+            "entity_committed",
+            "review_committed",
+            "complete",
+            "conflict",
+        }
+        and isinstance(response.get("annotation_snapshot"), Mapping)
+    )
+    response["checkpoint_blocking"] = status not in {
+        "complete",
+        "rejected",
+        "conflict",
+        "superseded",
+        "legacy_unrecoverable",
+    }
+    response["recovery_required"] = bool(operation.get("retryable")) or state in {
+        "prepared",
+        "annotation_committed",
+        "entity_committed",
+        "review_committed",
+        "recovery_required",
+    }
+    response["rerun_required"] = bool(
+        response.get("rerun_required")
+        or status == "binding_conflict"
+        or isinstance(response.get("terminal_recovery"), Mapping)
+        and response["terminal_recovery"].get("rerun_required") is True
+    )
+    if operation.get("error"):
+        response["error"] = dict(operation.get("error") or {})
+    return response
+
+
+def _class_analysis_record_entity_transaction_review(
+    *,
+    job_id: str,
+    point_id: str,
+    action: str,
+    target_class_id: Any,
+    target_class_name: str,
+    client_action_id: str,
+    capture_training_data: bool = False,
+    training_authorization: Any = None,
+) -> Dict[str, Any]:
+    """Write a canonical review row from a verified server-side entity commit."""
+
+    disposition = "delete_bbox" if action == "delete" else "reassign_class"
+    with CLASS_ANALYSIS_REVIEW_MUTATION_TRANSACTION_LOCK:
+        job, point = _class_analysis_review_point_for_mutation(job_id, point_id)
+        result = {
+            "summary": {
+                **dict(getattr(job, "summary", None) or {}),
+                "analysis_job_id": str(job.job_id or job_id or ""),
+            }
+        }
+        current_review_object_key = str(point.get("review_object_key") or "").strip()
+        if str(point.get("pair_review_key") or "").strip():
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail=f"overlap_pair_requires_pair_action:{point_id}",
+            )
+        stored_point = dict(point)
+        if disposition == "reassign_class":
+            target_class = str(target_class_name or "").strip()
+            if not target_class:
+                labelmap = [
+                    str(value)
+                    for value in ((result.get("summary") or {}).get("labelmap") or [])
+                ]
+                try:
+                    target_class = labelmap[int(target_class_id)]
+                except (IndexError, TypeError, ValueError) as exc:
+                    raise HTTPException(
+                        status_code=HTTP_409_CONFLICT,
+                        detail=f"review_reassignment_target_unknown:{point_id}",
+                    ) from exc
+            stored_point.update(
+                {
+                    "review_object_key": _class_analysis_review_reassignment_key(
+                        current_review_object_key,
+                        str(job_id),
+                    ),
+                    "source_review_object_key": current_review_object_key,
+                    "review_target_class": target_class,
+                }
+            )
+        _class_analysis_preflight_review_action_tombstone(
+            str(stored_point.get("review_object_key") or ""),
+            client_action_id,
+        )
+        entry = _class_analysis_record_review_disposition_entry(
+            result=result,
+            point=stored_point,
+            disposition=disposition,
+            origin="desktop",
+            client_action_id=client_action_id,
+            training_capture_requested=False,
+        )
+        response = {
+            "schema": CLASS_ANALYSIS_REVIEW_DISPOSITION_RECEIPT_SCHEMA,
+            "status": "recorded",
+            "job_id": str(job_id),
+            "point_id": str(point_id),
+            "review_object_key": str(entry["review_object_key"]),
+            "disposition": disposition,
+            "human_reviewed_at": entry["updated_at"],
+            "human_review_revision": entry["entry_revision"],
+            "origin": entry["origin"],
+            "client_action_id": client_action_id,
+            "training_capture_requested": False,
+            "idempotent_replay": bool(entry.get("_idempotent_replay")),
+        }
+        if disposition == "reassign_class":
+            response["target_class"] = str(entry.get("target_class") or "")
+        if capture_training_data:
+            response["_training_capture_context"] = {
+                "kind": "review",
+                "job_id": str(job_id),
+                "point_id": str(point_id),
+                "payload": {
+                    "capture_training_data": True,
+                    "origin": "desktop",
+                    "client_action_id": client_action_id,
+                    "_training_authorization": training_authorization,
+                    "action_type": (
+                        "change_class" if disposition == "reassign_class" else "delete_bbox"
+                    ),
+                    "point_id": str(point_id),
+                    "before_class": str(point.get("class_name") or ""),
+                    "after_class": (
+                        str(response.get("target_class") or "")
+                        if disposition == "reassign_class"
+                        else str(point.get("class_name") or "")
+                    ),
+                    "label_commit_status": "committed",
+                },
+            }
+    _class_analysis_sync_review_receipt_to_session(job_id, point_id, response)
+    return _class_analysis_finalize_review_training_capture(response)
+
+
+def commit_class_analysis_annotation_transaction(
+    job_id: str,
+    payload: Dict[str, Any],
+):
+    """Run one revision-safe annotation transaction through durable stages."""
+
+    from services.annotation_entities import (
+        AnnotationEntityError,
+        AnnotationRevisionConflict,
+        apply_annotation_entity_actions,
+        canonical_label_line,
+        live_label_lines,
+    )
+
+    client_action_id = str(payload.get("client_action_id") or "").strip()
+    if not client_action_id:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail="annotation_transaction_client_action_id_required",
+        )
+    source = payload.get("annotation_source")
+    records = payload.get("records")
+    if not isinstance(source, dict):
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail="annotation_transaction_source_required",
+        )
+    if not isinstance(records, list) or not records:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail="annotation_transaction_records_required",
+        )
+    source_kind = str(source.get("kind") or "").strip().lower()
+    source_id = str(source.get("id") or "").strip()
+    if not source_id:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail="annotation_transaction_source_required",
+        )
+
+    _get_class_analysis_job(job_id)
+    store = _class_analysis_annotation_entity_store()
+    with _CLASS_ANALYSIS_ANNOTATION_ENTITY_LOCK:
+        try:
+            binding = store.claim_source_job(
+                source_kind,
+                source_id,
+                str(job_id),
+                source_descriptor=source,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail={
+                    "code": str(exc),
+                    "source_mode": source_kind,
+                    "source_id": source_id,
+                },
+            ) from exc
+    binding_generation = int(binding.get("binding_generation") or 0)
+    canonical_request = {
+        "job_id": str(job_id),
+        "client_action_id": client_action_id,
+        "annotation_source": {"kind": source_kind, "id": source_id},
+        "binding_generation": binding_generation,
+        "records": records,
+    }
+    journal_request = {
+        **canonical_request,
+        "transaction_kind": "annotation_entity_actions_v1",
+    }
+    request_hash = store.request_hash(canonical_request)
+
+    with _CLASS_ANALYSIS_ANNOTATION_ENTITY_LOCK:
+        try:
+            store.assert_source_generation(
+                source_kind,
+                source_id,
+                str(job_id),
+                binding_generation,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail={"code": str(exc), "binding_generation": binding_generation},
+            ) from exc
+        try:
+            operation = store.get_operation(client_action_id, request_hash=request_hash)
+        except ValueError as exc:
+            raise HTTPException(status_code=HTTP_409_CONFLICT, detail=str(exc)) from exc
+        if operation is not None and str(operation.get("state")) == "complete":
+            return _class_analysis_annotation_operation_public(operation)
+        if operation is not None and str(operation.get("state")) in {"conflict", "rejected"}:
+            public_operation = _class_analysis_annotation_operation_public(operation)
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail={
+                    "code": "annotation_transaction_conflict",
+                    "operation": public_operation,
+                    "mutation_committed": bool(
+                        public_operation.get("mutation_committed")
+                    ),
+                    "rerun_required": bool(public_operation.get("rerun_required")),
+                },
+            )
+
+        manifest = _class_analysis_annotation_transaction_manifest(source_kind, source_id)
+        manifest_rows = manifest.get("images")
+        if not isinstance(manifest_rows, list):
+            manifest_rows = manifest.get("records")
+        rows_by_key = {
+            _class_analysis_annotation_image_key(row): row
+            for row in (manifest_rows or [])
+            if isinstance(row, dict)
+        }
+        manifest_labelmap = [str(value) for value in (manifest.get("labelmap") or [])]
+
+        if operation is None:
+            planned_records: list[Dict[str, Any]] = []
+            action_results: list[Dict[str, Any]] = []
+            source_identities: set[str] = set()
+            seen_image_keys: set[str] = set()
+            seen_point_ids: set[str] = set()
+            try:
+                for requested in records:
+                    if not isinstance(requested, dict):
+                        raise HTTPException(
+                            status_code=HTTP_400_BAD_REQUEST,
+                            detail="annotation_transaction_record_invalid",
+                        )
+                    image_key = _class_analysis_annotation_image_key(requested)
+                    if image_key in seen_image_keys:
+                        raise HTTPException(
+                            status_code=HTTP_400_BAD_REQUEST,
+                            detail=f"annotation_transaction_duplicate_record:{image_key}",
+                        )
+                    seen_image_keys.add(image_key)
+                    current_row = rows_by_key.get(image_key)
+                    if current_row is None:
+                        raise HTTPException(
+                            status_code=HTTP_409_CONFLICT,
+                            detail=f"annotation_transaction_image_missing:{image_key}",
+                        )
+                    source_identity = str(
+                        requested.get("annotation_source_identity")
+                        or current_row.get("annotation_source_identity")
+                        or ""
+                    ).strip()
+                    if not source_identity or source_identity != str(
+                        current_row.get("annotation_source_identity") or ""
+                    ):
+                        raise HTTPException(
+                            status_code=HTTP_409_CONFLICT,
+                            detail=f"annotation_transaction_source_changed:{image_key}",
+                        )
+                    source_identities.add(source_identity)
+                    current_label_revision = str(
+                        current_row.get("annotation_record_revision") or ""
+                    )
+                    expected_label_revision = requested.get(
+                        "expected_annotation_record_revision"
+                    )
+                    if expected_label_revision is None:
+                        raise HTTPException(
+                            status_code=HTTP_409_CONFLICT,
+                            detail=f"annotation_transaction_label_revision_required:{image_key}",
+                        )
+                    if str(expected_label_revision) != current_label_revision:
+                        raise HTTPException(
+                            status_code=HTTP_409_CONFLICT,
+                            detail=f"annotation_transaction_label_revision_changed:{image_key}",
+                        )
+                    record = store.get_record(source_identity, image_key)
+                    if record is None:
+                        raise HTTPException(
+                            status_code=HTTP_409_CONFLICT,
+                            detail=f"annotation_entity_rerun_required:{image_key}",
+                        )
+                    stored_record_revision = str(
+                        record.get("record_revision") or ""
+                    ).strip()
+                    manifest_entity_record_revision = str(
+                        current_row.get("annotation_entity_record_revision") or ""
+                    ).strip()
+                    if (
+                        not stored_record_revision
+                        or not manifest_entity_record_revision
+                        or manifest_entity_record_revision != stored_record_revision
+                    ):
+                        raise HTTPException(
+                            status_code=HTTP_409_CONFLICT,
+                            detail=f"annotation_entity_sidecar_out_of_sync:{image_key}",
+                        )
+                    requested_record_revision = requested.get("expected_record_revision")
+                    actions = requested.get("actions")
+                    if not isinstance(actions, list) or not actions:
+                        raise HTTPException(
+                            status_code=HTTP_400_BAD_REQUEST,
+                            detail=f"annotation_transaction_actions_required:{image_key}",
+                        )
+                    authoritative_actions: list[Dict[str, Any]] = []
+                    for raw_action in actions:
+                        if not isinstance(raw_action, dict):
+                            raise HTTPException(
+                                status_code=HTTP_400_BAD_REQUEST,
+                                detail="annotation_transaction_action_invalid",
+                            )
+                        point_id = str(raw_action.get("point_id") or "").strip()
+                        if not point_id:
+                            raise HTTPException(
+                                status_code=HTTP_400_BAD_REQUEST,
+                                detail="annotation_transaction_point_id_required",
+                            )
+                        if point_id in seen_point_ids:
+                            raise HTTPException(
+                                status_code=HTTP_400_BAD_REQUEST,
+                                detail=f"annotation_transaction_duplicate_point:{point_id}",
+                            )
+                        seen_point_ids.add(point_id)
+                        _, point = _class_analysis_review_point_for_mutation(job_id, point_id)
+                        if str(point.get("pair_review_key") or "").strip():
+                            raise HTTPException(
+                                status_code=HTTP_409_CONFLICT,
+                                detail=f"overlap_pair_requires_pair_action:{point_id}",
+                            )
+                        point_image = str(
+                            point.get("image_relpath")
+                            or point.get("image_name")
+                            or point.get("frontend_image_key")
+                            or ""
+                        ).replace("\\", "/")
+                        requested_image = str(
+                            requested.get("image_relpath")
+                            or requested.get("image_name")
+                            or ""
+                        ).replace("\\", "/")
+                        point_split = str(point.get("split") or "").strip()
+                        requested_split = str(requested.get("split") or "").strip()
+                        if point_split and requested_split and point_split != requested_split:
+                            raise HTTPException(
+                                status_code=HTTP_409_CONFLICT,
+                                detail=f"annotation_transaction_point_split_changed:{point_id}",
+                            )
+                        if requested_image and point_image and not point_image.endswith(requested_image):
+                            raise HTTPException(
+                                status_code=HTTP_409_CONFLICT,
+                                detail=f"annotation_transaction_point_image_changed:{point_id}",
+                            )
+                        authoritative_action = _class_analysis_resolve_transaction_entity(
+                                job_id=job_id,
+                                point=point,
+                                current_row=current_row,
+                                image_key=image_key,
+                                source_identity=source_identity,
+                                record=record,
+                                requested_action=raw_action,
+                                store=store,
+                            )
+                        if str(authoritative_action.get("action") or "") == "relabel":
+                            try:
+                                target_value = float(
+                                    str(authoritative_action.get("target_class_id"))
+                                )
+                            except (TypeError, ValueError) as exc:
+                                raise HTTPException(
+                                    status_code=HTTP_400_BAD_REQUEST,
+                                    detail=f"annotation_transaction_target_class_invalid:{point_id}",
+                                ) from exc
+                            if (
+                                not math.isfinite(target_value)
+                                or not target_value.is_integer()
+                                or not 0 <= int(target_value) < len(manifest_labelmap)
+                            ):
+                                raise HTTPException(
+                                    status_code=HTTP_400_BAD_REQUEST,
+                                    detail=f"annotation_transaction_target_class_invalid:{point_id}",
+                                )
+                            authoritative_action["target_class_id"] = int(target_value)
+                        authoritative_actions.append(authoritative_action)
+                    effective_record_revision = str(
+                        authoritative_actions[0].get("expected_record_revision") or ""
+                    )
+                    if (
+                        any(
+                            str(action.get("identity_status") or "") != "legacy_exact"
+                            for action in authoritative_actions
+                        )
+                        and requested_record_revision is None
+                    ):
+                        raise HTTPException(
+                            status_code=HTTP_409_CONFLICT,
+                            detail=f"annotation_entity_record_revision_required:{image_key}",
+                        )
+                    if requested_record_revision is not None and str(
+                        requested_record_revision
+                    ) != effective_record_revision:
+                        raise HTTPException(
+                            status_code=HTTP_409_CONFLICT,
+                            detail=f"annotation_entity_record_revision_changed:{image_key}",
+                        )
+                    try:
+                        updated, results = apply_annotation_entity_actions(
+                            record,
+                            authoritative_actions,
+                            expected_record_revision=effective_record_revision,
+                        )
+                    except AnnotationRevisionConflict as exc:
+                        raise HTTPException(
+                            status_code=HTTP_409_CONFLICT, detail=str(exc)
+                        ) from exc
+                    except AnnotationEntityError as exc:
+                        raise HTTPException(
+                            status_code=HTTP_400_BAD_REQUEST, detail=str(exc)
+                        ) from exc
+                    split, relpath = image_key.split(":", 1)
+                    before_lines = [
+                        canonical_label_line(line)
+                        for line in (current_row.get("label_lines") or [])
+                        if canonical_label_line(line)
+                    ]
+                    after_lines = live_label_lines(updated)
+                    planned_records.append(
+                        {
+                            "annotation_source_identity": source_identity,
+                            "image_key": image_key,
+                            "split": split,
+                            "image_relpath": relpath,
+                            "before_label_lines": before_lines,
+                            "after_label_lines": after_lines,
+                            "updated_record": updated,
+                        }
+                    )
+                    action_results.extend(
+                        {
+                            **dict(result),
+                            "point_id": str(authoritative_actions[index]["point_id"]),
+                            "split": split,
+                            "image_relpath": relpath,
+                            "target_class_id": authoritative_actions[index].get(
+                                "target_class_id"
+                            ),
+                            "target_class_name": (
+                                manifest_labelmap[
+                                    int(float(str(authoritative_actions[index]["target_class_id"])))
+                                ]
+                                if str(authoritative_actions[index].get("action") or "")
+                                == "relabel"
+                                and 0
+                                <= int(float(str(authoritative_actions[index]["target_class_id"])))
+                                < len(manifest_labelmap)
+                                else ""
+                            ),
+                            "capture_training_data": bool(
+                                authoritative_actions[index].get(
+                                    "capture_training_data"
+                                )
+                            ),
+                        }
+                        for index, result in enumerate(results)
+                    )
+            except HTTPException:
+                raise
+            plan = {
+                "records": planned_records,
+                "actions": action_results,
+                "annotation_source": {"kind": source_kind, "id": source_id},
+            }
+            initial_response = {
+                "job_id": str(job_id),
+                "client_action_id": client_action_id,
+                "annotation_source": {"kind": source_kind, "id": source_id},
+                "plan": plan,
+                "actions": action_results,
+                "review_receipts": [],
+                "review_pending": [],
+            }
+            try:
+                operation = store.begin_operation(
+                    operation_id=client_action_id,
+                    request_hash=request_hash,
+                    request=journal_request,
+                    job_id=str(job_id),
+                    source_identity="|".join(sorted(source_identities)),
+                    response=initial_response,
+                    source_mode=source_kind,
+                    source_id=source_id,
+                    binding_generation=binding_generation,
+                    transaction_kind="annotation_entity_actions_v1",
+                )
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=HTTP_409_CONFLICT, detail=str(exc)
+                ) from exc
+
+        response = dict(operation.get("response") or {})
+        plan = dict(response.get("plan") or {})
+        planned_records = [
+            dict(item) for item in (plan.get("records") or []) if isinstance(item, dict)
+        ]
+        action_results = [
+            dict(item) for item in (plan.get("actions") or []) if isinstance(item, dict)
+        ]
+        state = str(operation.get("state") or "prepared")
+        if state == "prepared":
+            current_states: list[str] = []
+            for planned in planned_records:
+                row = rows_by_key.get(str(planned.get("image_key") or ""))
+                current_lines = [
+                    canonical_label_line(line)
+                    for line in ((row or {}).get("label_lines") or [])
+                    if canonical_label_line(line)
+                ]
+                if current_lines == list(planned.get("before_label_lines") or []):
+                    current_states.append("before")
+                elif current_lines == list(planned.get("after_label_lines") or []):
+                    current_states.append("after")
+                else:
+                    current_states.append("conflict")
+            if "conflict" in current_states:
+                operation = store.advance_operation(
+                    client_action_id,
+                    "conflict",
+                    response=response,
+                    error={"detail": "annotation_transaction_snapshot_state_conflict"},
+                )
+                raise HTTPException(
+                    status_code=HTTP_409_CONFLICT,
+                    detail="annotation_transaction_snapshot_state_conflict",
+                )
+            records_to_save = [
+                planned
+                for planned, current_state in zip(planned_records, current_states)
+                if current_state == "before"
+            ]
+            annotation_snapshot = dict(response.get("annotation_snapshot") or {})
+            annotation_snapshot_records = {
+                _class_analysis_annotation_image_key(item): dict(item)
+                for item in (annotation_snapshot.get("records") or [])
+                if isinstance(item, dict)
+            }
+            for planned, current_state in zip(planned_records, current_states):
+                if current_state != "after":
+                    continue
+                image_key = str(planned.get("image_key") or "")
+                row = rows_by_key.get(image_key) or {}
+                annotation_snapshot_records[image_key] = {
+                    "split": planned["split"],
+                    "image_relpath": planned["image_relpath"],
+                    "annotation_source_identity": str(
+                        row.get("annotation_source_identity")
+                        or planned.get("annotation_source_identity")
+                        or ""
+                    ),
+                    "annotation_record_revision": str(
+                        row.get("annotation_record_revision") or ""
+                    ),
+                }
+            if records_to_save:
+                save_payload = dict(payload.get("annotation_save") or {})
+                current_session_revision = manifest.get("session_revision")
+                if current_session_revision is not None:
+                    save_payload["expected_session_revision"] = int(
+                        current_session_revision
+                    )
+                save_payload["records"] = [
+                    {
+                        "split": planned["split"],
+                        "image_relpath": planned["image_relpath"],
+                        "label_lines": list(planned.get("after_label_lines") or []),
+                    }
+                    for planned in records_to_save
+                ]
+                saved_snapshot = dict(
+                    _class_analysis_annotation_transaction_save(
+                        source_kind, source_id, save_payload
+                    )
+                )
+                annotation_snapshot.update(saved_snapshot)
+                for item in saved_snapshot.get("records") or []:
+                    if isinstance(item, dict):
+                        annotation_snapshot_records[
+                            _class_analysis_annotation_image_key(item)
+                        ] = dict(item)
+            elif manifest.get("session_revision") is not None:
+                annotation_snapshot["session_revision"] = int(
+                    manifest["session_revision"]
+                )
+            annotation_snapshot["records"] = [
+                annotation_snapshot_records[str(planned.get("image_key") or "")]
+                for planned in planned_records
+                if str(planned.get("image_key") or "")
+                in annotation_snapshot_records
+            ]
+            response["annotation_snapshot"] = annotation_snapshot
+            operation = store.advance_operation(
+                client_action_id,
+                "annotation_committed",
+                response=response,
+            )
+            state = "annotation_committed"
+
+        if state == "annotation_committed":
+            with store.transaction() as connection:
+                for planned in planned_records:
+                    store.put_record(
+                        str(planned["annotation_source_identity"]),
+                        str(planned["image_key"]),
+                        dict(planned["updated_record"]),
+                        connection=connection,
+                    )
+            operation = store.advance_operation(
+                client_action_id,
+                "entity_committed",
+                response=response,
+            )
+            state = "entity_committed"
+
+        if state in {"entity_committed", "recovery_required"}:
+            review_receipts: list[Dict[str, Any]] = []
+            review_pending: list[Dict[str, Any]] = []
+            review_failures: list[Dict[str, Any]] = []
+            for index, result in enumerate(action_results):
+                point_id = str(result.get("point_id") or "")
+                disposition = (
+                    "delete_bbox"
+                    if str(result.get("action") or "") == "delete"
+                    else "reassign_class"
+                )
+                review_action_id = "aer:" + hashlib.sha256(
+                    f"{client_action_id}\0{index}\0{point_id}".encode("utf-8")
+                ).hexdigest()[:32]
+                try:
+                    review_receipts.append(
+                        _class_analysis_record_entity_transaction_review(
+                            job_id=job_id,
+                            point_id=point_id,
+                            action=str(result.get("action") or ""),
+                            target_class_id=result.get("target_class_id"),
+                            target_class_name=str(
+                                result.get("target_class_name") or ""
+                            ),
+                            client_action_id=review_action_id,
+                            capture_training_data=bool(
+                                result.get("capture_training_data")
+                            ),
+                            training_authorization=payload.get(
+                                "_training_authorization"
+                            ),
+                        )
+                    )
+                except HTTPException as exc:
+                    conflict_code = (
+                        str(exc.detail.get("code") or "")
+                        if isinstance(exc.detail, Mapping)
+                        else str(exc.detail or "")
+                    )
+                    if (
+                        exc.status_code == HTTP_409_CONFLICT
+                        and conflict_code
+                        in {
+                            "review_disposition_changed",
+                            "review_disposition_client_action_conflict",
+                        }
+                    ):
+                        review_receipts.append(
+                            {
+                                "status": "superseded_by_newer_review",
+                                "point_id": point_id,
+                                "detail": exc.detail,
+                            }
+                        )
+                        continue
+                    if int(exc.status_code) in {408, 425, 429} or int(exc.status_code) >= 500:
+                        review_pending.append(
+                            {"point_id": point_id, "reason": str(exc.detail)}
+                        )
+                    else:
+                        review_failures.append(
+                            {
+                                "point_id": point_id,
+                                "status_code": int(exc.status_code),
+                                "reason": str(exc.detail),
+                            }
+                        )
+                except Exception as exc:
+                    review_pending.append(
+                        {"point_id": point_id, "reason": str(exc)}
+                    )
+            response["review_receipts"] = review_receipts
+            response["review_pending"] = review_pending
+            response["review_failures"] = review_failures
+            response["records"] = [
+                {
+                    "annotation_source_identity": planned["annotation_source_identity"],
+                    "image_key": planned["image_key"],
+                    "record_revision": planned["updated_record"]["record_revision"],
+                    "annotation_record_revision": str(
+                        next(
+                            (
+                                item.get("annotation_record_revision")
+                                for item in (
+                                    response.get("annotation_snapshot", {}).get("records")
+                                    or []
+                                )
+                                if isinstance(item, Mapping)
+                                and _class_analysis_annotation_image_key(item)
+                                == planned["image_key"]
+                            ),
+                            "",
+                        )
+                        or ""
+                    ),
+                    "label_lines": list(planned.get("after_label_lines") or []),
+                    "annotation_entities": [
+                        dict(entity)
+                        for entity in planned["updated_record"].get("entities", [])
+                        if isinstance(entity, dict) and not bool(entity.get("deleted"))
+                    ],
+                }
+                for planned in planned_records
+            ]
+            if review_pending:
+                operation = store.advance_operation(
+                    client_action_id,
+                    "recovery_required",
+                    response=response,
+                    error={"detail": "annotation_review_receipts_pending"},
+                )
+                return _class_analysis_annotation_operation_public(operation)
+            operation = store.advance_operation(
+                client_action_id,
+                "review_committed",
+                response=response,
+            )
+            state = "review_committed"
+
+        if state == "review_committed":
+            operation = store.advance_operation(
+                client_action_id,
+                "complete",
+                response=response,
+            )
+        return _class_analysis_annotation_operation_public(operation)
+
+
+_CLASS_ANALYSIS_ANNOTATION_BATCH_UPLOAD_LIMIT = 500
+_CLASS_ANALYSIS_ANNOTATION_BATCH_RECORD_LIMIT = 100
+_CLASS_ANALYSIS_ANNOTATION_BATCH_ACTION_LIMIT = 500
+
+
+def _class_analysis_annotation_batch_for_job(
+    job_id: str, batch_id: str
+) -> tuple[Any, Dict[str, Any]]:
+    store = _class_analysis_annotation_entity_store()
+    batch = store.get_batch(str(batch_id))
+    if batch is None or str(batch.get("job_id") or "") != str(job_id):
+        raise HTTPException(
+            status_code=HTTP_404_NOT_FOUND,
+            detail="annotation_batch_not_found",
+        )
+    try:
+        store.assert_source_generation(
+            str(batch.get("source_mode") or ""),
+            str(batch.get("source_id") or ""),
+            str(job_id),
+            int(batch.get("binding_generation") or 0),
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=HTTP_409_CONFLICT,
+            detail={"code": str(exc), "batch_id": str(batch_id)},
+        ) from exc
+    return store, dict(batch)
+
+
+def _class_analysis_annotation_batch_public(batch: Mapping[str, Any]) -> Dict[str, Any]:
+    counts = {
+        str(key): int(value)
+        for key, value in dict(batch.get("counts") or {}).items()
+    }
+    completed = sum(counts.get(state, 0) for state in ("complete", "failed", "conflict", "cancelled"))
+    declared = int(batch.get("declared_count") or 0)
+    return {
+        "batch_id": str(batch.get("batch_id") or ""),
+        "job_id": str(batch.get("job_id") or ""),
+        "source_mode": str(batch.get("source_mode") or ""),
+        "source_id": str(batch.get("source_id") or ""),
+        "binding_generation": int(batch.get("binding_generation") or 0),
+        "action": str(batch.get("action") or ""),
+        "target_class_name": str(batch.get("target_class_name") or ""),
+        "declared_count": declared,
+        "state": str(batch.get("state") or "draft"),
+        "counts": counts,
+        "completed_count": completed,
+        "progress": (completed / declared) if declared else 0.0,
+        "active_operation_id": str(batch.get("active_operation_id") or ""),
+        "error": dict(batch.get("error") or {}),
+    }
+
+
+def create_class_analysis_annotation_batch(job_id: str, payload: Dict[str, Any]):
+    _get_class_analysis_job(job_id)
+    batch_id = str(payload.get("batch_id") or "").strip()
+    source = payload.get("annotation_source")
+    action = str(payload.get("action") or "").strip().lower()
+    target_class_name = str(payload.get("target_class_name") or "").strip()
+    declared_count = int(payload.get("declared_count") or 0)
+    manifest_hash = str(payload.get("manifest_hash") or "").strip().lower()
+    if not batch_id or not isinstance(source, Mapping):
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail="annotation_batch_identity_required",
+        )
+    source_mode = str(source.get("kind") or "").strip().lower()
+    source_id = str(source.get("id") or "").strip()
+    if action not in {"delete", "relabel"} or not source_mode or not source_id:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail="annotation_batch_request_invalid",
+        )
+    if action == "relabel" and not target_class_name:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail="annotation_batch_target_class_required",
+        )
+    if declared_count < 1 or declared_count > 1_000_000 or len(manifest_hash) != 64:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail="annotation_batch_manifest_invalid",
+        )
+    store = _class_analysis_annotation_entity_store()
+    try:
+        binding = store.claim_source_job(
+            source_mode,
+            source_id,
+            str(job_id),
+            source_descriptor=source,
+        )
+        batch = store.create_batch(
+            batch_id=batch_id,
+            job_id=str(job_id),
+            source_mode=source_mode,
+            source_id=source_id,
+            binding_generation=int(binding.get("binding_generation") or 0),
+            action=action,
+            target_class_name=target_class_name,
+            declared_count=declared_count,
+            manifest_hash=manifest_hash,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return _class_analysis_annotation_batch_public(batch)
+
+
+def append_class_analysis_annotation_batch_items(
+    job_id: str, batch_id: str, payload: Dict[str, Any]
+):
+    store, _ = _class_analysis_annotation_batch_for_job(job_id, batch_id)
+    items = payload.get("items")
+    if not isinstance(items, list) or not items or len(items) > _CLASS_ANALYSIS_ANNOTATION_BATCH_UPLOAD_LIMIT:
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail="annotation_batch_page_invalid",
+        )
+    try:
+        batch = store.append_batch_items(str(batch_id), items)
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(status_code=HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return _class_analysis_annotation_batch_public(batch)
+
+
+def start_class_analysis_annotation_batch(job_id: str, batch_id: str):
+    store, _ = _class_analysis_annotation_batch_for_job(job_id, batch_id)
+    try:
+        batch = store.start_batch(str(batch_id))
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(status_code=HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return _class_analysis_annotation_batch_public(batch)
+
+
+def process_class_analysis_annotation_batch(
+    job_id: str, batch_id: str, payload: Dict[str, Any]
+):
+    store, batch = _class_analysis_annotation_batch_for_job(job_id, batch_id)
+    if str(batch.get("state") or "") in {"complete", "cancelled"}:
+        return _class_analysis_annotation_batch_public(batch)
+    candidates = store.get_batch_items(
+        str(batch_id),
+        states=("pending", "recovery_required"),
+        limit=_CLASS_ANALYSIS_ANNOTATION_BATCH_RECORD_LIMIT,
+    )
+    selected: list[Dict[str, Any]] = []
+    action_count = 0
+    for item in candidates:
+        record = item.get("payload")
+        actions = record.get("actions") if isinstance(record, Mapping) else None
+        if not isinstance(record, Mapping) or not isinstance(actions, list) or not actions:
+            store.settle_batch_items(
+                str(batch_id),
+                [{
+                    "sequence": int(item.get("sequence") or 0),
+                    "state": "failed",
+                    "error": {"detail": "annotation_batch_record_invalid"},
+                }],
+            )
+            continue
+        if len(actions) > _CLASS_ANALYSIS_ANNOTATION_BATCH_ACTION_LIMIT:
+            store.settle_batch_items(
+                str(batch_id),
+                [{
+                    "sequence": int(item.get("sequence") or 0),
+                    "state": "failed",
+                    "error": {"detail": "annotation_batch_record_too_large"},
+                }],
+            )
+            continue
+        if selected and action_count + len(actions) > _CLASS_ANALYSIS_ANNOTATION_BATCH_ACTION_LIMIT:
+            break
+        selected.append(dict(item))
+        action_count += len(actions)
+    if not selected:
+        refreshed = store.get_batch(str(batch_id)) or batch
+        return _class_analysis_annotation_batch_public(refreshed)
+    sequences = [int(item.get("sequence") or 0) for item in selected]
+    operation_id = "annotation-batch-chunk:" + hashlib.sha256(
+        (str(batch_id) + ":" + ",".join(str(value) for value in sequences)).encode("utf-8")
+    ).hexdigest()[:32]
+    request = {
+        "client_action_id": operation_id,
+        "annotation_source": {
+            "kind": str(batch.get("source_mode") or ""),
+            "id": str(batch.get("source_id") or ""),
+        },
+        "records": [dict(item.get("payload") or {}) for item in selected],
+        "annotation_save": dict(payload.get("annotation_save") or {}),
+        **(
+            {"_training_authorization": payload.get("_training_authorization")}
+            if payload.get("_training_authorization") is not None
+            else {}
+        ),
+    }
+    try:
+        receipt = commit_class_analysis_annotation_transaction(job_id, request)
+    except HTTPException as exc:
+        retryable = int(exc.status_code) in {408, 425, 429} or int(exc.status_code) >= 500
+        batch = store.settle_batch_items(
+            str(batch_id),
+            [
+                {
+                    "sequence": int(item.get("sequence") or 0),
+                    "state": "recovery_required" if retryable else "conflict",
+                    "operation_id": operation_id,
+                    "error": {"status_code": int(exc.status_code), "detail": exc.detail},
+                }
+                for item in selected
+            ],
+            active_operation_id=operation_id,
+        )
+        return {
+            **_class_analysis_annotation_batch_public(batch),
+            "chunk_error": {"status_code": int(exc.status_code), "detail": exc.detail},
+        }
+    complete = str(receipt.get("status") or "") == "complete"
+    receipt_actions = [
+        dict(item) for item in (receipt.get("actions") or []) if isinstance(item, Mapping)
+    ]
+    receipt_records = [
+        dict(item) for item in (receipt.get("records") or []) if isinstance(item, Mapping)
+    ]
+    snapshot_records = [
+        dict(item)
+        for item in ((receipt.get("annotation_snapshot") or {}).get("records") or [])
+        if isinstance(item, Mapping)
+    ]
+    updates = []
+    for item in selected:
+        record = dict(item.get("payload") or {})
+        point_ids = {
+            str(action.get("point_id") or "")
+            for action in (record.get("actions") or [])
+            if isinstance(action, Mapping)
+        }
+        image_key = _class_analysis_annotation_image_key(record)
+        result = {
+            "status": str(receipt.get("status") or ""),
+            "client_action_id": operation_id,
+            "actions": [action for action in receipt_actions if str(action.get("point_id") or "") in point_ids],
+            "records": [row for row in receipt_records if str(row.get("image_key") or "") == image_key],
+            "annotation_snapshot": {
+                "session_revision": (receipt.get("annotation_snapshot") or {}).get("session_revision"),
+                "records": [row for row in snapshot_records if _class_analysis_annotation_image_key(row) == image_key],
+            },
+            "review_receipts": [
+                row for row in (receipt.get("review_receipts") or [])
+                if isinstance(row, Mapping) and str(row.get("point_id") or "") in point_ids
+            ],
+            "review_failures": [
+                row for row in (receipt.get("review_failures") or [])
+                if isinstance(row, Mapping) and str(row.get("point_id") or "") in point_ids
+            ],
+        }
+        updates.append(
+            {
+                "sequence": int(item.get("sequence") or 0),
+                "state": "complete" if complete else "recovery_required",
+                "operation_id": operation_id,
+                "result": result,
+            }
+        )
+    batch = store.settle_batch_items(
+        str(batch_id), updates, active_operation_id=operation_id
+    )
+    return {
+        **_class_analysis_annotation_batch_public(batch),
+        "chunk_receipt": receipt,
+        "chunk_sequences": sequences,
+    }
+
+
+def get_class_analysis_annotation_batch(job_id: str, batch_id: str):
+    _, batch = _class_analysis_annotation_batch_for_job(job_id, batch_id)
+    return _class_analysis_annotation_batch_public(batch)
+
+
+def get_class_analysis_annotation_batch_results(
+    job_id: str, batch_id: str, after_sequence: int, limit: int
+):
+    store, batch = _class_analysis_annotation_batch_for_job(job_id, batch_id)
+    items = store.get_batch_items(
+        str(batch_id),
+        limit=max(1, min(int(limit), _CLASS_ANALYSIS_ANNOTATION_BATCH_UPLOAD_LIMIT)),
+        after_sequence=int(after_sequence),
+    )
+    return {
+        **_class_analysis_annotation_batch_public(batch),
+        "items": items,
+        "next_after_sequence": int(items[-1]["sequence"]) if items else None,
+    }
+
+
+def retry_class_analysis_annotation_batch(
+    job_id: str, batch_id: str, payload: Dict[str, Any]
+):
+    store, _ = _class_analysis_annotation_batch_for_job(job_id, batch_id)
+    sequences = payload.get("sequences")
+    if sequences is not None and not isinstance(sequences, list):
+        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="annotation_batch_retry_invalid")
+    try:
+        batch = store.retry_batch_items(str(batch_id), sequences)
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(status_code=HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return _class_analysis_annotation_batch_public(batch)
+
+
+def cancel_class_analysis_annotation_batch(job_id: str, batch_id: str):
+    store, _ = _class_analysis_annotation_batch_for_job(job_id, batch_id)
+    try:
+        batch = store.cancel_batch(str(batch_id))
+    except KeyError as exc:
+        raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="annotation_batch_not_found") from exc
+    return _class_analysis_annotation_batch_public(batch)
+
+
+def get_class_analysis_annotation_transaction(job_id: str, operation_id: str):
+    operation = _class_analysis_annotation_entity_store().get_operation(operation_id)
+    if operation is None or str(operation.get("job_id") or "") != str(job_id):
+        raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="annotation_transaction_not_found")
+    return _class_analysis_annotation_operation_public(operation)
+
+
+def _class_analysis_annotation_recovery_snapshot(job_id: str) -> Dict[str, Any]:
+    """Report each persistence mechanism independently.
+
+    A stale entity is a local terminal result. Only source-generation or frozen
+    source-identity conflicts invalidate the whole analysis.
+    """
+
+    store = _class_analysis_annotation_entity_store()
+    checkpoint_loader = getattr(store, "list_checkpoint_operations", None)
+    if callable(checkpoint_loader):
+        all_operations = checkpoint_loader(job_id=str(job_id))
+    else:
+        try:
+            all_operations = store.list_operations(
+                job_id=str(job_id), include_terminal=True
+            )
+        except TypeError:
+            all_operations = store.list_operations(job_id=str(job_id))
+    public_operations = [
+        _class_analysis_annotation_operation_public(operation)
+        for operation in all_operations
+    ]
+    annotation_pending = []
+    review_retry = []
+    local_terminal = []
+    legacy_unrecoverable = []
+    for operation, public in zip(all_operations, public_operations):
+        state = str(operation.get("state") or "")
+        status = str(operation.get("status") or state)
+        phase = str(operation.get("phase") or state)
+        terminal = status in {
+            "complete",
+            "rejected",
+            "conflict",
+            "superseded",
+            "legacy_unrecoverable",
+        } or state in {"complete", "rejected", "conflict"}
+        if status == "legacy_unrecoverable":
+            legacy_unrecoverable.append(public)
+        elif terminal and status != "complete":
+            local_terminal.append(public)
+        elif bool(operation.get("retryable")) and public.get("mutation_committed"):
+            review_retry.append(public)
+        elif not terminal and phase in {"prepared", "annotation_commit"}:
+            annotation_pending.append(public)
+        elif not terminal:
+            review_retry.append(public)
+
+    active_batches = [
+        _class_analysis_annotation_batch_public(batch)
+        for batch in store.list_active_batches(str(job_id))
+    ]
+    source_identities = set(store.list_job_sources(str(job_id)))
+    source_identities.update(
+        identity
+        for operation in all_operations
+        for identity in str(operation.get("source_identity") or "").split("|")
+        if identity
+    )
+    identity_errors: list[str] = []
+    identity_summary: Dict[str, Any] = {
+        "identity_conflict_count": 0,
+        "invalid_identity_count": 0,
+        "source_identities": [],
+    }
+    try:
+        identity_summary = get_class_analysis_session_identity_summary(
+            _class_analysis_session_store_path(str(job_id))
+        )
+        session_sources = list(identity_summary.get("source_identities") or [])
+        source_identities.update(session_sources)
+        store.bind_job_sources(str(job_id), session_sources)
+    except HTTPException as exc:
+        if exc.detail != "class_analysis_job_id_invalid":
+            raise
+    except (OSError, SessionStoreError) as exc:
+        identity_errors.append(str(exc))
+
+    conflicts = [
+        conflict
+        for identity in sorted(source_identities)
+        for conflict in store.list_conflicts(identity)
+    ]
+    frozen_identity_conflict_count = int(
+        identity_summary.get("identity_conflict_count") or 0
+    )
+    frozen_identity_invalid_count = int(
+        identity_summary.get("invalid_identity_count") or 0
+    )
+    source_invalid = bool(
+        conflicts
+        or identity_errors
+        or frozen_identity_conflict_count
+        or frozen_identity_invalid_count
+    )
+    annotation_blocked = bool(annotation_pending or active_batches)
+    review_blocked = bool(review_retry)
+    if source_invalid:
+        status = "rerun_required"
+    elif annotation_blocked or review_blocked:
+        status = "recovery_required"
+    elif local_terminal or legacy_unrecoverable:
+        status = "ready_with_warnings"
+    else:
+        status = "ready"
+
+    reason_codes = []
+    if conflicts:
+        reason_codes.append("annotation_identity_conflict")
+    if frozen_identity_conflict_count:
+        reason_codes.append("frozen_annotation_identity_conflict")
+    if frozen_identity_invalid_count:
+        reason_codes.append("frozen_annotation_identity_invalid")
+    if identity_errors:
+        reason_codes.append("session_store_identity_invalid")
+    if annotation_pending:
+        reason_codes.append("annotation_commit_pending")
+    if review_retry:
+        reason_codes.append("review_receipt_retry_pending")
+    if active_batches:
+        reason_codes.append("annotation_batch_pending")
+    if local_terminal:
+        reason_codes.append("entity_local_terminal_failures")
+    if legacy_unrecoverable:
+        reason_codes.append("legacy_transaction_unrecoverable")
+
+    checkpoint_ready = not source_invalid and not annotation_blocked and not review_blocked
+    export_ready = not source_invalid and not annotation_blocked
+    return {
+        "job_id": str(job_id),
+        "status": status,
+        "operations": annotation_pending + review_retry,
+        "annotation_pending_operations": annotation_pending,
+        "review_retry_operations": review_retry,
+        "terminal_operations": local_terminal,
+        "legacy_unrecoverable_operations": legacy_unrecoverable,
+        "active_batches": active_batches,
+        "conflicts": conflicts,
+        "operation_count": len(annotation_pending) + len(review_retry),
+        "annotation_pending_count": len(annotation_pending),
+        "review_retry_count": len(review_retry),
+        "terminal_operation_count": len(local_terminal),
+        "legacy_unrecoverable_count": len(legacy_unrecoverable),
+        "active_batch_count": len(active_batches),
+        "identity_conflict_count": (
+            len(conflicts)
+            + len(identity_errors)
+            + frozen_identity_conflict_count
+            + frozen_identity_invalid_count
+        ),
+        "frozen_identity_conflict_count": frozen_identity_conflict_count,
+        "frozen_identity_invalid_count": frozen_identity_invalid_count,
+        "validated_session_store_schema": identity_summary.get("schema"),
+        "affected_source_identities": sorted(source_identities),
+        "reason_codes": reason_codes,
+        "identity_errors": identity_errors,
+        "rerun_required": source_invalid,
+        "checkpoint_ready": checkpoint_ready,
+        "can_save_session": checkpoint_ready,
+        "can_export_dataset": export_ready,
+        "recovery_modes": (
+            ["retry_transactions"] if annotation_pending or review_retry else []
+        ),
+        "persistence_profiles": {
+            "confirm_current": "entity_revision",
+            "mark_resolved": "entity_revision",
+            "skip": "analysis_generation",
+        },
+        "note": (
+            "The bound annotation source changed; rerun this analysis before editing."
+            if source_invalid
+            else "Pending annotation writes, review receipts, and batches are reported separately. Local stale-object failures do not invalidate unrelated objects."
+        ),
+    }
+
+
+def get_class_analysis_annotation_recovery(job_id: str):
+    return _class_analysis_annotation_recovery_snapshot(job_id)
+
+
+def recover_class_analysis_annotation_session(job_id: str, payload: Dict[str, Any]):
+    _get_class_analysis_job(job_id)
+    if str(payload.get("mode") or "") != "retry_transactions":
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail="annotation_recovery_mode_invalid",
+        )
+    requested_ids = {
+        str(value)
+        for value in (payload.get("operation_ids") or [])
+        if str(value).strip()
+    }
+    store = _class_analysis_annotation_entity_store()
+    operations = store.list_operations(job_id=str(job_id))
+    annotation_save = payload.get("annotation_save")
+    if operations and (
+        not isinstance(annotation_save, Mapping)
+        or not str(
+            annotation_save.get("lock_session_id")
+            or annotation_save.get("session_id")
+            or ""
+        ).strip()
+        or not str(annotation_save.get("lock_token") or "").strip()
+    ):
+        raise HTTPException(
+            status_code=HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "annotation_recovery_fresh_lease_required",
+                "message": "Recovery requires a fresh annotation-save lease.",
+            },
+        )
+    results = []
+    failures = []
+    for operation in operations:
+        operation_id = str(operation.get("operation_id") or "")
+        if requested_ids and operation_id not in requested_ids:
+            continue
+        request = dict(operation.get("request") or {})
+        request["annotation_save"] = dict(annotation_save or {})
+        try:
+            transaction_kind = str(
+                request.get("transaction_kind")
+                or "annotation_entity_actions_v1"
+            )
+            if transaction_kind == "dual_bbox_delete_v1":
+                annotation_save = request.pop("annotation_save", {})
+                if isinstance(annotation_save, Mapping):
+                    for key in ("session_id", "lock_session_id", "lock_token"):
+                        if annotation_save.get(key) is not None:
+                            request[key] = annotation_save.get(key)
+                results.append(
+                    commit_class_analysis_dual_bbox_annotation_transaction(
+                        job_id,
+                        str(request.get("point_id") or ""),
+                        request,
+                    )
+                )
+            elif transaction_kind == "annotation_entity_actions_v1":
+                results.append(
+                    commit_class_analysis_annotation_transaction(
+                        job_id,
+                        request,
+                    )
+                )
+            else:
+                raise HTTPException(
+                    status_code=HTTP_409_CONFLICT,
+                    detail=f"annotation_transaction_kind_unknown:{transaction_kind}",
+                )
+        except HTTPException as exc:
+            failures.append(
+                {
+                    "client_action_id": operation_id,
+                    "status_code": int(exc.status_code),
+                    "detail": exc.detail,
+                }
+            )
+        except Exception as exc:
+            failures.append(
+                {
+                    "client_action_id": operation_id,
+                    "status_code": HTTP_500_INTERNAL_SERVER_ERROR,
+                    "detail": str(exc),
+                }
+            )
+    snapshot = _class_analysis_annotation_recovery_snapshot(job_id)
+    if failures and snapshot["status"] == "ready":
+        snapshot.update({"status": "recovery_required", "checkpoint_ready": False})
+    return {
+        **snapshot,
+        "results": results,
+        "remaining": list(snapshot.get("operations") or []),
+        "failures": failures,
+        "labels_changed": bool(results),
+    }
+
+
 app.include_router(
     build_class_analysis_router(
         capabilities_fn=_class_analysis_capabilities,
@@ -117803,6 +122090,18 @@ app.include_router(
         commit_dual_bbox_annotation_transaction_fn=(
             commit_class_analysis_dual_bbox_annotation_transaction
         ),
+        commit_annotation_transaction_fn=commit_class_analysis_annotation_transaction,
+        get_annotation_transaction_fn=get_class_analysis_annotation_transaction,
+        get_annotation_recovery_fn=get_class_analysis_annotation_recovery,
+        recover_annotation_session_fn=recover_class_analysis_annotation_session,
+        create_annotation_batch_fn=create_class_analysis_annotation_batch,
+        append_annotation_batch_items_fn=append_class_analysis_annotation_batch_items,
+        start_annotation_batch_fn=start_class_analysis_annotation_batch,
+        process_annotation_batch_fn=process_class_analysis_annotation_batch,
+        get_annotation_batch_fn=get_class_analysis_annotation_batch,
+        get_annotation_batch_results_fn=get_class_analysis_annotation_batch_results,
+        retry_annotation_batch_fn=retry_class_analysis_annotation_batch,
+        cancel_annotation_batch_fn=cancel_class_analysis_annotation_batch,
         record_review_disposition_fn=record_class_analysis_review_disposition,
         delete_review_history_fn=delete_class_analysis_review_history,
         authorize_training_capture_request_fn=(
@@ -118171,6 +122470,74 @@ def sam_point(prompt: PointPrompt):
     )
 
 
+def _stabilize_local_sam_bbox_mask(
+    mask: np.ndarray,
+    *,
+    left: float,
+    top: float,
+    right: float,
+    bottom: float,
+) -> np.ndarray:
+    """Keep a Magic Tweak mask local and anchored to its source bbox.
+
+    Interactive SAM masks can contain a remote positive island (or one large
+    connected region) whose global extent would corrupt an otherwise local
+    bbox refinement. Limit refinement to a half-box margin and retain the
+    connected component with the strongest support inside the original box.
+    """
+    import cv2
+
+    binary = (np.asarray(mask) > 0).astype(np.uint8, copy=False)
+    if binary.ndim != 2:
+        raise ValueError(f"sam_local_refine_mask_shape_invalid:{binary.shape}")
+    height, width = binary.shape
+    box_width = max(1.0, float(right) - float(left))
+    box_height = max(1.0, float(bottom) - float(top))
+    margin_x = max(16.0, box_width * 0.5)
+    margin_y = max(16.0, box_height * 0.5)
+    window_left = max(0, int(math.floor(float(left) - margin_x)))
+    window_top = max(0, int(math.floor(float(top) - margin_y)))
+    window_right = min(width, int(math.ceil(float(right) + margin_x)))
+    window_bottom = min(height, int(math.ceil(float(bottom) + margin_y)))
+    stabilized = np.zeros_like(binary)
+    if window_right <= window_left or window_bottom <= window_top:
+        return stabilized
+
+    window = np.ascontiguousarray(
+        binary[window_top:window_bottom, window_left:window_right]
+    )
+    component_count, component_labels, _, _ = cv2.connectedComponentsWithStats(
+        window,
+        connectivity=8,
+    )
+    if component_count <= 1:
+        return stabilized
+
+    support_left = max(window_left, int(math.floor(float(left)))) - window_left
+    support_top = max(window_top, int(math.floor(float(top)))) - window_top
+    support_right = min(window_right, int(math.ceil(float(right)))) - window_left
+    support_bottom = min(window_bottom, int(math.ceil(float(bottom)))) - window_top
+    if support_right <= support_left or support_bottom <= support_top:
+        return stabilized
+    support_labels = component_labels[
+        support_top:support_bottom,
+        support_left:support_right,
+    ]
+    support_counts = np.bincount(
+        support_labels.reshape(-1),
+        minlength=component_count,
+    )
+    support_counts[0] = 0
+    selected_label = int(np.argmax(support_counts))
+    if support_counts[selected_label] <= 0:
+        return stabilized
+
+    stabilized[window_top:window_bottom, window_left:window_right] = (
+        component_labels == selected_label
+    ).astype(np.uint8)
+    return stabilized
+
+
 def sam_bbox_auto(prompt: BboxPrompt):
     if not _active_encoder_ready():
         return SamPointAutoResponse(prediction=str(ERROR_MESSAGE), bbox=[], uuid=prompt.uuid)
@@ -118181,10 +122548,12 @@ def sam_bbox_auto(prompt: BboxPrompt):
         getattr(prompt, "sam_variant", None),
     )
     full_h, full_w = pil_img.height, pil_img.width
-    left = max(0, prompt.bbox_left)
-    top = max(0, prompt.bbox_top)
-    right = min(full_w, left + prompt.bbox_width)
-    bottom = min(full_h, top + prompt.bbox_height)
+    raw_left = float(prompt.bbox_left)
+    raw_top = float(prompt.bbox_top)
+    left = max(0.0, min(float(full_w), raw_left))
+    top = max(0.0, min(float(full_h), raw_top))
+    right = max(0.0, min(float(full_w), raw_left + float(prompt.bbox_width)))
+    bottom = max(0.0, min(float(full_h), raw_top + float(prompt.bbox_height)))
     if right <= left or bottom <= top:
         return SamPointAutoResponse(
             prediction="unknown",
@@ -118206,6 +122575,16 @@ def sam_bbox_auto(prompt: BboxPrompt):
     mask_arr = np.asarray(masks[0])
     if mask_arr.dtype != np.uint8:
         mask_arr = (mask_arr > 0).astype(np.uint8)
+    if prompt.local_refine:
+        mask_arr = _stabilize_local_sam_bbox_mask(
+            mask_arr,
+            left=left,
+            top=top,
+            right=right,
+            bottom=bottom,
+        )
+        if not np.any(mask_arr):
+            raise HTTPException(status_code=422, detail="sam_local_refine_missed_prompt")
     x_min, y_min, x_max, y_max = _mask_to_bounding_box(mask_arr)
     yolo_box = _xyxy_to_yolo_norm_list(full_w, full_h, x_min, y_min, x_max, y_max)
     gx_min_i = max(0, int(x_min))
@@ -118429,10 +122808,12 @@ def sam_bbox(prompt: BboxPrompt):
         getattr(prompt, "sam_variant", None),
     )
     full_h, full_w = pil_img.height, pil_img.width
-    left = max(0, prompt.bbox_left)
-    top = max(0, prompt.bbox_top)
-    right = min(full_w, left + prompt.bbox_width)
-    bottom = min(full_h, top + prompt.bbox_height)
+    raw_left = float(prompt.bbox_left)
+    raw_top = float(prompt.bbox_top)
+    left = max(0.0, min(float(full_w), raw_left))
+    top = max(0.0, min(float(full_h), raw_top))
+    right = max(0.0, min(float(full_w), raw_left + float(prompt.bbox_width)))
+    bottom = max(0.0, min(float(full_h), raw_top + float(prompt.bbox_height)))
     if right <= left or bottom <= top:
         return YoloBboxOutput(class_id="0", bbox=[0, 0, 0, 0], uuid=prompt.uuid)
     sub_box = np.array([left, top, right, bottom], dtype=np.float32)
@@ -118448,6 +122829,16 @@ def sam_bbox(prompt: BboxPrompt):
     mask_arr = np.asarray(masks[0])
     if mask_arr.dtype != np.uint8:
         mask_arr = (mask_arr > 0).astype(np.uint8)
+    if prompt.local_refine:
+        mask_arr = _stabilize_local_sam_bbox_mask(
+            mask_arr,
+            left=left,
+            top=top,
+            right=right,
+            bottom=bottom,
+        )
+        if not np.any(mask_arr):
+            raise HTTPException(status_code=422, detail="sam_local_refine_missed_prompt")
     x_min, y_min, x_max, y_max = _mask_to_bounding_box(mask_arr)
     yolo_box = _xyxy_to_yolo_norm_list(full_w, full_h, x_min, y_min, x_max, y_max)
     gx_min_i = max(0, int(x_min))

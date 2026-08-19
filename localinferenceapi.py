@@ -120126,6 +120126,32 @@ def _class_analysis_annotation_transaction_record(
     return rows[0]
 
 
+def _class_analysis_annotation_transaction_source_state(
+    source_kind: str,
+    source_id: str,
+) -> Dict[str, Any]:
+    """Read transaction metadata without scanning every source image."""
+
+    if source_kind == "transient":
+        session = _resolve_transient_session(source_id)
+        return {
+            "labelmap": list(session.get("classes") or []),
+            "session_revision": int(session.get("_state_revision") or 0),
+        }
+    if source_kind == "dataset":
+        entry = _resolve_dataset_entry(source_id)
+        with _dataset_annotation_mutation_lock(entry):
+            _meta_path, meta = _annotation_load_or_create_meta(entry)
+        return {
+            "labelmap": list(entry.get("classes") or []),
+            "session_revision": int(meta.get("annotation_revision") or 0),
+        }
+    raise HTTPException(
+        status_code=HTTP_400_BAD_REQUEST,
+        detail="annotation_transaction_source_kind_invalid",
+    )
+
+
 def _class_analysis_annotation_transaction_save(
     source_kind: str,
     source_id: str,
@@ -120863,7 +120889,7 @@ def commit_class_analysis_annotation_transaction(
             detail="annotation_transaction_source_required",
         )
 
-    _get_class_analysis_job(job_id)
+    job = _get_class_analysis_job(job_id)
     store = _class_analysis_annotation_entity_store()
     with _CLASS_ANALYSIS_ANNOTATION_ENTITY_LOCK:
         try:
@@ -120929,16 +120955,34 @@ def commit_class_analysis_annotation_transaction(
                 },
             )
 
-        manifest = _class_analysis_annotation_transaction_manifest(source_kind, source_id)
-        manifest_rows = manifest.get("images")
-        if not isinstance(manifest_rows, list):
-            manifest_rows = manifest.get("records")
-        rows_by_key = {
-            _class_analysis_annotation_image_key(row): row
-            for row in (manifest_rows or [])
-            if isinstance(row, dict)
-        }
-        manifest_labelmap = [str(value) for value in (manifest.get("labelmap") or [])]
+        source_state = _class_analysis_annotation_transaction_source_state(
+            source_kind,
+            source_id,
+        )
+        rows_by_key: Dict[str, Dict[str, Any]] = {}
+        for requested in records:
+            if not isinstance(requested, Mapping):
+                continue
+            image_key = _class_analysis_annotation_image_key(dict(requested))
+            if image_key in rows_by_key:
+                continue
+            rows_by_key[image_key] = _class_analysis_annotation_transaction_record(
+                source_kind,
+                source_id,
+                str(requested.get("split") or ""),
+                str(
+                    requested.get("image_relpath")
+                    or requested.get("image_name")
+                    or ""
+                ),
+            )
+        manifest_labelmap = [
+            str(value) for value in (source_state.get("labelmap") or [])
+        ] or [
+            str(value)
+            for value in (dict(getattr(job, "summary", None) or {}).get("labelmap") or [])
+        ]
+        source_session_revision = source_state.get("session_revision")
 
         if operation is None:
             planned_records: list[Dict[str, Any]] = []
@@ -121282,7 +121326,7 @@ def commit_class_analysis_annotation_transaction(
                 }
             if records_to_save:
                 save_payload = dict(payload.get("annotation_save") or {})
-                current_session_revision = manifest.get("session_revision")
+                current_session_revision = source_session_revision
                 if current_session_revision is not None:
                     save_payload["expected_session_revision"] = int(
                         current_session_revision
@@ -121306,9 +121350,9 @@ def commit_class_analysis_annotation_transaction(
                         annotation_snapshot_records[
                             _class_analysis_annotation_image_key(item)
                         ] = dict(item)
-            elif manifest.get("session_revision") is not None:
+            elif source_session_revision is not None:
                 annotation_snapshot["session_revision"] = int(
-                    manifest["session_revision"]
+                    source_session_revision
                 )
             annotation_snapshot["records"] = [
                 annotation_snapshot_records[str(planned.get("image_key") or "")]
@@ -121603,6 +121647,33 @@ def start_class_analysis_annotation_batch(job_id: str, batch_id: str):
     return _class_analysis_annotation_batch_public(batch)
 
 
+def _class_analysis_annotation_batch_conflict_items(
+    selected: list[Dict[str, Any]],
+    detail: Any,
+) -> list[Dict[str, Any]]:
+    """Locate the exact batch rows named by a deterministic conflict."""
+
+    detail_text = json.dumps(detail, sort_keys=True, default=str)
+    matched: list[Dict[str, Any]] = []
+    for item in selected:
+        record = item.get("payload")
+        if not isinstance(record, Mapping):
+            continue
+        identifiers: list[str] = []
+        try:
+            identifiers.append(_class_analysis_annotation_image_key(dict(record)))
+        except HTTPException:
+            pass
+        identifiers.extend(
+            str(action.get("point_id") or "").strip()
+            for action in (record.get("actions") or [])
+            if isinstance(action, Mapping)
+        )
+        if any(identifier and identifier in detail_text for identifier in identifiers):
+            matched.append(item)
+    return matched
+
+
 def process_class_analysis_annotation_batch(
     job_id: str, batch_id: str, payload: Dict[str, Any]
 ):
@@ -121668,6 +121739,16 @@ def process_class_analysis_annotation_batch(
         receipt = commit_class_analysis_annotation_transaction(job_id, request)
     except HTTPException as exc:
         retryable = int(exc.status_code) in {408, 425, 429} or int(exc.status_code) >= 500
+        rejected_items = selected
+        if not retryable and len(selected) > 1:
+            matched_items = _class_analysis_annotation_batch_conflict_items(
+                selected,
+                exc.detail,
+            )
+            if matched_items:
+                # Transaction validation is atomic. Settle only the row named by
+                # the conflict and leave unrelated rows pending for the next pass.
+                rejected_items = matched_items
         batch = store.settle_batch_items(
             str(batch_id),
             [
@@ -121677,13 +121758,16 @@ def process_class_analysis_annotation_batch(
                     "operation_id": operation_id,
                     "error": {"status_code": int(exc.status_code), "detail": exc.detail},
                 }
-                for item in selected
+                for item in rejected_items
             ],
             active_operation_id=operation_id,
         )
         return {
             **_class_analysis_annotation_batch_public(batch),
             "chunk_error": {"status_code": int(exc.status_code), "detail": exc.detail},
+            "chunk_conflict_sequences": [
+                int(item.get("sequence") or 0) for item in rejected_items
+            ],
         }
     complete = str(receipt.get("status") or "") == "complete"
     receipt_actions = [

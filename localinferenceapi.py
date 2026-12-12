@@ -98679,7 +98679,11 @@ def _data_ingestion_get_dinov3(model_name: str, device_name: Optional[str] = Non
     target_device = device_name or _dinov3_resolve_device_impl(device, cuda_disabled=dinov3_cuda_disabled)
     model_obj, processor_obj = _load_dinov3_backbone(resolved_model, target_device)
     if model_obj is None or processor_obj is None:
-        raise HTTPException(status_code=HTTP_500_INTERNAL_SERVER_ERROR, detail="dinov3_load_failed")
+        # Say which model and where to look; the backend log has the loader's reason
+        # (often a gated Hugging Face model that needs access or local files).
+        raise HTTPException(status_code=HTTP_500_INTERNAL_SERVER_ERROR,
+                            detail=f"dinov3_load_failed: the DINOv3 model {resolved_model} could not be loaded on {target_device}. "
+                                   "Choose a model whose files are on this server, or give the backend access to it; the backend log has the reason.")
     return model_obj, processor_obj, resolved_model, target_device
 
 

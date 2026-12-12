@@ -9182,6 +9182,9 @@ const sam3TrainState = {
             lockHolder: () => annotationLockHolderLabel(annotationSourceState.lock, "another editor"),
             busy: () => Boolean(dqeWorkspaceSwitch?.isBusy() || dqeWorkspaceBusy || annotationSourceResumeInFlight),
             takeOver: () => forceTakeoverAnnotationLock(),
+            // Save label edits not yet autosaved, before the bar leaves the page.
+            saveNow: () => (isAnnotationDatasetModeActive() && !annotationSourceState.readOnly
+                ? flushAnnotationSnapshot({ manual: false }) : Promise.resolve(true)),
             releaseLock() {
                 const base = getAnnotationBasePath(), sessionId = annotationSourceState.lockSessionId;
                 if (!isAnnotationDatasetModeActive() || annotationSourceState.readOnly || !base || !sessionId) return;

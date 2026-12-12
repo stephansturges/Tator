@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from services.hosted.config import RFDETR_CLASSES, ModelRegistry, file_digest, model_uses_manifest, validate_model_id, validate_model_member
 from services.hosted.analysis import CanonicalAnalysis
-from services.hosted.artifacts import ArtifactError, ArtifactRef
+from services.hosted.artifacts import ArtifactError, ArtifactRef, fsync_directory
 from services.hosted.job_authority import HeavyJobAuthority
 from services.hosted.media import HostedMedia
 from services.hosted.caption_jobs import CaptionJobRequest, CaptionJobCommand
@@ -1594,9 +1594,10 @@ class ToolController:
                     candidate_manifest = candidates["manifest"]
                     for image in candidate_manifest["images"]:
                         view = self.media.resolve(image["media_hash"])
-                        ref = self.artifacts.pin(self.media.reference(view), directory)
+                        ref = self.artifacts.pin(self.media.reference(view), directory, sync=False)
                         image["working_media"] = view
                         image["media_path"] = str(directory / ref.sha256)
+                    fsync_directory(directory)
                     candidate_path = directory / "incoming-candidates.json"
                     with candidate_path.open("x", encoding="utf-8") as stream:
                         json.dump(candidate_manifest, stream, allow_nan=False, sort_keys=True, separators=(",", ":"))
@@ -1664,10 +1665,12 @@ class ToolController:
                 # link or reference commit and hash outside it, so image
                 # loading elsewhere never waits for a dataset to be prepared.
                 view = self.media.resolve(image["media_hash"])
-                ref = self.artifacts.pin(self.media.reference(view), directory)
+                # One directory sync after the loop instead of one per image.
+                ref = self.artifacts.pin(self.media.reference(view), directory, sync=False)
                 image["working_media"] = view
                 image["media_path"] = str(directory / ref.sha256)
                 admission["done"] = index
+            fsync_directory(directory)
             self._admission_check(admission)
             admission["phase"] = "starting"
             manifest = directory / "canonical-snapshot.json"

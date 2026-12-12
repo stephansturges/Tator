@@ -250,8 +250,13 @@ class ArtifactStore:
         with open_regular(Path(source)) as stream:
             return self.put_stream(stream, **kwargs)
 
-    def pin(self, reference: ArtifactRef | str, directory: str | Path) -> ArtifactRef:
-        """Create a hard-link pin in a private, caller-owned staging directory."""
+    def pin(self, reference: ArtifactRef | str, directory: str | Path, *, sync: bool = True) -> ArtifactRef:
+        """Create a hard-link pin in a private, caller-owned staging directory.
+
+        A caller that pins many blobs into one directory passes ``sync=False``
+        and syncs the directory once when it is done: one sync per image made
+        preparing a large dataset take many minutes.
+        """
         directory = Path(directory)
         if not stat.S_ISDIR(directory.lstat().st_mode):
             raise ArtifactError("Pin destination is not a real directory.")
@@ -276,7 +281,8 @@ class ArtifactStore:
                     actual, size = hash_stream(existing)
                 if (actual, size) != (checked.sha256, checked.size_bytes):
                     raise ArtifactError("Existing pin does not match its artifact.")
-        fsync_directory(directory)
+        if sync:
+            fsync_directory(directory)
         return checked
 
     def link_to(self, reference: ArtifactRef | str, target: str | Path) -> ArtifactRef:

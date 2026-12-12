@@ -558,7 +558,8 @@ takes work from another person: when someone else is editing, the canvas names
 them when it can (otherwise "someone else") and stays view-only. The tab that
 was taken over says the image continued in another tab of yours; edits made
 there afterwards stay in that tab only. If the editing reservation expires
-while you are signed in, use **Reconnect editing**. When the session ends, the
+while you are signed in, use **Reconnect editing**. A session lasts 12 hours
+from sign-in; activity does not extend it. When the session ends, the
 canvas offers **Sign in again**: it keeps the unsent draft in this tab, opens the
 sign-in page without a leave-page warning and, after you sign in, opens the same
 image again, where the draft is recovered (described below).

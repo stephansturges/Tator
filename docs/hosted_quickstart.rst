@@ -20,7 +20,8 @@ Administrator: the first day
    per line**, then **Create dataset**. Classes can be added later through
    **Classes**.
 3. Open **People** and use **Add person** for each annotator. Give them the
-   one-time invitation link, or set a password with **Set password**.
+   one-time invitation link (valid for 24 hours; a password reset link for one
+   hour), or set a password with **Set password**.
 4. Open **Incoming** and choose **Add images**, or work with the images an
    import already placed there. Existing YOLO labels can accompany the images.
 5. In Incoming, select **Not assigned** images (checkboxes, Shift-click, drag a
@@ -68,7 +69,8 @@ Annotator: your first hour
    Its boxes are kept, but **Annotations checked** is cleared: correct it, tick
    it again and submit again. **Submitted work · all datasets** in the workspace
    shows where your images are.
-10. When your session ends, the canvas offers **Sign in again**. Your unsent
+10. A session lasts 12 hours from sign-in. When it ends, the canvas offers
+    **Sign in again**. Your unsent
     edits stay in the tab and you return to the same image. If a reload finds
     unsaved edits that cannot be saved at once, use **Recover my draft**.
 

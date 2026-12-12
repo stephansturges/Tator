@@ -1,6 +1,176 @@
 Release notes
 =============
 
+2026-12-12: speed, scale, a new look and a deploy script
+--------------------------------------------------------
+
+.. warning::
+
+   **This release has not run on a CUDA server.** It was exercised on a
+   development Mac: the automated tests, scripted browser walks against
+   disposable instances, real SAM1 on an Apple GPU, small real training runs,
+   and a full-size rehearsal on a copy of a production database of 31,000
+   images together with 13,000 of its images. Native SAM3, GPU placement,
+   RF-DETR and training on a CUDA device were checked by reading only. The
+   deploy script makes a database backup before it switches; keep the previous
+   release for rollback and check the main workflows yourself after updating.
+
+It follows ``f908644``.
+
+Look
+~~~~
+
+* The workspace, the canvas, the tranche pages, the workbench and the pruning
+  page share one look: a dark ground with sand text by default, a light
+  variant, and Pip-Boy as before. Corners are nearly square, rules are
+  hairlines, the one main action of a view is filled, destructive buttons are
+  outlined in red and disabled buttons are dashed. Text, muted text, links and
+  placeholders measure at least 4.5:1 against their ground in both variants.
+* The page opens in the dark variant whatever the operating system prefers; a
+  choice made earlier is kept. The theme button works as before.
+* The two typefaces are served by the server itself (``/fonts/``); nothing is
+  fetched from another site.
+
+Annotation canvas
+~~~~~~~~~~~~~~~~~
+
+* Submit and next, Approve and next and Return no longer reload the page.
+  The next image is painted from bytes and a record read ahead of time, and
+  editing opens as soon as the server grants the image. Measured in a browser
+  with network delay added (40 ms round trip): Next painted in about 20 ms
+  instead of 160 ms, Submit and next in 150 ms instead of 950 ms, Approve and
+  next in 100 ms instead of 1.8 s. On a copy of a 13,000-image dataset a step
+  took a median 110 ms.
+* A canvas left open for hours stays light: only the last four images stay
+  decoded, and an idle canvas uses about 3% of a processor core instead of 47%.
+* Classes 2 to 10 have the keys ``2`` to ``9`` and ``0`` unless you set your
+  own (``1`` keeps its existing meaning). ``C`` ticks **Annotations checked**,
+  so an image can be finished with the keyboard alone.
+* After a reload with unsaved edits the draft is restored at once when that is
+  safe. When the session ends, **Sign in again** returns to the same image.
+* From 1100 pixels wide the panel sits beside the image.
+* A tool that cannot run says why in one line instead of showing controls.
+* Direct assignments are named after their date and size instead of an
+  internal identifier.
+
+Assistance models
+~~~~~~~~~~~~~~~~~
+
+* Each person's worker holds one SAM network. Preloading the next image no
+  longer builds a second one, and stepping quickly no longer restarts the
+  worker. With real SAM1: a first box took 0.7-0.8 s with the image preloaded
+  and 3.1 s without; box, point and multi-point prompts on one image reuse
+  the same features.
+* At most five workers per GPU are loaded (``runtime.max_workers``); the least
+  recently used idle one makes room, otherwise the request waits and says so.
+  With ``user_sam.device: "cuda"`` workers are spread over the GPUs.
+* A crashed worker restarts after a pause that grows from 2 s to 60 s.
+  Changing dataset or class links no longer reloads models. After an
+  administrator job the open image is preloaded again.
+* The status line asks the server only while something is changing.
+
+Server under load
+~~~~~~~~~~~~~~~~~
+
+* Showing an image no longer takes the lock shared with uploads, backups and
+  job preparation. With 20 simulated annotators and an administrator on 5,000
+  images: 135 requests per second instead of 75, the slowest 5% of image
+  requests 0.44 s instead of 6.1 s, the longest wait for that lock 0.45 s
+  instead of 20 s.
+* Database connections are reused. On the copy of the production database a
+  grid page took 11 ms instead of 78 ms, the tool status 6 ms instead of 158 ms
+  and a dataset's details 3 ms instead of 73 ms (and no longer 4 to 6 s on the
+  first request after a start).
+* A maintenance thread checkpoints the database, removes expired sessions and
+  leftover files, and keeps a disk reserve: see `Running for months
+  <hosted_operations.rst>`_. ``/health`` reports ``ok``, ``degraded`` or
+  ``unavailable``. Replies larger than 1 KiB are compressed.
+* Thumbnails of imported images are made in the background after a start.
+* Preparing a server job on a large dataset no longer syncs its folder once
+  per image.
+* Exports store images without compressing them again, write the archive once
+  and start downloading at once with a known size.
+
+Admin workspace and workbench
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* Every administrator function and all fifteen tool entries were walked in a
+  browser; none was unreachable.
+* The workspace loads people, counts and filters alongside the grid.
+* On a tranche page a selection made while the page refreshes is no longer
+  lost, and tranche history reads a change of annotator as one line.
+* Workbench: the last edits are saved before leaving, new copies open without
+  a retry, older copies leave the dataset lists, Tab skips closed dialogs, and
+  a dataset can be deleted after an autosave.
+* A finished **Train class predictor** job shows its score per class and
+  offers **Install as class predictor**, then **Set as this dataset's class
+  predictor…**. Choosing it stays a manual step.
+
+Algorithms
+~~~~~~~~~~
+
+* Cache and profile identities no longer change between restarts on Python
+  3.10, where SALAD profiles and pruning descriptor caches could miss and be
+  computed again.
+* Incoming diversity compares in blocks: no candidates-by-references matrix
+  is held in memory. Selections are unchanged.
+* A pruning plan no longer stops when a box matches exactly at the threshold,
+  and the split warning counts a removed image whose witness is in another
+  split.
+* The example configuration holds complete ``dqe``, ``pruning`` and
+  ``ingestion`` tasks, and a missing or changed model file is refused in words
+  when a job starts.
+
+Deployment
+~~~~~~~~~~
+
+* ``deployment/hosted/build_release.sh`` builds a release from one commit;
+  ``deployment/hosted/deploy.sh`` checks the server, backs up the database,
+  switches the release, restarts both services, checks them and switches back
+  if a check fails. ``tools/hosted_apply_selection.py`` archives and splits a
+  dataset from a list and can undo it. See `Deploying and updating
+  <hosted_deployment.rst>`_.
+* A daily backup timer is included.
+
+Updating
+~~~~~~~~
+
+* Restart the hosted and workbench services together (the deploy script does).
+* The first start makes the missing thumbnails in the background
+  (``TATOR_HOSTED_THUMBNAIL_WARMUP=0`` turns that off).
+* SALAD heads and pruning descriptor caches are computed once more, because
+  their identities are now stable.
+* New automatic removals: recovery backup downloads after seven days, prepared
+  export archives after fourteen days, heavy-job workspaces after three idle
+  days. Each has a setting in `Running for months <hosted_operations.rst>`_.
+* Class predictor training needs a ``clip`` cache input in its task, or
+  internet access for the first download.
+
+Automated checks run
+~~~~~~~~~~~~~~~~~~~~
+
+* Hosted test suite: 450 passed, 1 skipped, also under Python 3.10 with the
+  server's library versions.
+* Hosted browser tests: 51 passed.
+* The legacy suites ``test_labeling_panel_layout_contract`` and
+  ``test_dataset_linked_annotation_flows`` pass again (152 and 156); their
+  failures were outdated tests, apart from the workbench delete fixed here.
+
+Known limits
+~~~~~~~~~~~~
+
+* Workers are still one per person. Twenty active people on two GPUs means
+  about ten loaded workers and a reload after each eviction.
+* Every assistance click saves the image first.
+* Class 1 has no default key.
+* Preparing the export of a 13,000-image dataset takes several minutes in one
+  request.
+* The first pruning plan of a large dataset is slow (about a minute for 600
+  images in a small run); later plans are fast.
+* Auto Class always proposes a dataset class, also on empty ground.
+* Below 1100 pixels wide the panel still covers part of the image.
+* The admin workspace has no low-disk banner; ``/health`` has the data.
+
 2026-11-15: class retirement
 ----------------------------
 
@@ -97,7 +267,7 @@ Known limits
 
    **This release is untested on a server.** Fifty user scenarios were walked
    in a browser against disposable instances with test data on a development
-   Mac. SAM1, the WALDO class predictor and the WALDO40 YOLO model ran for
+   Mac. SAM1, a class predictor and a YOLO model ran for
    real there; native SAM3, Qwen text generation and paid providers were
    stand-ins. Nothing was run on the CUDA server or with the production
    datasets. Keep the previous release available for rollback and check the

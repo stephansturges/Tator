@@ -2671,7 +2671,7 @@
                             <div>
                                 <label for="trainTestSize">Test Size</label>
                                 <input type="number" id="trainTestSize" min="0" max="0.9" step="0.05" value="0.2" />
-                                <div class="training-help">Fraction reserved for evaluation. Training first tries a source-image group split, falls back to stratified object split when needed, and uses all samples when set to 0.</div>
+                                <div class="training-help">Fraction reserved for evaluation. Training first tries a source-image group split, falls back to stratified object split when needed, and uses all samples when set to 0. The reported accuracy is measured on the held-out crops; at 0 it is measured on the training crops and overstates real accuracy.</div>
                             </div>
                             <div>
                                 <label for="trainRandomSeed">Seed</label>

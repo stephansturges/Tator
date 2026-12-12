@@ -21802,7 +21802,7 @@ async function cancelRfDetrTrainingJobRequest() {
                 const summaryLines = [
                     `Model: ${escapeHtml(art.model_path)}`,
                     `Labelmap: ${escapeHtml(art.labelmap_path)}`,
-                    `Accuracy: ${accuracyPct}`,
+                    `Accuracy (on held-out test crops; on training crops when Test Size is 0): ${accuracyPct}`,
                     `Train samples: ${art.samples_train}`,
                     `Test samples: ${art.samples_test}`,
                     `Classes trained: ${art.classes_seen}`,

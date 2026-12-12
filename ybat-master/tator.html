@@ -1565,7 +1565,7 @@
                                 </select><small id="classSplitProjectionHint">UMAP emphasizes local neighborhoods; PCA gives a stable global view.</small></label></div>
                       <details class="class-split-tune" id="classSplitProjectionTuning"><summary>Map tuning</summary>
                         <div class="class-split-tune__grid">
-                          <label class="class-split-field" for="classSplitProjectionNeighborK"><span>UMAP neighbors</span><input type="number" id="classSplitProjectionNeighborK" min="0" max="5000" value="10" /></label>
+                          <label class="class-split-field" for="classSplitProjectionNeighborK" title="Neighbors UMAP uses to draw the map, limited to 2 up to the number of objects minus one. A new analysis sends the value in this box: 10 unless you change it (the server default of 50 applies only when a request leaves it out). Loading a saved run shows the value that run used. 0 currently draws with 50 neighbors, although the run summary reports all objects minus one. Changes the map only, never the review scores."><span>UMAP neighbors</span><input type="number" id="classSplitProjectionNeighborK" min="0" max="5000" value="10" /></label>
                           <label class="class-split-field" for="classSplitProjectionMinDist"><span>UMAP minimum distance</span><input type="number" id="classSplitProjectionMinDist" min="0" max="0.99" step="0.01" value="0.08" /></label>
                           <label class="class-split-field" for="classSplitProjectionMetric"><span>Distance metric</span><select id="classSplitProjectionMetric">
                                     <option value="cosine" selected>cosine</option>
@@ -1838,7 +1838,7 @@
                                             <input type="number" id="classSplitClusterMinSize" min="0" value="0" title="0 lets the backend choose based on sensitivity and class size." />
                                         </div>
                                         <div class="class-split-cluster-controls__field">
-                                            <label for="classSplitClusterUmapNeighbors">Island neighbors<span class="help-icon" title="UMAP-island mode only. Lower values find smaller local tails; higher values merge toward broader structure.">?</span></label>
+                                            <label for="classSplitClusterUmapNeighbors">Island neighbors<span class="help-icon" title="UMAP-island mode only. Neighbors for the per-class UMAP, 15 by default, limited to 2 up to the class&#39;s objects minus one; 0 uses all of them minus one. Lower values find smaller local tails; higher values merge toward broader structure.">?</span></label>
                                             <input type="number" id="classSplitClusterUmapNeighbors" min="0" max="5000" value="15" />
                                         </div>
                                         <div class="class-split-cluster-controls__field">

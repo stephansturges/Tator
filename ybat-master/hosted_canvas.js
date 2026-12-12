@@ -373,6 +373,8 @@
         options.signal?.throwIfAborted();
         const request = await api("/api/hosted/tools/request", captured);
         activeTools.set(request.id, { ...request, operation });
+        // The status line follows a tool in use closely, and rests otherwise.
+        if (!readOnly) window.dispatchEvent(new Event("tator:hosted-tool-activity"));
         const cancel = () => api(`/api/hosted/tools/requests/${request.id}/cancel`, {}).catch(() => {});
         options.signal?.addEventListener("abort", cancel, { once: true });
         try {

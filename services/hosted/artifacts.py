@@ -183,6 +183,14 @@ class ArtifactStore:
                 stream.seek(0)
             yield stream
 
+    def contains(self, reference: ArtifactRef) -> bool:
+        """Whether a stored object of this size exists (no hashing)."""
+        try:
+            facts = self._path(reference.sha256).lstat()
+        except FileNotFoundError:
+            return False
+        return stat.S_ISREG(facts.st_mode) and facts.st_size == reference.size_bytes
+
     def verify(self, reference: ArtifactRef | str) -> ArtifactRef:
         digest = reference.sha256 if isinstance(reference, ArtifactRef) else validate_digest(reference)
         with self.open(reference) as stream:
@@ -247,18 +255,29 @@ class ArtifactStore:
         directory = Path(directory)
         if not stat.S_ISDIR(directory.lstat().st_mode):
             raise ArtifactError("Pin destination is not a real directory.")
-        with self.exclusive():
-            checked = self.verify(reference)
-            target = directory / checked.sha256
-            try:
-                os.link(self._path(checked.sha256), target, follow_symlinks=False)
-            except FileExistsError:
+        digest = reference.sha256 if isinstance(reference, ArtifactRef) else validate_digest(reference)
+        # Hash before taking the shared lock: a multi-gigabyte model or a
+        # dataset admission must not stall every other user's upload or
+        # approval. Blobs are immutable and content-addressed, so the inode
+        # verified here is the one linked below; if it was collected and
+        # stored again in between, the new link is verified on its own.
+        with self.open(reference) as stream:
+            facts = os.fstat(stream.fileno())
+            checked = ArtifactRef(digest, facts.st_size)
+            target = directory / digest
+            with self.exclusive():
+                try:
+                    os.link(self._path(digest), target, follow_symlinks=False)
+                except FileExistsError:
+                    pass
+            pinned = target.lstat()
+            if (pinned.st_dev, pinned.st_ino) != (facts.st_dev, facts.st_ino):
                 with open_regular(target) as existing:
-                    digest, size = hash_stream(existing)
-                if (digest, size) != (checked.sha256, checked.size_bytes):
+                    actual, size = hash_stream(existing)
+                if (actual, size) != (checked.sha256, checked.size_bytes):
                     raise ArtifactError("Existing pin does not match its artifact.")
-            fsync_directory(directory)
-            return checked
+        fsync_directory(directory)
+        return checked
 
     def link_to(self, reference: ArtifactRef | str, target: str | Path) -> ArtifactRef:
         """Hard-link one verified immutable blob to a new, absent named path.
@@ -270,10 +289,21 @@ class ArtifactStore:
         parent = target.parent
         if not stat.S_ISDIR(parent.lstat().st_mode):
             raise ArtifactError("Link destination is not a real directory.")
-        with self.exclusive():
-            checked = self.verify(reference)
-            os.link(self._path(checked.sha256), target, follow_symlinks=False)
-            return checked
+        digest = reference.sha256 if isinstance(reference, ArtifactRef) else validate_digest(reference)
+        # Verified outside the shared lock, as in pin(); the link must name
+        # the verified inode or it is removed again.
+        with self.open(reference) as stream:
+            facts = os.fstat(stream.fileno())
+            with self.exclusive():
+                os.link(self._path(digest), target, follow_symlinks=False)
+            linked = target.lstat()
+            if (linked.st_dev, linked.st_ino) != (facts.st_dev, facts.st_ino):
+                with open_regular(target) as existing:
+                    actual, size = hash_stream(existing)
+                if (actual, size) != (digest, facts.st_size):
+                    target.unlink()
+                    raise ArtifactError("Artifact hash or size mismatch.")
+        return ArtifactRef(digest, facts.st_size)
 
     def delete_unreferenced(self, digest: str, *, is_referenced: Callable[[str], bool]) -> bool:
         """Low-level GC primitive; caller must also enforce purge/retention policy.

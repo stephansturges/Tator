@@ -5184,10 +5184,10 @@
                         </div>
                         <div class="active-field active-fallback">
                             <h3>Fallback: Dilate Crop on Low Confidence</h3>
-                            <p class="active-help">When Auto Class is on, CLIP may occasionally return a low-confidence score for a rough bbox. Enable this fallback to automatically enlarge (dilate) the crop and retry the prediction before surfacing an error.</p>
+                            <p class="active-help">Not in effect: the browser sends these settings with SAM box requests, but the server does not read them, so low-confidence crops are never enlarged or retried.</p>
                             <label class="active-inline">
                                 <input type="checkbox" id="useFallbackDilate" name="useFallbackDilate" />
-                                Turn on fallback dilation when CLIP probability is below the threshold.
+                                Send fallback dilation settings (currently ignored by the server).
                             </label>
                             <div class="fallback-options">
                                 <label for="minProba">Min CLIP confidence (0–1)</label>
@@ -5195,7 +5195,7 @@
                                 <label for="dilateRatio">Dilate ratio</label>
                                 <input type="number" id="dilateRatio" name="dilateRatio" min="0" max="1" step="0.05" value="0.10" />
                             </div>
-                            <p class="active-help">Example: a 0.55 threshold + 0.10 ratio expands each low-confidence bbox by 10% in every direction before rerunning CLIP. Leave disabled if you prefer to review low-confidence crops manually.</p>
+                            <p class="active-help">Intended use: a 0.55 threshold and 0.10 ratio would expand each low-confidence box by 10% on every side and classify it again. This retry is not implemented on the server.</p>
                         </div>
                         <div class="active-buttons">
                             <button type="button" class="training-button" id="activateLatestModelBtn" disabled>Activate Latest Training Run</button>

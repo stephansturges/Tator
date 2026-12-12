@@ -157,18 +157,25 @@
     }
     async function poll() {
         const id = datasetId(), current = epoch;
-        if (!id || !user() || pendingPoll || document.hidden) return;
+        // Nothing to update where the status line is not shown (the administrator's workspace).
+        if (!id || !user() || pendingPoll || document.hidden || !stateLabel || stateLabel.hidden) return;
         pendingPoll = true;
         try {
             const value = await api(`/tools/state?dataset_id=${encodeURIComponent(id)}`);
             if (current !== epoch || datasetId() !== id) return;
+            // Something is on its way while the server is not simply available or this person's tools are loading or working.
+            settled = value.phase === "available" && !["loading", "busy"].includes(value.user?.state) && !(value.user?.queued > 0);
             const phase = { pausing: "Pausing assistance for administrator compute", draining: "Finishing active tools before administrator compute", unloading: "Unloading assistance for administrator compute", heavy: "Assistance paused for administrator compute", restoring: "Reloading your annotation tools", failed: "Assistance recovery failed; an administrator needs to check the runtime", closed: "Annotation assistance is offline" }[value.phase];
             stateLabel.textContent = phase ? `${phase}. You can still annotate and save manually.` : ({ loading: "Loading your annotation tools…", busy: "Your annotation tool is working…", unloaded: "Tools load when you first use them", ready: "Annotation tools ready", failed: "A tool failed to load. Open Tools for its settings." }[value.user.state] || "Annotation tools available");
             const configured = Object.values(value.capabilities || {}).some((item) => item.configured);
             if (!configured && value.phase === "available") stateLabel.textContent = "No assistance models configured · manual annotation is available";
             if (canvas()) {
                 canvas().setToolsState(value);
+                // The catalog is read again only when what it describes changed.
+                const described = JSON.stringify([id, value.phase, value.capabilities, value.sam, value.detector, value.classifier, value.edr, value.qwen]);
+                if (described === lastDescribed) return;
                 const catalog = await api(`/tools/catalog?dataset_id=${encodeURIComponent(id)}`);
+                if (current === epoch && datasetId() === id) lastDescribed = described;
                 // Only a saved choice that cannot run here is an alarm; no installed SAM model is not.
                 if (current === epoch && datasetId() === id) { window.TatorHostedCanvas?.configureTools(catalog, value); if (catalog.sam?.available === false && catalog.sam?.model_id && !phase) stateLabel.textContent = "Your saved SAM model is unavailable here. Open Tools & models to choose a compatible model."; }
             }
@@ -197,5 +204,15 @@
     window.addEventListener("tator:hosted-canvas", mount);
     window.addEventListener("tator:hosted-session", () => { epoch++; dialog?.close(); content?.replaceChildren(); if (stateLabel) stateLabel.textContent = ""; mount(); });
     window.addEventListener("DOMContentLoaded", mount);
-    setInterval(poll, 5000);
+    // Ask every 5 s only while something is changing or a tool was just used; otherwise twice a minute.
+    let settled = false, lastDescribed = "", pollTimer = null, activeUntil = 0;
+    function schedule() {
+        clearTimeout(pollTimer);
+        pollTimer = setTimeout(async () => { try { await poll(); } finally { schedule(); } }, settled && Date.now() > activeUntil ? 30000 : 5000);
+    }
+    function pollSoon() { activeUntil = Date.now() + 60000; settled = false; poll().finally(schedule); }
+    window.addEventListener("tator:hosted-tool-activity", pollSoon);
+    window.addEventListener("tator:hosted-session", () => { lastDescribed = ""; settled = false; });
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) poll().finally(schedule); });
+    schedule();
 })();

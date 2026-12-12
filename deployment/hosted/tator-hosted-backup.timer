@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Tator hosted encrypted recovery backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=30min
+# Run at the next start if the machine was off at the scheduled time.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

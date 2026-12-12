@@ -203,10 +203,13 @@ Health and readiness
 --------------------
 
 ``GET /health`` is unauthenticated and returns
-``{"status":"ok","mode":"hosted"}``. Check it through both loopback and the
-configured HTTPS address; a loopback request needs the configured Host header
-as shown above. It proves the control application responds, not
-that models, encryption or a provider are usable. There is no ``/ready`` route.
+``{"status":"ok","mode":"hosted"}``: ``degraded`` when the state disk is low,
+``unavailable`` with HTTP 503 when the database cannot be read (details for a
+signed-in administrator are described in :doc:`hosted_operations`). Check it
+through both loopback and the configured HTTPS address; a loopback request
+needs the configured Host header as shown above. It proves the control
+application and its database respond, not that models, encryption or a
+provider are usable. There is no ``/ready`` route.
 
 After signing in through HTTPS:
 

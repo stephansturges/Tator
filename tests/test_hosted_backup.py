@@ -308,6 +308,18 @@ def test_encryption_failure_cleans_pins_and_never_publishes_plaintext(state, tmp
     assert not list(tmp_path.glob(".tator-output-*"))
 
 
+def test_scheduled_cli_retention_removes_only_its_own_older_archives(tmp_path):
+    from tools.hosted_recovery import prune_scheduled
+    names = [f"tator-hosted-2031010{day}T033000Z.age" for day in range(1, 6)]
+    for name in names + ["tator-hosted-manual.age", "notes.txt"]:
+        (tmp_path / name).write_bytes(b"archive")
+    (tmp_path / "tator-hosted-20301230T033000Z.age").symlink_to(tmp_path / "notes.txt")
+    removed = prune_scheduled(tmp_path, 2, tmp_path / names[-1])
+    assert removed == names[:3]
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        names[3:] + ["tator-hosted-manual.age", "notes.txt", "tator-hosted-20301230T033000Z.age"])
+
+
 def test_age_is_required_without_plaintext_fallback(state, tmp_path):
     with pytest.raises(BackupError, match="age is required"):
         make_backup(state, tmp_path, age=AgeTool(str(tmp_path / "missing-age")))

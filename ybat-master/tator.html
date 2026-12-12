@@ -1669,7 +1669,7 @@
                                     <option value="full">Maximum fidelity / use available RAM</option>
                                     <option value="budgeted">Memory-limited / set a RAM target</option>
                                 </select></label>
-                        <label class="class-split-toggle class-split-toggle--compact" id="classSplitQualityMemoryOverrideField" for="classSplitQualityMemoryOverride"><input type="checkbox" id="classSplitQualityMemoryOverride" /><span><strong>Set a custom Automatic-mode RAM target</strong><small>When off, Automatic derives a safe target from currently available backend memory.</small></span></label>
+                        <label class="class-split-toggle class-split-toggle--compact" id="classSplitQualityMemoryOverrideField" for="classSplitQualityMemoryOverride"><input type="checkbox" id="classSplitQualityMemoryOverride" /><span><strong>Set a custom Automatic-mode RAM target</strong><small>When off, Automatic targets half of the backend's available RAM, at least 1 GiB and at most 32 GiB.</small></span></label>
                         <label class="class-split-field" id="classSplitQualityMemoryBudgetField" for="classSplitQualityMemoryBudget" hidden><span>Analysis memory target (GiB)</span><input type="number" id="classSplitQualityMemoryBudget" min="1" max="256" step="1" value="8" disabled /><small>Editable in Memory-limited mode, or when a custom Automatic target is enabled. Loaded models and input images use additional memory.</small></label>
                       </div>
                     </div>

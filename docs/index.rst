@@ -25,6 +25,8 @@ Operate a hosted server
 
 Read these in order for a new installation:
 
+0. `Quick start <hosted_quickstart.rst>`_: the shortest path from a fresh server
+   to a first working dataset.
 1. `Deployment and updates <hosted_deployment.rst>`_: runtime requirements,
    administrator bootstrap, HTTPS, service configuration and acceptance checks.
 2. `Migration <hosted_migration.rst>`_: inventory and copy a legacy YOLO dataset,
@@ -33,6 +35,9 @@ Read these in order for a new installation:
    policy, encrypted installation backups and restore rehearsal.
 4. `Models and compute <hosted_runtime.rst>`_: installed model definitions,
    dataset detector settings, private user workers, queues and provider billing.
+5. `Configuration reference <hosted_configuration.rst>`_: every environment
+   variable the server, the deploy script and the backup units read, with
+   defaults and whether a change needs a restart.
 
 `Release notes <hosted_release_notes.rst>`_ list what each release changed and
 how far it was tested.

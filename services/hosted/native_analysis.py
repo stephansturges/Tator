@@ -68,7 +68,7 @@ def _failure_reason(error: BaseException) -> str | None:
     if detail is None and text.startswith("native job "):
         # _wait: "native job failed: <native error code>"
         detail = text.partition(": ")[2].strip()
-        if detail.endswith("_load_failed"):
+        if detail.split(":", 1)[0].endswith("_load_failed"):  # "<model>_load_failed[: reason]"
             return "model_unavailable"
     if isinstance(detail, str) and detail in ENGINE_FAILURES:
         return detail

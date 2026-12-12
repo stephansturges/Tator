@@ -145,7 +145,10 @@ background images. Applying the same copy again only applies edits made since
 the last apply.
 
 Only box labels come back. Captions, text labels, new images, pruning results
-and trained models stay in the workbench. A pruning review can be exported
+and trained models stay in the workbench (the operator can install a trained
+YOLO detector or class predictor for hosted use through the model
+configuration; see "Models trained in the workbench" in
+``hosted_runtime.rst``). A pruning review can be exported
 from the workbench as before. Bring new images into the hosted dataset through
 **Incoming**.
 

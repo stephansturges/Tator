@@ -32,7 +32,9 @@ from utils.run_split import RUN_VALIDATION_SHARE, choose_run_split
 
 
 OPERATIONS = {"statistics", "dqe", "dqe_review", "pruning", "ingestion", "salad_training", "caption_export", "yolo_training", "sam3_training", "rfdetr_training", "qwen_training", "clip_training"}
-NAMESPACES = {"dqe_cache": "class_analysis/cache", "dqe_parent": "class_analysis/review_parent", "pruning_cache": "class_analysis/pruning/cache", "salad_heads": "salad_heads", "huggingface": "home/huggingface", "models": "models", "classifier_cache": "clip_cache"}
+NAMESPACES = {"dqe_cache": "class_analysis/cache", "dqe_parent": "class_analysis/review_parent", "pruning_cache": "class_analysis/pruning/cache", "salad_heads": "salad_heads", "huggingface": "home/huggingface", "models": "models", "classifier_cache": "clip_cache",
+              # CLIP backbones (e.g. ViT-B-32.pt) where clip.load looks in the child's private HOME.
+              "clip": "home/.cache/clip"}
 SOURCE_KEYS = {"dataset_id", "dataset_root", "source_mode", "annotation_source", "workspace_dir", "workspace_manifest", "workspace_manifest_path", "session_id", "snapshot_id", "output_dir", "experiment_log_dir", "base_weights", "pretrain_weights", "staged_temp_dir", "random_split", "images_path", "labels_path", "model_output", "labelmap_output", "input_labelmap", "device", "progress_cb", "metrics_cb", "should_cancel"}
 SOURCE_KEYS |= {'candidate_image_ids', 'candidate_uploads', 'reference_uploads', 'train_uploads', 'reference_source',
                 'reference_snapshot_id', 'reference_dataset_id', 'reference_dataset_kind', 'reference_session_id',
@@ -473,17 +475,31 @@ def _run_classifier(request, manifest, dataset, directory):
     (inputs / "images").mkdir(parents=True)
     (inputs / "labels").mkdir()
     outputs.mkdir()
+    def place(source, target):
+        # The trainer only reads its inputs; a hard link avoids copying every image.
+        try:
+            os.link(source, target)
+        except OSError:
+            shutil.copy2(source, target)
     for split in ("train", "val"):
         for image in (dataset / split / "images").iterdir():
-            shutil.copy2(image, inputs / "images" / image.name)
-            shutil.copy2(dataset / split / "labels" / (image.stem + ".txt"), inputs / "labels" / (image.stem + ".txt"))
+            place(image, inputs / "images" / image.name)
+            place(dataset / split / "labels" / (image.stem + ".txt"), inputs / "labels" / (image.stem + ".txt"))
     # This module exists only in the disposable child process. A supplied split
     # is authoritative; the native trainer's fallback may not move crop samples.
     clip_training._split_train_test_indices = _classifier_split(membership)
     artifacts = clip_training.train_clip_from_yolo(str(inputs / "images"), str(inputs / "labels"),
         str(outputs / "classifier.pkl"), str(outputs / "labelmap.pkl"),
         input_labelmap=str(dataset / "labelmap.txt"), device=request["device"], **request["parameters"])
-    return {"artifacts": asdict(artifacts), "sample_split": "canonical_train_val", "held_out_test_images": sum(value == "test" for value in membership.values())}
+    # The working copy of the inputs is not part of the result.
+    shutil.rmtree(inputs)
+    # The head's classes in plain JSON, read here from the file this process just
+    # wrote, so installing the head never has to unpickle anything in the server.
+    import joblib
+    classes = [str(name) for name in joblib.load(outputs / "labelmap.pkl")]
+    _write_json(outputs / "classes.json", {"classes": classes, "background_classes": list(artifacts.background_classes)})
+    return {"artifacts": asdict(artifacts), "head_classes": classes, "sample_split": "canonical_train_val",
+            "held_out_test_images": sum(value == "test" for value in membership.values())}
 
 
 def _stage_sam3_sources(directory):

@@ -150,7 +150,8 @@
         const candidates = app.selectedImages.filter(image => image.dataset_id === datasetId && image.state === "unassigned");
         if (!options.length) controls.append(node("p", "This server has no configured runtime for this task yet. Saved results remain available below."));
         else {
-            const recipe = field(controls, "Compute task", select(options.map(([id, value]) => [id, value.label || value.operation])));
+            // A task configured without a label is named by its operation, in words.
+            const recipe = field(controls, "Compute task", select(options.map(([id, value]) => [id, value.label || consumerNames[value.operation] || value.operation])));
             const preferred = options.find(([, value]) => value.operation === preferredOperation);
             if (preferred) recipe.value = preferred[0];
             const parameters = node("div"); parameters.className = "hosted-analysis-parameters"; controls.append(parameters);

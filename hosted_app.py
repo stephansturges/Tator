@@ -32,7 +32,7 @@ from services.hosted.auth import AuthService
 from services.hosted.errors import DomainError
 from services.hosted.store import HostedStore
 from services.hosted.operations_api import install_operations_api
-from services.hosted.http_boundary import BodyLimitMiddleware
+from services.hosted.http_boundary import BodyLimitMiddleware, JsonGzipMiddleware
 from services.hosted.tool_api import install_tool_api
 from services.hosted.provider_api import install_provider_api
 from services.hosted.analysis_api import install_analysis_api
@@ -278,6 +278,7 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
     app.state.root = root
     public_assets = PublicStaticAssets(WEB_ROOT)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[parsed.hostname])
+    app.add_middleware(JsonGzipMiddleware)
     app.add_middleware(BodyLimitMiddleware, large_prefixes=(WORKBENCH_PREFIX,), large_limit=WORKBENCH_UPLOAD_LIMIT)
 
     @app.exception_handler(DomainError)

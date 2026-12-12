@@ -5,6 +5,10 @@
     const TOTAL_LIMIT = 256 * 1024 * 1024;
     const AHEAD = 8;
     const PARALLEL = 3;
+    // The nearest images are also decoded ahead, so showing one does not
+    // wait for decoding. Very large files are decoded only when opened.
+    const DECODE_AHEAD = 2;
+    const DECODE_LIMIT = 12 * 1024 * 1024;
     const HASH = /^[a-f0-9]{64}$/i;
 
     class HostedMediaPrefetch {
@@ -30,11 +34,24 @@
                 if (!this._entries.has(id)) this._entries.set(id, {
                     id, epoch: this._epoch, state: "queued", cancelled: false,
                     controller: new AbortController(), promise: null, response: null, reader: null,
-                    chunks: [], bytes: 0, sourceHash: null, blob: null,
+                    chunks: [], bytes: 0, sourceHash: null, blob: null, image: null, decoded: null,
                 });
             }
             this._paused = false;
             this._pump();
+            this._decodeAhead();
+        }
+
+        _decodeAhead() {
+            if (typeof Image !== "function" || typeof URL?.createObjectURL !== "function") return;
+            for (const id of this._queue.slice(0, DECODE_AHEAD)) {
+                const entry = this._entries.get(id);
+                if (!entry || entry.state !== "ready" || entry.image || !entry.blob || entry.blob.size > DECODE_LIMIT) continue;
+                const url = URL.createObjectURL(entry.blob), image = new Image();
+                image.decoding = "async"; image.src = url; entry.image = image;
+                entry.decoded = image.decode().then(() => entry.image === image, () => { if (entry.image === image) entry.image = null; return false; })
+                    .finally(() => URL.revokeObjectURL(url));
+            }
         }
 
         pause(keepId = null) {
@@ -64,7 +81,11 @@
             if (entry.promise) await entry.promise;
             if (!this._current(entry)) return null;
             const blob = entry.state === "ready" && entry.sourceHash === sourceHash.toLowerCase() ? entry.blob : null;
+            // A decode already under way is worth finishing: it is the next step anyway.
+            const image = blob && entry.image && await entry.decoded ? entry.image : null;
+            if (!this._current(entry)) return null;
             this._drop(id);
+            if (blob && image) blob.tatorDecodedImage = image;
             return blob;
         }
 
@@ -98,6 +119,7 @@
             }
             entry.chunks.length = 0;
             entry.blob = null;
+            entry.image = null;
             entry.bytes = 0;
         }
 
@@ -156,6 +178,7 @@
                 if (!this._current(entry)) return;
                 entry.blob = blob;
                 entry.state = "ready";
+                this._decodeAhead();
             } catch (_) {
                 this._cancelBody(entry);
                 entry.controller.abort();

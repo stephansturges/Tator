@@ -37,7 +37,34 @@ DYNAMIC_JS_CREATED_IDS = {
     "dataIngestionHoverPreview",
     "classSplitGraphHoverPreview",
     "classSplitDatasetAnalysisHoverPreview",
+    # Created by hosted_canvas.js in hosted mode; ybat.js uses optional chaining.
+    "hostedBack",
+    "hostedClassRequest",
+    # Status line dropped by the guided setup redesign (97d3836); null-guarded.
+    "classSplitQualityMemoryStatus",
 }
+# Node harness stubs for the request-ownership and hosted-mode helpers that
+# ybat.js gained in e31ebe9 (dataset library) and 0a9bda1 (hosted mode).
+HARNESS_LEGACY_MODE_STUBS = "\n".join(
+    [
+        "const hostedMode = false;",
+        "function dqeCaptureRequest() { return { apiRoot: typeof API_ROOT === 'undefined' ? '' : API_ROOT, isCurrent: () => true, fetch: (url, options) => fetch(url, options) }; }",
+    ]
+)
+# Single-class form of the class filter that 4569840 generalised to subsets.
+HARNESS_CLASS_FILTER_STUB = (
+    "function getClassSplitGraphClassNames() { const name = String(classSplitElements.filterClass?.value || '').trim(); return name ? [name] : null; }"
+)
+
+
+def _class_filter_helpers(js: str) -> str:
+    return "\n".join(
+        [
+            HARNESS_CLASS_FILTER_STUB,
+            _extract_js_function(js, "classSplitPointMatchesClassFilter"),
+            _extract_js_function(js, "classSplitGraphClassFilterKey"),
+        ]
+    )
 
 
 def _html() -> str:
@@ -709,6 +736,7 @@ def test_qwen_caption_instruction_artifacts_block_while_backend_job_id_is_active
             "let qwenCaptionCancelRequested = false;",
             "let qwenCaptionBatchCancel = false;",
             "let qwenAvailable = true;",
+            "const hostedMode = false;",
             "let currentImage = { name: 'frame.jpg' };",
             "const selectedCaption = { id: 'alt-1', is_primary: false, caption: 'caption text' };",
             "function getCaptionDatasetId() { return 'ds'; }",
@@ -1006,7 +1034,15 @@ def test_data_quality_vignette_actions_acknowledge_before_background_persistence
     assert class_change.index("renderClassSplitWrongList();") < class_change.index(
         "await captureClassSplitTrainingAction("
     )
-    assert "refreshClassSplitControls" not in class_change
+    # The already-committed reconciliation path (d826087) refreshes controls only
+    # around its relabelInFlight barrier; the acknowledged path must not.
+    class_change_outside_barrier = re.sub(
+        r"classSplitState\.relabelInFlight = (?:true|false);\s*"
+        r"(?:reconciliationBarrierHeld = false;\s*)?refreshClassSplitControls\(\);",
+        "",
+        class_change,
+    )
+    assert "refreshClassSplitControls" not in class_change_outside_barrier
     assert 'data-action="delete-bbox"' in js
     assert "async function deleteClassSplitPointBbox" in js
     assert "findClassSplitExactGeometryMatches(point)" in js
@@ -1133,6 +1169,7 @@ def test_graph_review_sparse_pair_resolution_uses_durable_batch_coordinator():
             "let externalBusy = false; function classSplitRecoveryMutationBlockReason() { return externalBusy ? 'external mutation' : ''; }",
             "function classSplitReviewDispositionInFlightForJob() { return false; } function classSplitReviewHistoryDeleteOperation() { return null; } function classSplitPendingReviewCommitCountForJob() { return 0; }",
             "function classSplitPointReviewDispositionInFlight() { return false; } function classSplitPendingReviewMutationState() { return 'not_committed'; }",
+            "let dqeWorkspaceBusy = false;",
             point_in_flight,
             mutation_busy,
             point_busy,
@@ -1531,7 +1568,9 @@ def test_vignette_bbox_uuid_binding_survives_geometry_edit_and_relabel():
             "const live = {uuid: 'stable-box', x: 10, y: 20, width: 40, height: 60, class: 'Truck'};",
             "const images = {image: {sourceType: 'dataset'}};",
             "const bboxes = {image: {Truck: [live], Building: [], Person: []}};",
-            "const annotationSourceState = {hydratedKeys: new Set(['image'])};",
+            "const annotationSourceState = {hydratedKeys: new Set(['image']), imageRowsByKey: new Map()};",
+            "const CLASS_SPLIT_ANNOTATION_REVISION_PATTERN = /^alr1_[0-9a-f]{64}$/;",
+            "const CLASS_SPLIT_ANNOTATION_SOURCE_IDENTITY_PATTERN = /^asi1_[0-9a-f]{64}$/;",
             "const loadedClassList = ['Truck', 'Building', 'Person'];",
             "const classSplitState = {selectedClusterId: ''};",
             "let currentImage = {name: 'image'};",
@@ -1554,6 +1593,7 @@ def test_vignette_bbox_uuid_binding_survives_geometry_edit_and_relabel():
             "function captureAnnotationDirtyStateForImage() {}",
             "function scheduleAnnotationDiversityMetricRefresh() {}",
             "function clearClassSplitDatasetAnalysis() {}",
+            "function findClassSplitDatasetSourceRowBboxMatch() { return null; }",
             _extract_js_function(js, "classSplitDualBBoxCoordinates"),
             _extract_js_function(js, "classSplitDualBBoxCoordinatesMatch"),
             _extract_js_function(js, "findClassSplitBboxMatch"),
@@ -1589,7 +1629,8 @@ def test_vignette_bbox_uuid_binding_survives_geometry_edit_and_relabel():
             "assert.strictEqual(findClassSplitBboxMatch(point), null);",
             "const ambiguous = {point_id: 'p2', class_name: 'Truck', bbox_xyxy: [10, 20, 50, 80]};",
             "bboxes.image.Truck = [",
-            "  {uuid: 'a', x: 10, y: 20, width: 40, height: 60},",
+            # A unique exact match wins since 4871e73; near-only matches stay ambiguous.
+            "  {uuid: 'a', x: 10.25, y: 20, width: 40, height: 60},",
             "  {uuid: 'b', x: 10.5, y: 20, width: 40, height: 60},",
             "];",
             "assert.strictEqual(findClassSplitBboxMatch(ambiguous), null);",
@@ -1712,6 +1753,7 @@ def test_qwen_caption_archive_loads_defer_while_backend_job_mutates_archive():
             "let qwenCaptionActive = false;",
             "let qwenCaptionBatchActive = false;",
             "let qwenCaptionBatchBackendJobId = 'job-1';",
+            HARNESS_LEGACY_MODE_STUBS,
             "let currentImage = { name: 'frame.jpg' };",
             "let captionStatus = '';",
             "let backendStatus = '';",
@@ -1999,9 +2041,10 @@ def test_qwen_caption_text_label_save_formats_caption_mutation_busy_error():
         [
             "const assert = require('assert');",
             "const API_ROOT = 'http://backend.test';",
+            HARNESS_LEGACY_MODE_STUBS,
             "let textLabels = {};",
             "const annotationSourceState = { dirtyRecordsByKey: new Map() };",
-            "const captionAutoSaveState = { timerId: null, pendingImage: null, lastAttempted: new Map(), lastSaved: new Map() };",
+            "const captionAutoSaveState = { timerId: null, pendingImage: null, lastAttempted: new Map(), lastSaved: new Map(), pendingSaves: new Set() };",
             "const statusMessages = [];",
             "const samMessages = [];",
             "function resolveCaptionPersistenceContext(datasetIdOverride = null) { return { mode: 'dataset', datasetId: datasetIdOverride || 'ds' }; }",
@@ -3348,7 +3391,7 @@ def test_qwen_all_image_caption_and_instruction_runs_start_with_selected_image()
 
 def test_qwen_caption_launches_block_while_archive_is_mutating():
     js = _js()
-    handle_start = js.index("async function handleQwenCaption()")
+    handle_start = js.index("async function handleQwenCaption({ instructionDataset = false } = {})")
     handle_end = js.index("function getCaptionImageList", handle_start)
     batch_start = js.index("async function runQwenCaptionBatch")
     batch_end = js.index("function setQwenAgentStatus", batch_start)
@@ -3624,6 +3667,7 @@ def test_qwen_caption_glossary_actions_block_while_archive_is_mutating():
             "let qwenCaptionActive = false;",
             "let qwenCaptionBatchActive = false;",
             "let qwenCaptionBatchBackendJobId = 'job-1';",
+            HARNESS_LEGACY_MODE_STUBS,
             "let updateCalls = 0;",
             "let fetchCalls = 0;",
             "const captionStatuses = [];",
@@ -3693,7 +3737,8 @@ def test_qwen_caption_text_autosave_blocks_while_archive_is_mutating():
             "const backendStatuses = [];",
             "const samStatuses = [];",
             "const qwenElements = { captionSaveText: { checked: true } };",
-            "const captionAutoSaveState = { timerId: null, pendingImage: null, lastSaved: new Map(), lastAttempted: new Map() };",
+            "const captionAutoSaveState = { timerId: null, pendingImage: null, lastSaved: new Map(), lastAttempted: new Map(), pendingSaves: new Set() };",
+            HARNESS_LEGACY_MODE_STUBS,
             "function setQwenCaptionStatus(message) { captionStatuses.push(message); }",
             "function setQwenCaptionBackendJobStatus(message) { backendStatuses.push(message); }",
             "function setSamStatus(message, options) { samStatuses.push({ message, options }); }",
@@ -3852,6 +3897,7 @@ def test_dataset_yolo_export_reuses_manifest_rows_without_loading_every_image():
             "function ensureJsZipAvailable() { return FakeZip; }",
             _extract_js_function(js, "yoloExportTextFilename"),
             _extract_js_function(js, "yoloExportLabelmapText"),
+            _extract_js_function(js, "clipYoloRow"),
             _extract_js_function(js, "writeDatasetAnnotationLabelsToYoloExport"),
             "async " + _extract_js_function(js, "buildYoloCaptionsExportZip"),
             "const result = await buildYoloCaptionsExportZip();",
@@ -4054,6 +4100,7 @@ def test_annotation_batch_recovery_ownership_and_backoff_contract():
             "const localStorage = {getItem(key) { return values.get(key) || null; }, setItem(key, value) { values.set(key, value); }, removeItem(key) { values.delete(key); }};",
             "const classSplitState = {annotationBatchOperation: null};",
             "function parseJsonObjectSafe(value, fallback) { try { return JSON.parse(value); } catch (_) { return fallback; } }",
+            "function dqeRecoveryStorageKey(kind, legacy) { return legacy; }",
             setter,
             updater,
             clearer,
@@ -4068,7 +4115,8 @@ def test_annotation_batch_recovery_ownership_and_backoff_contract():
             "assert.equal(classSplitState.annotationBatchOperation.phase, 'running');",
             "clearClassSplitAnnotationBatchRecovery('batch-a', 'job-a');",
             "assert.equal(classSplitState.annotationBatchOperation, null);",
-            "assert.equal(localStorage.getItem('tator.classSplit.annotationBatch.v1'), null);",
+            # e31ebe9 clears with a "null" tombstone so a predecessor tab's record is not copied back.
+            "assert.equal(JSON.parse(localStorage.getItem('tator.classSplit.annotationBatch.v1')), null);",
             "assert.deepEqual([1, 2, 3].map(classSplitAnnotationBatchRetryDelayMs), [250, 750, 1500]);",
             "assert.match(formatClassSplitAnnotationBatchProgress({declared_count: 5, settled_count: 5, succeeded_count: 2, conflict_count: 1, failed_count: 1, cancelled_count: 1}), /1 cancelled$/);",
         ]
@@ -4431,6 +4479,7 @@ def test_caption_dataset_controls_block_refresh_while_archive_is_mutating():
             "let qwenCaptionBatchBackendJobId = 'job-1';",
             "let qwenCaptionDatasetRefreshInFlight = false;",
             "let qwenCaptionDatasetRefreshNeedsRefresh = false;",
+            HARNESS_LEGACY_MODE_STUBS,
             "let fetchCalls = 0;",
             "let updateCalls = 0;",
             "const captionStatuses = [];",
@@ -4481,11 +4530,11 @@ def test_annotation_snapshot_save_preserves_edits_made_during_inflight_save():
     js = _js()
 
     assert "saveQueued: false" in js
-    assert "const sentSnapshotByKey = new Map();" in js
-    assert "sentSnapshotByKey.set(key, serializeAnnotationRecord(record));" in js
+    # d826087 compares against the server-committed snapshot instead of the sent one.
+    assert "annotationSourceState.savedSnapshotByKey.set(\n                    key,\n                    committedSnapshot\n                );" in js
     assert "const currentRecord = buildAnnotationRecord(key);" in js
     assert "const currentSnapshot = serializeAnnotationRecord(currentRecord || record);" in js
-    assert "if (currentSnapshot === sentSnapshot) {" in js
+    assert "if (currentSnapshot === committedSnapshot) {" in js
     assert "annotationSourceState.dirtyRecordsByKey.set(key, currentRecord);" in js
     assert "annotationSourceState.saveQueued = true;" in js
     assert "Queued annotation snapshot flush failed" in js
@@ -4573,7 +4622,7 @@ def test_local_salad_is_data_ingestion_only_in_ui():
     ):
         assert f'id="{control_id}"' in html
     assert "Big Salad (8,448-D, experimental)" in html
-    assert "Maximum label-free training objects, not an analysis cap" in html
+    assert "<span>SALAD training sample cap</span>" in html  # relabelled in 97d3836
     assert 'id="classSplitSaladHead"' not in html
     assert 'id="trainEmbeddingAggregation"' not in html
     assert 'id="trainSaladHead"' not in html
@@ -5178,7 +5227,8 @@ def test_qwen_caption_backend_batch_uses_visible_failure_stop_gate():
     assert "recoverLatestQwenCaptionBackendJob({ auto: true })" in js
     assert "/qwen/caption/jobs/${encodeURIComponent(job.job_id)}/resume" in js
     assert "selectRecoverableQwenCaptionBackendJob(jobs, datasetId, { auto })" in js
-    assert '["queued", "running", "interrupted", "failed"].includes(status)' in js
+    # 0a9bda1 added the hosted "waiting_for_editor" state.
+    assert '["queued", "running", "interrupted", "failed", "waiting_for_editor"].includes(status)' in js
     assert "options.auto ? null : candidates[0] || null" in js
     assert 'status === "cancelled"' in js
     assert "Cancelled caption jobs stay cancelled" in js
@@ -5760,7 +5810,7 @@ def test_class_split_explorer_panel_contract():
     assert [html.index(title) for title in step_titles] == sorted(
         html.index(title) for title in step_titles
     )
-    assert '<option value="thorough_quality_v1" selected>Thorough multi-backbone (recommended)</option>' in html
+    assert '<option value="thorough_quality_v1" selected>Thorough multi-backbone · DQE quality ranking</option>' in html  # e6b8f0d
     assert '<option value="precise_compact_v1">Balanced compact fusion</option>' in html
     assert '<option value="fast_map_v1">Fast single-backbone</option>' in html
     assert '<option value="local_salad">Local SALAD separation</option>' not in html
@@ -5797,7 +5847,7 @@ def test_class_split_explorer_panel_contract():
     assert html.count('id="classSplitProgressText"') == 1
     assert 'id="classSplitProgressText" class="training-help" role="status" aria-live="polite"' in html
     assert "progressState.progress" in js
-    assert "renderClassSplitProgressPhases(job, progress, stageIndex, stageLabel);" in js
+    assert "renderClassSplitProgressPhases(job, progress, phaseId, phaseLabel);" in js  # bc32c5c
     assert 'id="classSplitGraph" class="class-split-graph"' in html
     assert 'id="classSplitDisplayMode"' in html
     assert 'id="classSplitGraphProjection"' in html
@@ -5808,8 +5858,7 @@ def test_class_split_explorer_panel_contract():
     assert '<option value="within_filter_pca">Detail within selected class</option>' in html
     assert '<option value="umap" selected>Local similarity groups (UMAP)</option>' in html
     assert "Suggested graph view (layout fidelity; likely-wrong ranking is unchanged)" in js
-    assert '<option value="wrong">Likelihood the label is wrong</option>' in html
-    assert '<option value="outlier">How unusual the object looks</option>' in html
+    # The colour-mode select (wrong/outlier/image_value) was removed in bc32c5c.
     projection_options = _extract_js_function(js, "updateClassSplitProjectionOptions")
     assert 'select === classSplitElements.graphProjection' in projection_options
     assert 'class_balanced_pca: "Balanced class overview"' in projection_options
@@ -5858,7 +5907,7 @@ def test_class_split_explorer_panel_contract():
     assert "Show all flagged objects" in html
     assert "Priority demotes size-only evidence" in html
     assert '<option value="low_detail">Tiny / low-detail boxes</option>' in html
-    assert 'id="classSplitLimitPlotPoints"' not in html
+    assert 'id="classSplitLimitPlotPoints" checked' in html  # cap toggle restored in bc32c5c
     assert 'id="classSplitVignetteOrderHelp"' in html
     assert "Sorting changes display order only" in html
     assert 'class="class-split-vignette-counts-details"' in html
@@ -5914,7 +5963,6 @@ def test_class_split_explorer_panel_contract():
         re.DOTALL,
     )
     assert 'id="classSplitInspector"' in html
-    assert '<option value="image_value">Image review value</option>' in html
     assert 'id="classSplitDatasetAnalysisPanel" class="class-split-panel class-split-dataset-analysis"' in html
     assert 'id="classSplitDatasetAnalysisPanel" class="class-split-panel class-split-dataset-analysis" open' not in html
     assert "Optional image-value review" in html
@@ -5978,7 +6026,7 @@ def test_class_split_explorer_panel_contract():
     assert "review.trace_events" in js
     assert "html.theme-dark .class-split-workspace__header" in css
     assert "html.theme-pipboy .class-split-panel" in css
-    assert '"toolbar toolbar"\n        "status status"\n        "graph review"\n        "footer footer"\n        "wrong wrong"' in css
+    assert '"toolbar toolbar"\n        "status status"\n        "graph review"\n        "persistence persistence"\n        "footer footer"\n        "wrong wrong"' in css
 
     assert 'const TAB_CLASS_SPLIT = "class-split";' in js
     assert "const TOP_TAB_KEYS = new Set([" in js
@@ -6004,7 +6052,6 @@ def test_class_split_explorer_panel_contract():
     assert "function getClassSplitGraphViewModel" in js
     assert "function getClassSplitVisibleClassNames" in js
     assert "function buildClassSplitClassTraces" in js
-    assert 'const pointTraces = colorMode === "class"' in js
     assert "getClassSplitClassColorTokens(className, points).stroke" in js
     assert "const CLASS_SPLIT_MAX_PLOT_POINTS = 50000;" in js
     assert "function sampleClassSplitGraphPoints" in js
@@ -6133,7 +6180,7 @@ def test_class_split_explorer_panel_contract():
     assert "renderClassSplitDatasetAnalysisGraph(classSplitState.datasetAnalysis, { force: true })" in js
     assert "classSplitDatasetAnalysisHoverPreview" in js
     assert 'graphEl.on("plotly_hover", (event) => {' in js
-    assert "showClassSplitGraphHoverPreview(event.event, previewUrl, point)" in js
+    assert "showClassSplitGraphHoverPreview(anchor, previewUrl, point)" in js  # bc32c5c
     assert "showClassSplitDatasetHoverPreview(event.event, previewUrl" in js
     assert "dataset_image_value_score" in js
     assert "scheduleAnnotationDiversityMetricRefresh();" in js
@@ -6196,7 +6243,7 @@ def test_class_split_explorer_panel_contract():
     assert "Changed class: ${point.human_review_before_class" in js
     assert "annotationMutationDisposition" in js
     assert "A saved class change cannot be undone from Review history" in js
-    assert 'saveClassSplitReviewDisposition(safeId, "clear", {' in js
+    assert 'saveClassSplitReviewDisposition(\n                    safeId,\n                    "clear",' in js  # 4871e73
     assert "class-analysis-review-disposition-v3" in js
     assert "CLASS_SPLIT_REVIEW_OBJECT_KEY_PATTERN" in js
     assert "classSplitReviewDispositionClearPrecondition" in js
@@ -6215,7 +6262,7 @@ def test_class_split_explorer_panel_contract():
     assert "review_history_delete_api_version" in js
     assert "function markClassSplitLocalReviewHistoryExported" in js
     assert js.count("markClassSplitLocalReviewHistoryExported(exportResult);") == 2
-    assert "const pendingReviewAction = Array.from(" in js
+    assert "const pendingReviewAction = includeReviewActionPending" in js  # d826087
     assert "includeReconciliation" in js
     assert "scheduleClassSplitPendingTrainingCommitDrain();" in js
     assert "pendingReviewDispositionCommits: new Map()" in js
@@ -6244,9 +6291,8 @@ def test_class_split_explorer_panel_contract():
     assert 'String(classSplitElements.displayMode.value || "all") === "wrong_only"' in js
     assert "!classSplitPointIsPrimaryCandidate(point)" in js
     assert "Suggested by neighbors: ${escapeHtml(point.suggested_neighbor_class)}" in js
-    assert 'classSplitElements.filterClass.addEventListener("input", handleFilterClassChange);' in js
     assert 'classSplitElements.filterClass.addEventListener("change", handleFilterClassChange);' in js
-    assert "classSplitState.selectedClusterId = \"\";\n                classSplitState.wrongQueueIds = [];" in js
+    assert "classSplitState.selectedClusterId = \"\";\n        classSplitState.wrongQueueIds = [];" in _extract_js_function(js, "refreshClassSplitGraphClassFilter")  # 4569840
     assert 'classSplitElements.displayMode.addEventListener("change", () => {' in js
     assert "refreshClassSplitFilteredReviewUi();" in js
     assert "if (filterChanged) {\n            renderClassSplitBulkPanel();\n            renderClassSplitClusterList();" in js
@@ -6270,13 +6316,13 @@ def test_class_split_explorer_panel_contract():
     assert "function getClassSplitWrongReviewOrder" in js
     assert "function getClassSplitWrongDiscardCount" in js
     assert 'id="classSplitWrongDiscardCount" min="1" max="12" step="1" value="12"' in html
-    assert "Dismiss only cards currently shown in this 12-item queue" in html
+    assert '<label for="classSplitWrongDiscardCount">Skip visible</label>' in html  # d826087
     review_order_start = js.index("function getClassSplitWrongReviewOrder")
     review_order_end = js.index("function getClassSplitWrongDiscardCount", review_order_start)
     review_order = js[review_order_start:review_order_end]
     assert ".map((pointId) => candidateById.get" in review_order
     assert "ordered.push" not in review_order
-    assert "Discarded ${discardedIds.length} ${discardLabel} vignette" in js
+    assert 'actionLabel: "Skipping visible review candidates"' in js  # d826087: durable skip
     assert 'getClassSplitVignetteCategory() === "review_queue"' in js
     assert "Objects with overlapping boxes" in html
     assert "classSplitOverlapPairMode" in html
@@ -6314,7 +6360,7 @@ def test_class_split_explorer_panel_contract():
     assert "Dual-box conflict" in js
     assert "function getClassSplitContextCropUrl" in js
     assert "const maxPreviewDim = 1400;" in js
-    assert 'alt="Object context crop"' in js
+    assert '"Object"} context crop' in js  # edcd76c
     assert "point.cluster_id = null;" in js
     assert "imageKeys: activeKeys" in js
     assert "imageKeys," in js
@@ -6357,9 +6403,9 @@ def test_class_split_explorer_panel_contract():
     assert 'fetch(`${API_ROOT}/datasets/upload_session/${encodeURIComponent(uploadSessionId)}/cancel`' in js
     assert 'source_mode: sourceHandle.sourceMode' in js
     assert "payload.dataset_id = sourceHandle.datasetId" in js
-    assert 'fetch(`${API_ROOT}/class_analysis/jobs`, {' in js
+    assert 'requestContext.fetch(`${requestContext.apiRoot}/class_analysis/jobs`, {' in js  # e31ebe9
     assert 'headers: { "Content-Type": "application/json" }' in js
-    assert 'xhr.open("POST", `${API_ROOT}/class_analysis/jobs/active_workspace`)' in js
+    assert 'xhr.open("POST", `${requestContext.apiRoot}/class_analysis/jobs/active_workspace`)' in js  # e31ebe9
     assert "window.Plotly.react" in js
     assert "function jumpToClassSplitPoint" in js
     assert "setActiveTab(TAB_LABELING)" in js
@@ -6390,14 +6436,14 @@ def test_data_quality_explorer_performance_and_state_recovery_contract():
     js = _js()
 
     assert "Data Quality Explorer" in html
-    assert 'src="ybat.js?v=20260811c"' in html
-    assert 'href="ybat.css?v=20260808a"' in html
-    assert 'id="classSplitLimitPlotPoints"' not in html
+    # Asset tokens are bumped on every release; only require cache-busting tokens.
+    assert re.search(r'src="ybat\.js\?v=\d{8}[a-z]"', html)
+    assert re.search(r'href="ybat\.css\?v=\d{8}[a-z]"', html)
+    assert 'id="classSplitLimitPlotPoints" checked' in html  # cap toggle restored in bc32c5c
     assert 'type: "scattergl"' in js
     assert "showing every point; this large graph may use substantial browser memory" in js
     assert 'id="classSplitRecipeExplanation"' in html
-    assert "What this preset actually uses" in html
-    assert "2,944-D: DINOv3 tight/context 2,048-D + SAM3 mask 256-D + balanced SALAD 640-D." in js
+    # The static preset breakdown text was dropped by the guided setup (97d3836).
     assert "Percentages are similarity weights, not shares of dimensions." in js
     assert "class_split_embedding_presets_preview.svg" not in html
     assert "DATA_QUALITY_SESSION_KEY" in js
@@ -6513,7 +6559,13 @@ def test_data_quality_explorer_replacement_and_async_identity_contract():
     )
     enable_at = bulk_relabel.index("refreshClassSplitControls();", clear_in_flight_at)
     assert in_flight_at < disable_at < clear_in_flight_at < enable_at
-    assert "refreshClassSplitControls();" not in point_relabel
+    # d826087: only the already-committed reconciliation barrier refreshes controls.
+    assert "refreshClassSplitControls();" not in re.sub(
+        r"classSplitState\.relabelInFlight = (?:true|false);\s*"
+        r"(?:reconciliationBarrierHeld = false;\s*)?refreshClassSplitControls\(\);",
+        "",
+        point_relabel,
+    )
     assert point_relabel.index("renderClassSplitWrongList();") < point_relabel.index(
         "await captureClassSplitTrainingAction("
     )
@@ -6683,13 +6735,13 @@ def test_review_actions_are_job_scoped_conflict_safe_and_target_hydration_only()
     assert "stagedPendingEntries" in review_history_delete
     assert "browser recovery storage could not be updated safely" in review_history_delete
     assert "classSplitReviewHistoryCommitUnknown" in review_history_delete
-    assert "classSplitMutationIsBusy({" in review_history_delete
+    assert "classSplitWriteMutationIsBlocked({" in review_history_delete  # d826087 wrapper
     assert "includeReconciliation: true" in review_history_delete
     assert "includeHydration: true" in review_history_delete
     assert review_history_delete.index(
         "!persistDataQualityExplorerSession()"
     ) < review_history_delete.index("fetchClassSplitReviewRequest(")
-    assert "classSplitMutationIsBusy({" in reviewed_list_render
+    assert "classSplitWriteMutationIsBlocked({" in reviewed_list_render  # d826087 wrapper
     assert "sessionStorage.getItem(DATA_QUALITY_LIMIT_PLOT_SESSION_KEY)" not in js
     assert "sessionStorage.setItem(DATA_QUALITY_LIMIT_PLOT_SESSION_KEY" not in js
     assert "classSplitReviewHistoryNeedsDurableClear(point)" in single_delete
@@ -6729,7 +6781,7 @@ def test_review_actions_are_job_scoped_conflict_safe_and_target_hydration_only()
         "flushAnnotationSnapshot({ manual: false })"
     )
     durable_drain_at = point_relabel.index(
-        "drainClassSplitPendingReviewCommits()",
+        "drainClassSplitPendingReviewCommits(",
         label_save_at,
     )
     optional_capture_at = point_relabel.index(
@@ -6755,7 +6807,7 @@ def test_review_actions_are_job_scoped_conflict_safe_and_target_hydration_only()
     assert 'origin: String(options.origin || "desktop")' in review_save
 
     assert "requestDispatched = true" in review_save
-    assert "reviewDispositionCommitUnknown" in review_save
+    assert 'setClassSplitReviewDispositionCommitState(error, "unknown")' in review_save
     assert "reviewDispositionReconciliationPointIds.add(" in review_save
     assert "scheduleClassSplitReviewDispositionHydration(jobId, [safeId])" in review_save
     assert "validateClassSplitDualBBoxDeletionReceipt(" in dual_commit
@@ -6901,9 +6953,10 @@ def test_pending_review_mutation_state_rejects_a_different_annotation_source():
 
 def test_annotation_load_reconciles_saved_unsaved_and_wrong_source_reviews():
     js = _js()
+    # e31ebe9: prepared library sources defer timers/reconciliation to install.
     assert (
         "startAnnotationTimers();\n"
-        "            reconcileClassSplitPendingReviewCommitsAfterAnnotationLoad();"
+        "                reconcileClassSplitPendingReviewCommitsAfterAnnotationLoad();"
     ) in js
     reconcile = _extract_js_function(
         js,
@@ -7171,6 +7224,10 @@ def test_annotation_source_resume_descriptor_is_minimal_same_tab_state():
             "  removeItem: (key) => values.delete(key),",
             "};",
             "const window = { sessionStorage };",
+            "function dqeAnnotationResumeKey() { return ANNOTATION_SOURCE_RESUME_STORAGE_KEY; }",
+            # 47af907 keeps the source-scoped lock id so a reloaded tab resumes its own
+            # lease; e31ebe9 clears with a "null" tombstone instead of removeItem.
+            "const cleared = () => values.get(ANNOTATION_SOURCE_RESUME_STORAGE_KEY) === 'null';",
             helpers,
             "const linked = {",
             "  mode: 'linked', datasetId: 'dataset-123', datasetLabel: 'not persisted',",
@@ -7178,14 +7235,14 @@ def test_annotation_source_resume_descriptor_is_minimal_same_tab_state():
             "};",
             "assert.strictEqual(persistAnnotationSourceResumeDescriptor(linked), true);",
             "assert.deepStrictEqual(JSON.parse(values.get(ANNOTATION_SOURCE_RESUME_STORAGE_KEY)), {",
-            "  version: 1, mode: 'linked', datasetId: 'dataset-123',",
+            "  version: 1, mode: 'linked', datasetId: 'dataset-123', lockSessionId: 'old-lock',",
             "});",
             "assert.deepStrictEqual(readAnnotationSourceResumeDescriptor(), {",
-            "  version: 1, mode: 'linked', datasetId: 'dataset-123',",
+            "  version: 1, mode: 'linked', datasetId: 'dataset-123', lockSessionId: 'old-lock',",
             "});",
             "assert.strictEqual(clearAnnotationSourceResumeDescriptor({ linkedDatasetId: 'other' }), false);",
             "assert.strictEqual(clearAnnotationSourceResumeDescriptor({ linkedDatasetId: 'dataset-123' }), true);",
-            "assert.strictEqual(values.has(ANNOTATION_SOURCE_RESUME_STORAGE_KEY), false);",
+            "assert(cleared());",
             "const transient = {",
             "  mode: 'transient', sessionId: 'opaque-session',",
             "  transientOpenPath: '/already/known/dataset', datasetLabel: 'My transient set',",
@@ -7196,25 +7253,25 @@ def test_annotation_source_resume_descriptor_is_minimal_same_tab_state():
             "assert.deepStrictEqual(storedTransient, {",
             "  version: 1, mode: 'transient', sessionId: 'opaque-session',",
             "  transientOpenPath: '/already/known/dataset', datasetLabel: 'My transient set',",
+            "  lockSessionId: 'must-not-survive',",
             "});",
-            "assert.strictEqual('lockSessionId' in storedTransient, false);",
             "assert.strictEqual('serverDatasetList' in storedTransient, false);",
             "assert.strictEqual(clearAnnotationSourceResumeDescriptor({ transientSessionId: 'wrong' }), false);",
-            "assert(values.has(ANNOTATION_SOURCE_RESUME_STORAGE_KEY));",
+            "assert(!cleared());",
             "assert.strictEqual(clearAnnotationSourceResumeDescriptor({ transientSessionId: 'opaque-session' }), true);",
-            "assert.strictEqual(values.has(ANNOTATION_SOURCE_RESUME_STORAGE_KEY), false);",
+            "assert(cleared());",
             "values.set(ANNOTATION_SOURCE_RESUME_STORAGE_KEY, '{broken');",
             "assert.strictEqual(readAnnotationSourceResumeDescriptor(), null);",
-            "assert.strictEqual(values.has(ANNOTATION_SOURCE_RESUME_STORAGE_KEY), false);",
+            "assert(cleared());",
             "values.set(ANNOTATION_SOURCE_RESUME_STORAGE_KEY, 'x'.repeat(8193));",
             "assert.strictEqual(readAnnotationSourceResumeDescriptor(), null);",
-            "assert.strictEqual(values.has(ANNOTATION_SOURCE_RESUME_STORAGE_KEY), false);",
+            "assert(cleared());",
             "values.set(ANNOTATION_SOURCE_RESUME_STORAGE_KEY, JSON.stringify({ version: 2, mode: 'linked', datasetId: 'stale' }));",
             "assert.strictEqual(readAnnotationSourceResumeDescriptor(), null);",
-            "assert.strictEqual(values.has(ANNOTATION_SOURCE_RESUME_STORAGE_KEY), false);",
+            "assert(cleared());",
             "values.set(ANNOTATION_SOURCE_RESUME_STORAGE_KEY, JSON.stringify({ mode: 'linked', datasetId: 'unversioned' }));",
             "assert.strictEqual(readAnnotationSourceResumeDescriptor(), null);",
-            "assert.strictEqual(values.has(ANNOTATION_SOURCE_RESUME_STORAGE_KEY), false);",
+            "assert(cleared());",
         ]
     )
     subprocess.run(["node", "-e", script], cwd=REPO_ROOT, check=True)
@@ -7234,10 +7291,12 @@ def test_annotation_source_page_restore_uses_normal_open_and_preserves_retry_poi
     dom_ready = js[js.index('document.addEventListener("DOMContentLoaded"'):]
 
     assert "clearResumeDescriptor: false" in open_body
-    assert "annotationSourceState.lockSessionId = generateUUID();" in open_body
-    assert "persistAnnotationSourceResumeDescriptor(annotationSourceState);" in open_body
-    assert open_body.index("const manifestResp = await fetch") < open_body.index(
-        "persistAnnotationSourceResumeDescriptor(annotationSourceState);"
+    # 47af907 reuses the resumed lock id for the same source; e31ebe9 reads the
+    # manifest through dqeRequestJson and lets prepared library sources persist later.
+    assert "annotationSourceState.lockSessionId = preparedSource?.lockSessionId || resumedLockSessionId || generateUUID();" in open_body
+    assert "if (!preparedSource) persistAnnotationSourceResumeDescriptor(annotationSourceState);" in open_body
+    assert open_body.index("await dqeRequestJson(`${base}/manifest`)") < open_body.index(
+        "if (!preparedSource) persistAnnotationSourceResumeDescriptor(annotationSourceState);"
     )
     assert "if (activateLabeling)" in open_body
     assert "clearAnnotationSourceResumeDescriptor();" in close_body
@@ -7292,6 +7351,10 @@ def test_annotation_source_page_restore_uses_normal_open_and_preserves_retry_poi
             "  addEventListener: () => {},",
             "};",
             "const document = { readyState: 'complete' };",
+            # Workbench arrival (84189c1) and dataset library (e31ebe9) guards, inactive here.
+            "function workbenchArrivalOpensDataset() { return false; }",
+            "async function initializeDqeLibrary() {}",
+            "const dqeLibrary = null; const dqeSessionStore = { readActive: () => ({}) }; let dqeWorkspaceBusy = false;",
             resume_helpers,
             "assert.strictEqual(await resumeAnnotationSourceAfterPageRestore(), false);",
             "assert.strictEqual(openCalls.length, 1);",
@@ -7325,8 +7388,9 @@ def test_transient_dataset_help_describes_restart_and_same_tab_lock_recovery():
     assert "retained across ordinary backend restarts" in html
     assert "retained across ordinary backend restarts and lease expiry until explicitly deleted" in html
     assert "safely requests a new editor lock after reload or back navigation" in html
-    assert 'src="ybat.js?v=20260811b"' in html
-    assert 'href="ybat.css?v=20260808a"' in html
+    # Asset tokens are bumped on every release; only require cache-busting tokens.
+    assert re.search(r'src="ybat\.js\?v=\d{8}[a-z]"', html)
+    assert re.search(r'href="ybat\.css\?v=\d{8}[a-z]"', html)
 
 
 def test_transient_library_save_quiesces_editor_and_uses_revision_gate():
@@ -7355,6 +7419,7 @@ def test_transient_restart_recovery_matches_only_exact_missing_session_and_retri
         [
             "const assert = require('assert');",
             "const API_ROOT = 'http://backend.test';",
+            HARNESS_LEGACY_MODE_STUBS,
             "const annotationSourceState = {",
             "  mode: 'transient',",
             "  lock: {},",
@@ -7638,6 +7703,7 @@ def test_class_split_refinement_queue_order_and_stability_contract():
             "};",
             "function getClassSplitVignetteCategory() { return classSplitState.vignetteCategory; }",
             "function getClassSplitVignetteSort() { return 'priority'; }",
+            _class_filter_helpers(js),
             _extract_js_function(js, "getClassSplitWrongQueueSignature"),
             _extract_js_function_before(
                 js,
@@ -8120,6 +8186,7 @@ def test_class_split_priority_sort_orders_the_complete_visible_rough_queue():
             "function classSplitResultHasCompleteSelectorPriorityRanks() { return complete; }",
             "function getClassSplitCandidateSelectorPriority(candidate) { return {rank: candidate.rank, source: 'selector'}; }",
             "function normalizeClassSplitRefinementStatus() { return 'unresolved'; }",
+            _class_filter_helpers(js),
             _extract_js_function(js, "getClassSplitVisibleWrongCandidates"),
             _extract_js_function(js, "sortClassSplitPriorityHumanReviewCandidates"),
             "assert.deepStrictEqual(getClassSplitVisibleWrongCandidates().map((row) => row.point_id), [",
@@ -8165,6 +8232,7 @@ def test_class_split_likely_wrong_sorts_are_explicit_and_bidirectional():
             "let selectorArtifactComplete = true;",
             "function classSplitResultHasCompleteSelectorPriorityRanks() { return selectorArtifactComplete; }",
             "function getClassSplitCandidateSelectorPriority() { return null; }",
+            _class_filter_helpers(js),
             _extract_js_function(js, "getClassSplitVisibleWrongCandidates"),
             "assert.deepStrictEqual(getClassSplitVisibleWrongCandidates().map((row) => row.point_id), [",
             "  'most', 'middle', 'least',",
@@ -8865,7 +8933,7 @@ def test_cancelled_refinement_restores_persisted_stage_one_result_contract():
     assert cancelled_block.index("await loadClassSplitResult(jobId)") < cancelled_block.index(
         "restorePendingClassSplitReviewState()"
     )
-    load_start = js.index("async function loadClassSplitResult(jobId)")
+    load_start = js.index("async function loadClassSplitResult(jobId, options = {})")  # 43fb16a
     load_end = js.index("function classSplitResultHasRefinement", load_start)
     assert "error.httpStatus = resp.status" in js[load_start:load_end]
 
@@ -8937,6 +9005,7 @@ def test_review_request_timeout_releases_a_stalled_local_backend_call():
             "const assert = require('assert');",
             "const CLASS_SPLIT_REVIEW_REQUEST_TIMEOUT_MS = 12000;",
             "const window = {setTimeout, clearTimeout};",
+            HARNESS_LEGACY_MODE_STUBS,
             "let stallPhase = 'headers';",
             "const stalled = (signal) => new Promise((_resolve, reject) => {",
             "  signal.addEventListener('abort', () => {",
@@ -9031,6 +9100,8 @@ def test_review_history_delete_restores_retry_only_for_known_rejection():
             "function renderClassSplitReviewedList() {} function refreshClassSplitControls() {} function refreshClassSplitVignetteControls() {}",
             "function enqueueTaskNotice() {} function setClassSplitJobStatus() {} function scheduleClassSplitPendingReviewCommitDrain() { throw new Error('must not drain staged entry'); }",
             "const window = {confirm: () => true}; const API_ROOT = '';",
+            HARNESS_LEGACY_MODE_STUBS,
+            "function classSplitWriteMutationIsBlocked() { return false; }",
             "async function fetchClassSplitReviewRequest() { const error = new Error(failureMode); if (failureMode === 'known') error.classSplitReviewHistoryCommitUnknown = false; throw error; }",
             delete_history,
             "(async () => {",

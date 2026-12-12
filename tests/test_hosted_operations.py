@@ -641,3 +641,41 @@ def test_low_disk_refuses_uploads_not_saves_and_image_reads_skip_the_artifact_lo
     health = client.get("/health").json()
     assert health["status"] == "degraded" and health["disk"]["state"] == "critical"
     assert TestClient(app).get("/health").json() == {"status": "degraded", "mode": "hosted"}
+
+
+def test_old_export_archives_are_removed_and_the_download_says_so(tmp_path):
+    import sqlite3
+    import uuid
+    from fastapi.testclient import TestClient
+    from hosted_app import create_app
+
+    app = create_app(tmp_path / "state", testing=True)
+    app.state.auth.bootstrap("administrator", PASSWORD)
+    client = TestClient(app)
+    body = client.post("/api/hosted/login", json={"username": "administrator", "password": PASSWORD}).json()
+    client.headers.update({"x-tator-csrf": body["csrf"], "x-tator-instance": body["instance_id"]})
+    dataset = client.post("/api/hosted/datasets", json={"name": "Exports", "classes": ["Vehicle"], "operation_id": str(uuid.uuid4())}).json()
+
+    def export():
+        made = client.post(f"/api/hosted/datasets/{dataset['id']}/export", json={"operation_id": str(uuid.uuid4())})
+        assert made.status_code == 200, made.text
+        return made.json()
+
+    old, recent = export(), export()
+    artifacts, maintenance = app.state.artifacts, app.state.maintenance
+    assert client.get(old["download_url"]).status_code == 200
+    with sqlite3.connect(tmp_path / "state" / "hosted.sqlite3") as con:
+        con.execute("UPDATE hosted_exports SET created_at=created_at-30*86400 WHERE id=?", (old["export_id"],))
+    assert maintenance._exports()["exports"] == 1
+    # The old archive is gone unless the recent export is the same file; the record stays.
+    same_file = old["sha256"] == recent["sha256"]
+    assert artifacts._path(old["sha256"]).exists() == same_file
+    with sqlite3.connect(tmp_path / "state" / "hosted.sqlite3") as con:
+        assert con.execute("SELECT COUNT(*) FROM hosted_exports").fetchone()[0] == 2
+        assert con.execute("SELECT COUNT(*) FROM hosted_artifact_references WHERE kind='export'").fetchone()[0] == 1
+    if not same_file:
+        gone = client.get(old["download_url"])
+        assert gone.status_code == 503 and gone.json()["error"] == "export_file_unavailable"
+    kept = client.get(recent["download_url"])
+    assert kept.status_code == 200 and int(kept.headers["content-length"]) == recent["size_bytes"]
+    assert maintenance._exports()["exports"] == 0

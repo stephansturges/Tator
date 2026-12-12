@@ -102,8 +102,10 @@ class Maintenance:
     def __init__(self, store, root: str | Path, *, interval: float | None = None,
                  clock: Callable[[], float] = time.time,
                  native_roots: Callable[[], Iterable[str | Path]] | None = None,
-                 reserve_bytes: int | None = None) -> None:
+                 reserve_bytes: int | None = None, artifacts=None) -> None:
         self.store, self.root, self.clock = store, Path(root), clock
+        self.artifacts = artifacts
+        self.export_days = _env_float("TATOR_HOSTED_EXPORT_DAYS", 14)
         self.interval = interval if interval is not None else _env_float("TATOR_HOSTED_MAINTENANCE_SECONDS", 300)
         reserve = reserve_bytes if reserve_bytes is not None else _env_float("TATOR_HOSTED_DISK_RESERVE_GB", 5) * GIB
         self.reserve_bytes = int(reserve)
@@ -166,7 +168,8 @@ class Maintenance:
         started = time.monotonic()
         report: dict = {"at": self.clock(), "errors": {}}
         for name, chore in (("database", self._database), ("records", self._records),
-                            ("files", self._files), ("workspaces", self._workspaces), ("disk", self._check_disk)):
+                            ("files", self._files), ("exports", self._exports), ("workspaces", self._workspaces),
+                            ("disk", self._check_disk)):
             if self._stop.is_set() and name != "disk":
                 break
             begun = time.monotonic()
@@ -179,7 +182,7 @@ class Maintenance:
         report["total_seconds"] = round(time.monotonic() - started, 3)
         self.last_run = report
         removed = (sum(report.get("records", {}).values()) + report.get("files", {}).get("files", 0)
-                   + report.get("workspaces", {}).get("workspaces", 0))
+                   + report.get("exports", {}).get("exports", 0) + report.get("workspaces", {}).get("workspaces", 0))
         if removed or report["errors"] or report["total_seconds"] > 5:
             log.info("hosted maintenance: %s", report)
         return report
@@ -230,6 +233,44 @@ class Maintenance:
                 if count < 2000 or self._stop.is_set():
                     break
             removed[name] = total
+        return removed
+
+    def _exports(self) -> dict:
+        """Remove the stored archive of a dataset export once it is old.
+
+        Every prepared export is kept in the artifact store so its download
+        can be retried; for a large dataset that is tens of gigabytes each,
+        for ever. The archive is removed after ``TATOR_HOSTED_EXPORT_DAYS``
+        (``0`` keeps every archive). The export record stays as history; its
+        download then says to prepare the export again. An archive that
+        something else still references is kept.
+        """
+        removed = {"exports": 0, "bytes": 0}
+        if self.artifacts is None or self.export_days <= 0:
+            return removed
+        cutoff = self.clock() - self.export_days * DAY
+        with self.store.read_connection() as con:
+            if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hosted_exports'").fetchone():
+                return removed
+            rows = con.execute(
+                "SELECT e.id,e.sha256,e.size_bytes FROM hosted_exports e WHERE e.created_at<? AND EXISTS("
+                "SELECT 1 FROM hosted_artifact_references r WHERE r.kind='export' AND r.owner_id=e.id) "
+                "ORDER BY e.created_at LIMIT 20", (cutoff,)).fetchall()
+
+        def referenced(digest: str) -> bool:
+            with self.store.read_connection() as con:
+                return con.execute("SELECT 1 FROM hosted_artifact_references WHERE sha256=? LIMIT 1", (digest,)).fetchone() is not None
+
+        for export_id, digest, size in rows:
+            if self._stop.is_set():
+                break
+            # Lock order: artifact store, then SQLite.
+            with self.artifacts.exclusive():
+                with self.store.transaction() as con:
+                    con.execute("DELETE FROM hosted_artifact_references WHERE kind='export' AND owner_id=?", (export_id,))
+                if self.artifacts.delete_unreferenced(digest, is_referenced=referenced):
+                    removed["bytes"] += int(size)
+            removed["exports"] += 1
         return removed
 
     def _files(self) -> dict:

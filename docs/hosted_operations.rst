@@ -281,11 +281,23 @@ something, failed or took more than five seconds. Requests never wait for it.
   rendering version, and recovery backup downloads after seven days
   (``TATOR_HOSTED_RECOVERY_DOWNLOAD_DAYS``): download a recovery backup and
   keep it elsewhere; the server copy is only a staging file.
+* **Prepared exports.** The archive of a dataset export is kept so its
+  download can be retried; for a large dataset that is tens of gigabytes each.
+  It is removed after fourteen days (``TATOR_HOSTED_EXPORT_DAYS``; ``0`` keeps
+  every archive). The export stays listed as history, and its download then
+  says to prepare the export again.
 * **Server job workspaces.** Each heavy job copies its images and models into a
   ``native-*`` workspace under the job's ``native_root``. Published results
   are kept in the artifact store, so a workspace is removed once nothing was
   written in it for three days (``TATOR_HOSTED_WORKSPACE_DAYS``) and no job
   from that root is still running or publishing.
+
+**Thumbnails.** An image added through the browser gets its grid thumbnail
+while it uploads. An image added by a migration import gets it in the
+background after the service starts: one thumbnail at a time, in the order the
+grid shows the images, so the first scroll through a large imported dataset
+does not wait for them. ``TATOR_HOSTED_THUMBNAIL_WARMUP=0`` turns this off;
+thumbnails are then made when an image is first shown.
 
 **Free disk.** ``TATOR_HOSTED_DISK_RESERVE_GB`` (default 5) is kept free on
 the state directory's disk for saving annotations. Inside the reserve, image
@@ -348,6 +360,14 @@ and labelmap bytes. It never discovers membership by walking a live directory.
 The caller enforces administrator authorization and confirmed-only membership.
 An ordinary dataset ZIP excludes account state, Incoming work and server
 recovery history and cannot replace a full encrypted recovery backup.
+
+Images are stored in the archive as they are (they are compressed already);
+labels and text are deflated. Preparing an export writes the archive once and
+holds the shared artifact lock only to record it. The download announces its
+size, starts at once and is checked against the archive's hash while it is
+sent: a damaged archive ends as a failed download, never as a complete-looking
+file. Preparing the export of a large dataset
+took about ten minutes in one request on a loaded development machine.
 
 Encoded media and immutable working views
 -----------------------------------------

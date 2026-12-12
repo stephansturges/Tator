@@ -49,7 +49,7 @@
             for (const [modelId, reason] of Object.entries(catalog.unavailable_models || {})) {
                 const problem = node("p", `${modelId} is installed but cannot be used. ${reason}`); problem.setAttribute("role", "alert"); content.append(problem);
             }
-            const sam = section("Your segmentation model", "Installed SAM1 and SAM3 models are available in every dataset. Your choice and image cache follow your account, without changing anyone else's tools.");
+            const sam = section("Your segmentation model", "Installed SAM1 and SAM3 models are available in every dataset. Your choice and image cache follow your account, without changing anyone else's tools. Your tools run in your own worker on the server: it loads when you first use a tool and unloads after 15 minutes unused. By default the server runs at most five workers per GPU; when all are in use, your request waits until one is free.");
             const allowed = catalog.sam_allowed_model_ids;
             const candidates = catalog.models.filter(model => ["sam1", "sam3"].includes(model.kind) && (!Array.isArray(allowed) || allowed.includes(model.model_id)));
             if (!candidates.length && !catalog.sam?.model_id) {
@@ -78,7 +78,7 @@
                 panel.append(node("p", `Current model: ${catalog[kind]?.model_id || "Not selected"}`));
                 if (user()?.role !== "admin") continue;
                 const models = catalog.models.filter((model) => kind === "detector" ? ["yolo", "rfdetr"].includes(model.kind) : model.kind === kind);
-                const setLabel = {detector: "Set dataset detector", classifier: "Set dataset classifier", edr: "Set detection recipe"}[kind];
+                const setLabel = {detector: "Set dataset detector", classifier: "Set dataset class predictor", edr: "Set detection recipe"}[kind];
                 const offered = models.some((model) => model.model_id === proposed[kind]) && proposed[kind] !== catalog[kind]?.model_id ? proposed[kind] : null;
                 const choice = choices(panel, `${title} model`, models, offered || catalog[kind]?.model_id), mapping = node("div"); mapping.className = "hosted-model-mapping";
                 const origin = node("p"); panel.append(origin, mapping);
@@ -166,7 +166,7 @@
             // Something is on its way while the server is not simply available or this person's tools are loading or working.
             settled = value.phase === "available" && !["loading", "busy"].includes(value.user?.state) && !(value.user?.queued > 0);
             const phase = { pausing: "Pausing assistance for administrator compute", draining: "Finishing active tools before administrator compute", unloading: "Unloading assistance for administrator compute", heavy: "Assistance paused for administrator compute", restoring: "Reloading your annotation tools", failed: "Assistance recovery failed; an administrator needs to check the runtime", closed: "Annotation assistance is offline" }[value.phase];
-            stateLabel.textContent = phase ? `${phase}. You can still annotate and save manually.` : ({ loading: "Loading your annotation tools…", busy: "Your annotation tool is working…", unloaded: "Tools load when you first use them", ready: "Annotation tools ready", failed: "A tool failed to load. Open Tools for its settings." }[value.user.state] || "Annotation tools available");
+            stateLabel.textContent = phase ? `${phase}. You can still annotate and save manually.` : ({ loading: "Loading your annotation tools…", busy: "Your annotation tool is working…", unloaded: "Tools load when you first use them", ready: "Annotation tools ready", failed: "A tool failed to load. Open Tools & models for its settings." }[value.user.state] || "Annotation tools available");
             const configured = Object.values(value.capabilities || {}).some((item) => item.configured);
             if (!configured && value.phase === "available") stateLabel.textContent = "No assistance models configured · manual annotation is available";
             if (canvas()) {

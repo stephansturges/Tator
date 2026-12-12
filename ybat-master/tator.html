@@ -3029,11 +3029,11 @@
                         <div class="qwen-train-callouts">
                             <div>
                                 <strong>Official LoRA</strong>
-                                <p>Uses the Qwen3 training recipe with LoRA adapters on the full-precision base model. Best quality if you have enough VRAM.</p>
+                                <p>Trains LoRA adapters on the unquantized base model (bf16 or fp16 on a CUDA GPU, float32 on the processor). Needs the most GPU memory.</p>
                             </div>
                             <div>
                                 <strong>TRL QLoRA</strong>
-                                <p>Quantizes the base model to 4-bit (NF4) and trains adapters via TRL. Ideal when GPU memory is tight.</p>
+                                <p>Loads the base model in 4-bit (NF4, bitsandbytes on CUDA) and trains LoRA adapters via TRL. Uses much less GPU memory than LoRA on the unquantized model.</p>
                             </div>
                         </div>
                         <p class="qwen-train-note">

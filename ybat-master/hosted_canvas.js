@@ -247,8 +247,9 @@
         const parent = $("hostedSaveState")?.parentElement;
         if (!parent || $("hostedSignIn")) return;
         const button = node("button", "Sign in again"); button.type = "button"; button.id = "hostedSignIn";
-        button.title = "Your unsent draft stays in this tab. After signing in, reopen this image to recover it.";
-        button.onclick = () => { leavingWithDraft = true; location.assign(backUrl()); };
+        button.title = "Your unsent draft stays in this tab. After signing in, this image opens again and the draft is recovered.";
+        // The workspace returns to this page after a sign-in (it accepts only this server's own pages).
+        button.onclick = () => { leavingWithDraft = true; location.assign("/?" + new URLSearchParams({next: location.pathname + location.search})); };
         parent.append(button);
     }
     async function explainOwnership() {

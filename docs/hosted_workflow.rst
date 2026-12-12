@@ -550,8 +550,8 @@ was taken over says the image continued in another tab of yours; edits made
 there afterwards stay in that tab only. If the editing reservation expires
 while you are signed in, use **Reconnect editing**. When the session ends, the
 canvas offers **Sign in again**: it keeps the unsent draft in this tab, opens the
-sign-in page without a leave-page warning and returns to the same work list,
-where reopening the image offers **Recover my draft** (described below).
+sign-in page without a leave-page warning and, after you sign in, opens the same
+image again, where the draft is recovered (described below).
 
 When an administrator gives an open image to someone else or recalls it, the
 canvas says so as soon as the server refuses a save or the next half-minute check
@@ -802,7 +802,8 @@ When a connection or save fails
 If another tab logs out or editing authority expires, the canvas first retains
 its latest unsent draft in this tab's browser storage, then disables editing.
 The retained draft belongs to the original account and image. Sign in again in
-the same tab and reopen the image to choose **Recover my draft**. Recovery checks
+the same tab; the image opens again and the draft is restored, or **Recover my
+draft** is offered when a command was still on its way. Recovery checks
 the original command's receipt and the current server version before restoring;
 it cannot automatically overwrite a newer saved version. Keep this browser tab
 open until recovery is complete. If browser storage cannot retain the draft, an

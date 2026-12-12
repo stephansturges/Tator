@@ -3056,7 +3056,7 @@
                                 Select a Qwen3-ready dataset to start training.
                             </div>
                         </div>
-                        <div class="training-help">Training uses the dataset's existing train/val JSONL splits.</div>
+                        <div class="training-help">Training uses the dataset's own train and validation lists. If it has no validation entries, about a tenth of the images are held out for validation in this run only, whole capture groups at a time; the dataset is not changed.</div>
                         <div class="training-field">
                             <label>Base model</label>
                             <div>
@@ -3482,7 +3482,7 @@
                 <div class="training-wrapper two-col">
                     <section class="training-form-section">
                         <h2>Train YOLOv8</h2>
-                        <p class="training-help">Train YOLOv8 on any dataset managed in the Dataset Management tab. We keep only <code>best.pt</code> + metrics to avoid disk bloat.</p>
+                        <p class="training-help">Train YOLOv8 on any dataset managed in the Dataset Management tab. Each run keeps <code>best.pt</code>, its label map and metrics; other checkpoints are deleted. If the dataset has no validation images, about a tenth of its images are held out for validation in this run only, whole capture groups at a time; splits set on the hosted dataset are kept, test images are left out, and the dataset is not changed. Without a GPU the run trains on the processor (much slower) and records the device it used.</p>
                         <div class="training-field">
                             <label>Dataset</label>
                             <div class="sam3-dataset-row">
@@ -3785,7 +3785,7 @@
                 <div class="training-wrapper two-col">
                     <section class="training-form-section">
                         <h2>Train RF-DETR</h2>
-                        <p class="training-help">Train RF-DETR on datasets from the Dataset Management tab. We keep only best checkpoints + metrics.</p>
+                        <p class="training-help">Train RF-DETR on datasets from the Dataset Management tab. Each run keeps its best checkpoints, label map, log and metrics. If the dataset has no validation images, about a tenth of its images are held out for validation in this run only, whole capture groups at a time; splits set on the hosted dataset are kept, test images are left out, and the dataset is not changed. Without a CUDA GPU the run trains on the processor (much slower) and records the device it used.</p>
                         <div class="training-help" style="margin: 8px 0 14px; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 12px; background: #f8fafc;">
                             <div style="font-weight: 600; color: #0f172a;">Model scale &amp; resolution</div>
                             <div style="margin-top: 6px;">

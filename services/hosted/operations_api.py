@@ -92,7 +92,13 @@ def install_operations_api(app, store, auth, artifacts, admin, root):
         destination = export_dir / (name + ".zip")
         # The durable content-addressed artifact serves the download and its
         # retries, so no second copy of the archive is written.
-        result = operations.export_canonical(identity, dataset_id, destination, body.operation_id, body.snapshot_id, materialize=False)
+        try:
+            result = operations.export_canonical(identity, dataset_id, destination, body.operation_id, body.snapshot_id, materialize=False)
+        except (BackupError, OSError) as error:
+            # A stored file that cannot be read, or a full disk: say so instead of a bare server error.
+            raise DomainError("export_failed", 503,
+                "The export could not be prepared: a stored file could not be read or the server ran out of space. "
+                "Nothing was changed; an administrator can check the server's disk and try again.") from error
         return {key: value for key, value in result.items() if key != "path"} | {
             "download_url": f"/api/hosted/exports/{result['export_id']}",
             "filename": operations.export_download_name(identity, result["export_id"])}

@@ -553,7 +553,11 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
 
     @app.get("/api/hosted/class-requests")
     def class_requests(dataset_id: str | None = None, identity: Actor = Depends(actor)):
-        return {"requests": store.list_class_requests(identity, dataset_id)}
+        rows = store.list_class_requests(identity, dataset_id, resolved_limit=51)
+        resolved = sorted((row for row in rows if row["state"] != "pending"), key=lambda row: (row["reviewed_at"] or 0, row["id"]))
+        if len(resolved) > 50:
+            rows = [row for row in rows if row["id"] != resolved[0]["id"]]
+        return {"requests": rows, "older_resolved_hidden": len(resolved) > 50}
 
     @app.post("/api/hosted/datasets/{dataset_id}/class-requests")
     def request_class(dataset_id: str, body: ClassRequest, identity: Actor = Depends(actor)):

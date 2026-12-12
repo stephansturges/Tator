@@ -238,7 +238,7 @@
             if (imageId !== origin || ![403, 404].includes(error.status)) return;
             text = boot.user.role === "annotator" ? "No longer assigned to you" : "No longer available";
         }
-        if ($("hostedStateLine") && dataset) $("hostedStateLine").textContent = `${dataset.name} · ${text} · ${boot.user.username}`;
+        if ($("hostedStateLine") && dataset) $("hostedStateLine").textContent = `${dataset.name} · ${text} · ${stateOwner()}`;
     }
     // An expired session or a lost image keeps the draft in this tab, so
     // leaving needs no browser warning; reopening the image offers recovery.
@@ -705,7 +705,7 @@
             // Releasing bumps the generation; only a new version or state means
             // this read-only view is out of date.
             const changed = current.state !== record.state || current.current_version !== record.current_version || current.assignee_id !== record.assignee_id;
-            if ($("hostedStateLine")) $("hostedStateLine").textContent = `${dataset.name} · ${stateText(current)} · ${boot.user.username}`;
+            if ($("hostedStateLine")) $("hostedStateLine").textContent = `${dataset.name} · ${stateText(current)} · ${stateOwner(current)}`;
             if (!changed) {
                 busy = true; update();
                 record = { ...record, ...current };
@@ -962,7 +962,7 @@
         $("hostedComplete").checked = record.complete; $("hostedNegative").checked = record.negative;
         if ($("hostedFeedback")) $("hostedFeedback").value = "";
         document.querySelector(".hosted-canvas-title strong").textContent = record.filename;
-        if ($("hostedStateLine")) $("hostedStateLine").textContent = `${dataset.name} · ${stateText()} · ${boot.user.username}`;
+        if ($("hostedStateLine")) $("hostedStateLine").textContent = `${dataset.name} · ${stateText()} · ${stateOwner()}`;
         document.querySelectorAll(".hosted-review-note").forEach((item) => item.remove());
         window.TatorHostedCanvas.freeze(true);
         window.TatorHostedCanvas.activate(record, dataset);
@@ -1120,7 +1120,7 @@
         const headerTools = node("div"); headerTools.className = "hosted-canvas-header-tools";
         const themeButton = document.getElementById("themeToggleButton"); if (themeButton) headerTools.append(themeButton);
         headerTools.append(toggle); header.append(headerTools);
-        const stateLine = node("small", `${dataset.name} · ${stateText()} · ${boot.user.username}`); stateLine.id = "hostedStateLine";
+        const stateLine = node("small", `${dataset.name} · ${stateText()} · ${stateOwner()}`); stateLine.id = "hostedStateLine";
         const title = node("div"); title.className = "hosted-canvas-title"; title.append(node("strong", record.filename), stateLine);
         const breadcrumb = node("small"); breadcrumb.id = "hostedBreadcrumb"; title.append(breadcrumb);
         const trancheTitle = node("strong"); trancheTitle.id = "hostedTrancheTitle"; title.append(trancheTitle);
@@ -1192,6 +1192,11 @@
         narrow.append(node("strong", "Annotation needs a larger screen"), node("p", "Open this image on a computer or a tablet at least 768 pixels wide. Your saved work is kept."));
         addButton(narrow, "hostedNarrowBack", "← Back to the workspace", () => $("hostedBack").click());
         document.body.append(panel, dialog, narrow, buildHelp());
+        // Closed legacy .modal overlays are only transparent: keep them inert so Tab never stops on them.
+        for (const modal of document.querySelectorAll(".modal")) {
+            const sync = () => { modal.inert = !modal.classList.contains("visible"); };
+            sync(); new MutationObserver(sync).observe(modal, {attributes: true, attributeFilter: ["class"]});
+        }
         $("canvas")?.setAttribute("aria-label", "Image to annotate. Drag to draw a box in the selected class; click a box to select it.");
         installTouch();
         minimize(startMinimized, false);
@@ -1329,6 +1334,10 @@
         const sync = () => { root.style.setProperty("--hosted-nav-height", `${nav && !nav.hidden ? nav.getBoundingClientRect().height : 0}px`); window.dispatchEvent(new Event("resize")); };
         sync();
         if (nav && window.ResizeObserver) new ResizeObserver(sync).observe(nav);
+    }
+    function stateOwner(value = record) {
+        if (!value?.assignee_id || value.assignee_id === boot.user.user_id) return boot.user.username;
+        return queue?.row(value.id)?.assignee_name || userNames.get(value.assignee_id) || "an annotator";
     }
     function stateText(value = record) {
         const row = queue?.row(value.id);

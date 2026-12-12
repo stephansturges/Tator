@@ -138,20 +138,20 @@
                             <div id="bboxInformation"></div>
                             <hr />
                             <div class="training-field training-field--inline">
-                                <label for="autoMode">Auto Class</label>
+                                <label for="autoMode" title="After you draw a box, the classifier proposes a class for that crop and applies it. If it answers background or unknown, the box keeps the class it was drawn with.">Auto Class</label>
                                 <input type="checkbox" id="autoMode" name="autoMode" />
                             </div>
                             <div class="training-field training-field--inline">
-                                <label for="autoClassMarginEnabled">Auto-class clarity guard<span class="help-icon" title="Optional. Require the top CLIP class to beat the runner-up by a minimum margin before we accept it. Helps avoid ambiguous auto-class suggestions.">?</span></label>
+                                <label for="autoClassMarginEnabled">Auto-class clarity guard<span class="help-icon" title="Optional. The top class must beat the runner-up by at least the min margin below before Auto Class applies it.">?</span></label>
                                 <input type="checkbox" id="autoClassMarginEnabled" />
                             </div>
                             <div class="training-field">
-                                <label for="autoClassMarginValue">Auto-class min margin<span class="help-icon" title="Minimum difference between the best and second-best CLIP class. If the gap is smaller, we keep the current class instead of auto-assigning.">?</span></label>
+                                <label for="autoClassMarginValue">Auto-class min margin<span class="help-icon" title="Minimum gap between the top and second class probabilities, 0 to 1 (default 0.2). If the gap is smaller, the box keeps the class it was drawn with.">?</span></label>
                                 <input type="number" id="autoClassMarginValue" value="0.2" min="0" max="1" step="0.01" />
                                 <div class="training-help">Use higher values for stricter auto-class picks (fewer ambiguous labels).</div>
                             </div>
                             <div class="training-field training-field--inline">
-                                <label for="autoClassMarginWarn">Show ambiguity notice<span class="help-icon" title="If the clarity guard rejects a class, show a quick notice that the classifier is unclear between candidate classes.">?</span></label>
+                                <label for="autoClassMarginWarn">Show ambiguity notice<span class="help-icon" title="When the clarity guard rejects a class, show a notice naming the top two candidate classes.">?</span></label>
                                 <input type="checkbox" id="autoClassMarginWarn" />
                             </div>
                             <div class="training-field training-field--inline">
@@ -4832,7 +4832,7 @@
                                                     <input type="checkbox" id="datasetUploadCurrentSplit" />
                                                     Create validation split
                                                 </label>
-                                                <div class="training-help">Splits the current labeling set into train/val before upload (seeded shuffle).</div>
+                                                <div class="training-help">Moves Val percent of the images (1 to 50, default 10; at least one) to a val split, chosen by a shuffle with Val seed (default 42). Needs two or more images.</div>
                                             </div>
                                             <div>
                                                 <label for="datasetUploadCurrentValPercent">Val percent</label>

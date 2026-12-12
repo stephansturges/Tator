@@ -201,7 +201,7 @@ Hosted review mounts these routes beneath
 uses the configured ``/api/hosted/tools/heavy`` task; the mounted pruning
 creation route cannot start a new producer run. Hosted session and snapshot
 checks apply in addition to the shared review ledger. The hosted review page
-follows the dark and Pip-Boy themes chosen in the dataset workspace, and its
+follows the Dark, Light or Pip-Boy theme chosen in the dataset workspace, and its
 source line reads "Connected to the saved server analysis".
 
 A hosted review describes one frozen confirmed revision. When the dataset

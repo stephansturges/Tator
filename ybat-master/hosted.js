@@ -66,14 +66,15 @@
         try { await refresh(); notice(message); }
         catch (error) { if (!error.stale) notice(`${message} The view could not refresh; use Refresh to load the saved state.`, true); }
     }
-    // Light or dark; double-click the button for the Pip-Boy theme, where a click switches green and amber.
+    // Dark or light; double-click the button for the Pip-Boy theme, where a click switches green and amber.
     // The keys are the annotation canvas and workbench ones, so the choice follows the person across the app.
     (() => {
         const read = key => { try { return localStorage.getItem(key); } catch (_) { return null; } };
         const write = (key, value) => { try { localStorage.setItem(key, value); } catch (_) {} };
         const saved = read("tator.themeMode"), older = read("tator.hosted.theme");
-        let mode = ["light", "dark", "pipboy"].includes(saved) ? saved : ["light", "dark"].includes(older) ? older : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-        let classic = ["light", "dark"].includes(read("tator.classicThemeMode")) ? read("tator.classicThemeMode") : mode === "dark" ? "dark" : "light";
+        // Nothing stored opens in Dark, whatever the system preference.
+        let mode = ["light", "dark", "pipboy"].includes(saved) ? saved : ["light", "dark"].includes(older) ? older : "dark";
+        let classic = ["light", "dark"].includes(read("tator.classicThemeMode")) ? read("tator.classicThemeMode") : mode === "light" ? "light" : "dark";
         let accent = read("tator.pipboyAccent") === "amber" ? "amber" : "green", clickTimer = null;
         function apply(next, persist) {
             mode = next; if (mode !== "pipboy") classic = mode;

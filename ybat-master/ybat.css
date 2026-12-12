@@ -23,11 +23,12 @@ body {
     right: 16px;
     bottom: 16px;
     min-width: 210px;
-    background: rgba(15, 23, 42, 0.92);
-    color: #f8fafc;
+    background: var(--t-bg1);
+    color: var(--t-hi);
+    border: 1px solid var(--t-line-strong);
     border-radius: 3px;
     padding: 10px 14px;
-    box-shadow: 0 10px 25px rgba(15, 23, 42, 0.35);
+    box-shadow: 0 10px 25px var(--t-shadow);
     font-size: 13px;
     z-index: 50;
     opacity: 0;
@@ -48,7 +49,7 @@ body {
 
 .ingest-progress__detail {
     font-size: 12px;
-    color: #cbd5f5;
+    color: var(--t-muted);
 }
 
 .task-queue {
@@ -60,11 +61,12 @@ body {
     max-width: 260px;
     max-height: 40vh;
     overflow-y: auto;
-    background: rgba(15, 23, 42, 0.92);
-    color: #f8fafc;
+    background: var(--t-bg1);
+    color: var(--t-hi);
+    border: 1px solid var(--t-line-strong);
     border-radius: 3px;
     padding: 10px 12px;
-    box-shadow: 0 10px 25px rgba(15, 23, 42, 0.35);
+    box-shadow: 0 10px 25px var(--t-shadow);
     font-size: 12px;
     z-index: 50;
     opacity: 0;
@@ -83,7 +85,7 @@ body {
     justify-content: space-between;
     align-items: center;
     padding: 4px 0;
-    border-bottom: 1px solid rgba(248, 250, 252, 0.08);
+    border-bottom: 1px solid var(--t-line-soft);
     font-weight: 500;
 }
 
@@ -93,7 +95,7 @@ body {
 
 .task-queue__entry--notice .task-queue__label {
     text-align: left;
-    color: #fde68a;
+    color: var(--t-amber);
     font-weight: 600;
 }
 
@@ -101,7 +103,7 @@ body {
     text-transform: uppercase;
     font-size: 10px;
     letter-spacing: 0.04em;
-    color: #cbd5f5;
+    color: var(--t-muted);
     margin-right: 8px;
 }
 
@@ -109,7 +111,7 @@ body {
     flex: 1;
     text-align: right;
     font-weight: 600;
-    color: #e2e8f0;
+    color: var(--t-text);
 }
 
 .qwen-caption-live-toast {
@@ -3065,7 +3067,7 @@ body.annotation-focus-mode .class-scroll-indicator {
 .embedding-benchmark-note {
     margin-top: 8px;
     max-width: 980px;
-    border: 1px solid rgba(37, 99, 235, 0.2);
+    border: 1px solid var(--t-info-line);
     border-radius: 2px;
     background: var(--t-info-bg);
     padding: 8px 10px;
@@ -3093,7 +3095,7 @@ body.annotation-focus-mode .class-scroll-indicator {
 }
 
 .embedding-benchmark-note__item {
-    border: 1px solid rgba(148, 163, 184, 0.36);
+    border: 1px solid var(--t-line);
     border-radius: 2px;
     background: var(--t-bg2);
     padding: 7px;
@@ -6022,7 +6024,7 @@ body.annotation-focus-mode .class-scroll-indicator {
 .sam-status-progress {
     width: 100%;
     height: 4px;
-    background: rgba(37, 99, 235, 0.15);
+    background: var(--t-line-soft);
     border-radius: 999px;
     margin-top: 4px;
     overflow: hidden;
@@ -6038,7 +6040,11 @@ body.annotation-focus-mode .class-scroll-indicator {
 #samStatusProgressFill {
     width: 0;
     height: 100%;
-    background: linear-gradient(90deg, var(--t-accent) 0%, var(--t-accent) 100%);
+    background: var(--t-accent);
+    animation: none;
+}
+
+.sam-status-progress.active:not([aria-hidden="true"]) #samStatusProgressFill {
     animation: sam-status-progress 1.4s ease-in-out infinite;
 }
 
@@ -7947,8 +7953,8 @@ html.theme-pipboy .class-split-multi-selection__clear {
 }
 
 html.theme-dark .class-split-qwen-mechanism {
-    background: rgba(15, 23, 42, 0.52);
-    border-color: rgba(148, 163, 184, 0.28);
+    background: var(--t-bg2);
+    border-color: var(--t-line);
 }
 
 html.theme-dark .class-split-qwen-mechanism__steps,
@@ -7979,8 +7985,8 @@ html.theme-dark .class-split-cluster-item__body span {
 }
 
 html.theme-dark .embedding-benchmark-note {
-    background: rgba(15, 23, 42, 0.58);
-    border-color: rgba(96, 165, 250, 0.32);
+    background: var(--t-info-bg);
+    border-color: var(--t-info-line);
 }
 
 html.theme-dark .embedding-benchmark-note summary {
@@ -7994,7 +8000,7 @@ html.theme-dark .embedding-benchmark-note__item span {
 
 html.theme-dark .embedding-benchmark-note__item {
     background: var(--t-bg2);
-    border-color: rgba(148, 163, 184, 0.28);
+    border-color: var(--t-line);
 }
 
 html.theme-dark .embedding-benchmark-note__item strong {

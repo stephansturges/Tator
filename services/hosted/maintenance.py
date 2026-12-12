@@ -10,8 +10,7 @@ What it bounds:
 
 * the SQLite write-ahead log (passive checkpoints; the writers' journal size
   limit then truncates it) and query-planner statistics (``PRAGMA optimize``);
-* expired sign-in sessions, old used or long-expired invitation links and
-  expired editor leases;
+* expired sign-in sessions, old login attempts and expired editor leases;
 * leftovers of interrupted work: artifact staging files, half-written
   thumbnails, materialized export downloads, recovery backup downloads after
   their download window, and finished heavy-job workspaces (each holds a copy
@@ -210,9 +209,9 @@ class Maintenance:
         now = self.clock()
         chores = (
             ("sessions", "hosted_sessions", "expires_at<?", (now - DAY,)),
-            # Used links and links expired a month ago; the admin still sees
-            # a recently expired invitation as expired.
-            ("auth_links", "hosted_auth_links", "(used_at IS NOT NULL AND used_at<?) OR expires_at<?", (now - 30 * DAY, now - 30 * DAY)),
+            # Invitation links are not swept: there is at most one per user
+            # (a new link replaces the old), and an expired, unused one is
+            # how the people list shows a never-accepted invitation.
             ("auth_attempts", "hosted_auth_attempts", "at<?", (now - DAY,)),
             # A lease row is dropped by an ordinary release too; generations
             # live on the image row, so removing an expired lease is safe.

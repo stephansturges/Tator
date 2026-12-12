@@ -443,11 +443,11 @@
                                                     <div class="training-help">Windowed adds crop captions and, when crop captions exist, a separate merge pass after full-image composition.</div>
                                                 </div>
                                                 <div class="qwen-caption-settings__field">
-                                                    <label for="qwenCaptionWindowSize" title="Detailed/windowed mode splits the image into overlapping crops. This is the crop size in pixels.">Window size (px)</label>
+                                                    <label for="qwenCaptionWindowSize" title="Windowed mode splits the image into overlapping square crops. Crop side in pixels, 128 to 4096; an empty field uses 672. A crop is never larger than the image's shorter side.">Window size (px)</label>
                                                     <input id="qwenCaptionWindowSize" type="number" min="128" max="4096" placeholder="672">
                                                 </div>
                                                 <div class="qwen-caption-settings__field">
-                                                    <label for="qwenCaptionWindowOverlap" title="Overlap between caption crops in Detailed/windowed mode (0.0-0.1). Higher overlap increases redundancy at crop edges.">Window overlap</label>
+                                                    <label for="qwenCaptionWindowOverlap" title="Fraction of each crop shared with its neighbour in windowed mode, 0 to 0.1; an empty field uses 0.1. More overlap repeats more content at crop edges.">Window overlap</label>
                                                     <input id="qwenCaptionWindowOverlap" type="number" min="0" max="0.1" step="0.01" placeholder="0.1">
                                                 </div>
                                                 <div class="qwen-caption-settings__field">

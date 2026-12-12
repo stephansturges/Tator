@@ -49,9 +49,12 @@ delete confirmation warns when the copy still has edits that are not applied.
 
 Tabs with their own dataset list, such as the training tabs, detection
 recipes, captions and the ingestion reference, select the open dataset until
-you pick another one in that list yourself.
+you pick another one in that list yourself. These lists show only the newest
+copy of each hosted dataset; older copies stay in Dataset Management, where
+you can open or delete them, and under **Hosted data** with their edits.
 
-The bar at the top of the workbench returns to the admin workspace. It always
+The bar at the top of the workbench returns to the admin workspace, saving
+label edits that were not autosaved yet before it leaves. It always
 describes the copy that is actually open: open another copy from Dataset
 Management and the bar, **Make fresh copy**, **Review edits** and the
 **Admin workspace** link follow it to that copy's hosted dataset. When the open

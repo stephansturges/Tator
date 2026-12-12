@@ -136,7 +136,9 @@ def install_workbench(app, *, auth, origin: str, cookie: str, web_root: Path, ur
         # was opened for, so restoring never offers another dataset's copy.
         boot = {"tab": tab if tab in TABS else "class-split", "dataset": dataset,
                 "user": {"id": identity.user_id, "name": identity.username},
-                "copies": await run_in_threadpool(bridge.copy_ids, dataset) if bridge is not None and dataset else []}
+                "copies": await run_in_threadpool(bridge.copy_ids, dataset) if bridge is not None and dataset else [],
+                # Older copies stay out of the tabs' dataset lists (see hosted_workbench.js).
+                "older_copies": await run_in_threadpool(bridge.superseded_copy_ids) if bridge is not None else []}
         head = ('<head><base href="/"><script>window.TATOR_WORKBENCH=Object.assign('
                 + json.dumps(boot).replace("<", "\\u003c")
                 + ',{apiRoot:location.origin+"/workbench/api"});</script>'

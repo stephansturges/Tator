@@ -435,6 +435,20 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
     # stored plan. Read those plans now, not inside the first request.
     warm_import_reports(store)
 
+    # An image added by a migration import has no grid thumbnail until someone
+    # looks at it. Make the missing ones in the background, one at a time.
+    # TATOR_HOSTED_THUMBNAIL_WARMUP=0 turns this off; a test app leaves it off
+    # unless the variable asks for it.
+    if os.environ.get("TATOR_HOSTED_THUMBNAIL_WARMUP", "0" if testing else "1").strip().lower() not in ("", "0", "false", "no", "off"):
+        import threading
+        from services.hosted.thumbnail_warmup import warm_missing_thumbnails
+        stop_thumbnail_warmup = threading.Event()
+        warm_missing_thumbnails(store, thumbnails, stop=stop_thumbnail_warmup)
+
+        async def end_thumbnail_warmup():
+            stop_thumbnail_warmup.set()
+        shutdown_hooks.append(end_thumbnail_warmup)
+
     @app.post("/api/hosted/datasets/{dataset_id}/guidance")
     def dataset_guidance(dataset_id: str, body: DatasetGuidance, identity: Actor = Depends(admin)):
         return store.patch_dataset_settings(identity, dataset_id,

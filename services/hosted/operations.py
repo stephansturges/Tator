@@ -585,14 +585,14 @@ class HostedOperations:
             with tempfile.TemporaryDirectory(prefix="export-", dir=self.artifacts.staging) as directory:
                 archive = Path(directory) / "dataset.zip"
                 create_canonical_zip(archive, self._export_entries(manifest), artifacts=self.artifacts)
-                # Hash and store the archive before taking the shared lock: for a
-                # large dataset that takes minutes, and uploads must not wait for
-                # it. Only recording the reference needs the lock; if the stored
-                # copy was collected in between, it is stored again there.
-                reference = self.artifacts.put_file(archive)
+                # Hash the archive before taking the shared lock: for a large
+                # dataset that takes minutes, and uploads must not wait for it.
+                # The archive already lies in the store's staging folder, so it
+                # is renamed into place rather than copied, under the same lock
+                # that records the reference (nothing can collect it between).
+                sealed = self.artifacts.seal(archive)
                 with self.artifacts.exclusive():
-                    if not self.artifacts.contains(reference):
-                        reference = self.artifacts.put_file(archive)
+                    reference = self.artifacts.adopt(archive, sealed=sealed)
                     def run(con: sqlite3.Connection) -> dict[str, Any]:
                         export_id = _id("export")
                         con.execute("INSERT INTO hosted_exports VALUES (?,?,?,?,?,?)", (export_id, frozen["snapshot_id"], reference.sha256, reference.size_bytes, actor.user_id, self.store.clock()))

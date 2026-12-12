@@ -83,7 +83,7 @@ def _make_qwen_train_only_dataset(tmp_path, monkeypatch):
 
 def test_qwen_mlx_general_default_is_aeon_but_caption_default_is_compact():
     assert api.QWEN_MLX_DEFAULT_MODEL == AEON_MLX_ID
-    assert api.QWEN_MLX_CAPTION_DEFAULT_MODEL == "mlx-community/Qwen3-VL-4B-Instruct-4bit"
+    assert api.QWEN_MLX_CAPTION_DEFAULT_MODEL == "PocketAiHub/Qwen3.8-27B-Abliterated-MTPLX-Optimized-Speed"
 
 
 def test_qwen_mlx_auto_lazy_load_uses_model_size(monkeypatch):

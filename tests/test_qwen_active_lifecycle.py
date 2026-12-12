@@ -1,11 +1,57 @@
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
 
 import pytest
 
 import localinferenceapi as api
+
+
+def _isolate_storage_library(tmp_path: Path, monkeypatch, **roots: Path) -> None:
+    """Dataset deletes go through the storage library (see docs/dataset_library.rst).
+
+    Keep its catalog, scanned roots and entity store under tmp_path, and point the
+    dataset listing (bound to the roots at import) at the same roots.
+    """
+    base = tmp_path / "_storage_library"
+    for name in (
+        "CLASS_ANALYSIS_ROOT",
+        "CLASS_ANALYSIS_CACHE_ROOT",
+        "LOCAL_SALAD_HEAD_ROOT",
+        "DATASET_REGISTRY_ROOT",
+        "SAM3_DATASET_ROOT",
+        "QWEN_DATASET_ROOT",
+        "DATASET_TRANSIENT_STATE_ROOT",
+        "DATASET_ANNOTATION_EXPORT_CACHE_ROOT",
+        "DATASET_UPLOAD_ROOT",
+        "YOLO_DATASET_UPLOAD_SESSION_ROOT",
+    ):
+        monkeypatch.setattr(api, name, roots.get(name, base / name.lower()))
+    monkeypatch.setenv("TATOR_ANNOTATION_ENTITY_STORE_PATH", str(base / "entity" / "annotation_entities.sqlite3"))
+    monkeypatch.setattr(api, "_STORAGE_LIBRARY_SERVICE", None)
+    monkeypatch.setattr(api, "_STORAGE_LIBRARY_SERVICE_KEY", None)
+    monkeypatch.setattr(
+        api,
+        "_list_all_datasets",
+        functools.partial(
+            api._list_all_datasets,
+            dataset_registry_root=api.DATASET_REGISTRY_ROOT,
+            sam3_dataset_root=api.SAM3_DATASET_ROOT,
+            qwen_dataset_root=api.QWEN_DATASET_ROOT,
+        ),
+    )
+
+
+def _library_blocking_users(exc) -> list[tuple[str, str]]:
+    detail = exc.detail if isinstance(exc.detail, dict) else {}
+    assert detail.get("code") == "library_cleanup_blocked", exc.detail
+    return [
+        (blocker["user"]["kind"], blocker["user"]["job_id"])
+        for blocker in detail.get("blockers") or []
+        if blocker.get("code") == "active_operation"
+    ]
 
 
 def _set_missing_custom_qwen_active(tmp_path: Path, monkeypatch) -> Path:
@@ -249,12 +295,16 @@ def test_delete_qwen_dataset_blocks_active_training_reference(
     qwen_root = tmp_path / "qwen_datasets"
     dataset_root = qwen_root / "demo"
     dataset_root.mkdir(parents=True, exist_ok=True)
+    (dataset_root / api.QWEN_METADATA_FILENAME).write_text(
+        json.dumps({"id": "demo", "label": "Demo Qwen"}),
+        encoding="utf-8",
+    )
     job = api.QwenTrainingJob(
         job_id="job-active",
         status="running",
         config={"dataset_root": str(dataset_root)},
     )
-    monkeypatch.setattr(api, "QWEN_DATASET_ROOT", qwen_root)
+    _isolate_storage_library(tmp_path, monkeypatch, QWEN_DATASET_ROOT=qwen_root)
     with api.QWEN_TRAINING_JOBS_LOCK:
         api.QWEN_TRAINING_JOBS.clear()
         api.QWEN_TRAINING_JOBS[job.job_id] = job
@@ -263,7 +313,7 @@ def test_delete_qwen_dataset_blocks_active_training_reference(
         with pytest.raises(api.HTTPException) as excinfo:
             api.delete_qwen_dataset("demo")
         assert excinfo.value.status_code == 409
-        assert excinfo.value.detail == "qwen_dataset_delete_blocked_active_jobs:qwen_training"
+        assert _library_blocking_users(excinfo.value) == [("qwen_training", "job-active")]
         assert dataset_root.exists()
     finally:
         with api.QWEN_TRAINING_JOBS_LOCK:
@@ -283,13 +333,14 @@ def test_delete_qwen_dataset_rejects_symlinked_dataset_id_without_target_delete(
     except OSError as exc:
         pytest.skip(f"symlink unsupported: {exc}")
 
-    monkeypatch.setattr(api, "QWEN_DATASET_ROOT", qwen_root)
+    _isolate_storage_library(tmp_path, monkeypatch, QWEN_DATASET_ROOT=qwen_root)
 
     with pytest.raises(api.HTTPException) as excinfo:
         api.delete_qwen_dataset("linked")
 
-    assert excinfo.value.status_code == 400
-    assert excinfo.value.detail == "qwen_dataset_delete_forbidden"
+    # The dataset listing never offers a symlinked directory, so it is not found.
+    assert excinfo.value.status_code == 404
+    assert (qwen_root / "linked").is_symlink()
     assert (target_root / "payload.bin").read_bytes() == b"target"
 
 
@@ -304,9 +355,13 @@ def test_delete_qwen_dataset_moves_to_managed_trash_and_restores(
         json.dumps({"id": "demo", "label": "Demo Qwen"}),
         encoding="utf-8",
     )
-    monkeypatch.setattr(api, "DATASET_REGISTRY_ROOT", tmp_path / "registry")
-    monkeypatch.setattr(api, "SAM3_DATASET_ROOT", tmp_path / "sam3_datasets")
-    monkeypatch.setattr(api, "QWEN_DATASET_ROOT", qwen_root)
+    _isolate_storage_library(
+        tmp_path,
+        monkeypatch,
+        DATASET_REGISTRY_ROOT=tmp_path / "registry",
+        SAM3_DATASET_ROOT=tmp_path / "sam3_datasets",
+        QWEN_DATASET_ROOT=qwen_root,
+    )
 
     out = api.delete_qwen_dataset("demo")
 
@@ -339,9 +394,17 @@ def test_delete_dataset_entry_blocks_active_training_reference(
     registry_root = tmp_path / "datasets"
     dataset_root = registry_root / "managed-demo"
     dataset_root.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(api, "DATASET_REGISTRY_ROOT", registry_root)
-    monkeypatch.setattr(api, "SAM3_DATASET_ROOT", tmp_path / "sam3_datasets")
-    monkeypatch.setattr(api, "QWEN_DATASET_ROOT", tmp_path / "qwen_datasets")
+    (dataset_root / api.DATASET_META_NAME).write_text(
+        json.dumps({"id": "managed-demo", "label": "Managed Demo"}),
+        encoding="utf-8",
+    )
+    _isolate_storage_library(
+        tmp_path,
+        monkeypatch,
+        DATASET_REGISTRY_ROOT=registry_root,
+        SAM3_DATASET_ROOT=tmp_path / "sam3_datasets",
+        QWEN_DATASET_ROOT=tmp_path / "qwen_datasets",
+    )
     monkeypatch.setattr(
         api,
         "_resolve_dataset_entry",
@@ -365,7 +428,7 @@ def test_delete_dataset_entry_blocks_active_training_reference(
         with pytest.raises(api.HTTPException) as excinfo:
             api.delete_dataset_entry("managed-demo")
         assert excinfo.value.status_code == 409
-        assert excinfo.value.detail == "dataset_delete_blocked_active_jobs:qwen_training"
+        assert _library_blocking_users(excinfo.value) == [("qwen_training", "job-active")]
         assert dataset_root.exists()
     finally:
         with api.QWEN_TRAINING_JOBS_LOCK:

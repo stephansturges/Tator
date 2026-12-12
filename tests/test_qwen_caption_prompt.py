@@ -829,7 +829,7 @@ def test_default_caption_glossary_matches_camelcase_labelmap_names():
     assert '"SmallVehicle": [\n    "Small Vehicle"' in glossary
     assert '"PoleFixture": [\n    "Pole Fixture"' in glossary
     assert '"StorageTank": [\n    "Storage Tank"' in glossary
-    assert '"ElevatedFixture": [\n    "ElevatedFixture"' in glossary
+    assert '"ElevatedFixture": [\n    "Elevated Fixture"' in glossary
 
 
 def test_window_caption_prompt_applies_max_boxes_after_window_clipping():
@@ -1840,13 +1840,16 @@ def test_caption_request_normalizes_window_sentence_range():
 
 
 def test_resolve_qwen_caption_refinement_model_id_defaults_to_instruct_for_thinking_model():
+    # An MLX Thinking caption model without a local Instruct twin refines with
+    # the MLX caption default, which is the non-thinking MTPLX checkpoint.
+    mlx_caption_default = "PocketAiHub/Qwen3.8-27B-Abliterated-MTPLX-Optimized-Speed"
     assert (
         _resolve_qwen_caption_refinement_model_id(
             None,
             desired_model_id="nightmedia/Huihui-Qwen3-VL-30B-A3B-Thinking-abliterated-qx86-hi-mlx",
             active_model_id="Qwen/Qwen3-VL-4B-Instruct",
         )
-        == "mlx-community/Qwen3-VL-4B-Instruct-4bit"
+        == mlx_caption_default
     )
     assert (
         _resolve_qwen_caption_refinement_model_id(
@@ -1854,7 +1857,7 @@ def test_resolve_qwen_caption_refinement_model_id_defaults_to_instruct_for_think
             desired_model_id="nightmedia/Huihui-Qwen3-VL-30B-A3B-Thinking-abliterated-qx86-hi-mlx",
             active_model_id="Qwen/Qwen3-VL-4B-Instruct",
         )
-        == "mlx-community/Qwen3-VL-4B-Instruct-4bit"
+        == mlx_caption_default
     )
     assert (
         _resolve_qwen_caption_refinement_model_id(

@@ -47702,7 +47702,7 @@ async function cancelRfDetrTrainingJobRequest() {
                         || samVariantSelect.dataset.defaultTitle
                         || samVariantSelect.title;
                 }
-                setSamStatus(`${modelLabel} ready for ${preloadLabel}${runtimeText}`, { variant: "success", duration: 4000 });
+                setSamStatus(`${modelLabel} ready for ${imageLabelForStatus(preloadLabel)}${runtimeText}`, { variant: "success", duration: 4000 });
                 hideSamPreloadProgress();
                 resolveSamPreloadWaiters(finishedImage, finishedVariant);
                 if (slotLabel === "current" && imageSnapshot?.name) {
@@ -91550,6 +91550,22 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 anchorRow.insertAdjacentElement("beforebegin", note);
             }
             if (note) { note.textContent = reason; note.hidden = available; }
+        }
+        // Panels that only drive one model show one line instead of controls that cannot run.
+        for (const [panelId, operation, reason] of [
+            ["qwenDetectionDetails", "qwen_infer", "Qwen detection is off: no Qwen model is set up for this dataset (an administrator configures one in Tools & models)."],
+            ["qwenEdrDetails", "edr_prepass", "Detection Recipes are off: nothing is set up to run them for this dataset (an administrator configures them in Tools & models)."],
+        ]) {
+            const panel = document.getElementById(panelId);
+            if (!panel) continue;
+            const available = has(operation, false);
+            panel.classList.toggle("hosted-tool-unavailable", !available);
+            let note = document.querySelector(`.hosted-tool-reason[data-hosted-tool="${operation}"]`);
+            if (!note) {
+                note = document.createElement("div"); note.className = "training-help hosted-tool-reason"; note.dataset.hostedTool = operation;
+                panel.insertAdjacentElement("beforebegin", note);
+            }
+            note.textContent = reason; note.hidden = available;
         }
         if (hostedToolGate.classifier && autoMode) updateAutoModeState(false);
         if (hostedToolGate.sam && samMode) updateSamModeState(false);

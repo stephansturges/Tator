@@ -330,7 +330,10 @@ failed check stops the deploy before the switch; failed health checks after the
 switch put ``current`` back and restart the previous release. The last lines
 print the rollback command (``--rollback <previous>``). ``--no-restart`` switches
 without touching the units; ``--restart`` later starts them in order and waits
-for the same checks, without changing the release. ``--verify`` only checks.
+for the same checks, without changing the release. The automatic switch back
+happens only in a deploy or ``--rollback`` that restarts the units itself: if
+the checks fail after a separate ``--restart``, nothing is switched back, so run
+the printed ``--rollback <previous>`` command. ``--verify`` only checks.
 
 The units keep retrying after a crash (``StartLimitIntervalSec=0``) and log with
 the identifiers ``tator-hosted`` and ``tator-workbench`` (``journalctl -t

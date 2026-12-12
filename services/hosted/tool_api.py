@@ -530,13 +530,17 @@ class ToolController:
         if not trained or trained - {row["name"] for row in classes}:
             raise DomainError("trained_model_labels_changed", 409, "The class predictor's classes do not match the classes it was trained on, so its labels cannot be trusted.")
         used = [row for row in classes if row["name"] in trained]
-        definition = {"kind": "classifier", "labels": [row["name"] for row in used],
+        # The head's labelmap omits the trainer's background classes; the job
+        # records them separately in classes.json.
+        backgrounds = recorded.get("background_classes")
+        backgrounds = [name for name in backgrounds if isinstance(name, str)] if isinstance(backgrounds, list) else []
+        definition ={"kind": "classifier", "labels": [row["name"] for row in used],
                       "checkpoint_sha256": files[TRAINED_CLASSIFIER["head"]].sha256, "checkpoint_suffix": ".pkl",
                       "metadata_sha256": files[TRAINED_CLASSIFIER["metadata"]].sha256, "metadata_suffix": ".pkl",
                       "source": {"analysis_job_id": job_id, "operation": job["consumer"], "snapshot_id": job["snapshot_id"],
                                  "dataset_id": manifest["dataset_id"], "dataset_name": manifest.get("dataset_name", ""),
                                  "completed_at": job["updated_at"], "dataset_class_ids": [row["id"] for row in used],
-                                 "background_classes": [name for name in head if _is_background_class_name(name)]}}
+                                 "background_classes": backgrounds}}
         return definition, {"checkpoint": files[TRAINED_CLASSIFIER["head"]], "metadata": files[TRAINED_CLASSIFIER["metadata"]]}
 
     def install_trained_model(self, actor, job_id, model_id, operation_id):

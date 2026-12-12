@@ -1039,7 +1039,8 @@ def test_caption_batch_restart_reuses_retained_success_without_generating_it_aga
         assert finished["result"]["attempts_seen"] == 3
         assert (system["gate"] / (first + ".calls")).read_text().count("called") == 1
         assert (system["gate"] / (second + ".calls")).read_text().count("called") == 2
-        assert not (restarted.caption_batches.root / job["job_id"]).exists()
+        # The job is marked finished just before its working folder is removed.
+        eventually(lambda: not (restarted.caption_batches.root / job["job_id"]).exists())
         # Retrying the committed resume must resolve its receipt even if the
         # configured model subsequently changes; it must not execute again.
         def changed_configuration(*_):

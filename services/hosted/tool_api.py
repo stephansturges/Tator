@@ -46,6 +46,10 @@ NATIVE_ANALYSIS_FACTORY = "services.hosted.native_analysis:NativeAnalysisAdapter
 TRAINED_DETECTORS = {"yolo_training": ("yolo", "yolo_runs", ("best.pt",)),
                      # services.detectors._rfdetr_best_checkpoint_impl order.
                      "rfdetr_training": ("rfdetr", "rfdetr_runs", ("checkpoint_best_total.pth", "checkpoint_best_ema.pth", "checkpoint_best_regular.pth"))}
+# The class predictor head a Train class predictor job publishes
+# (services.hosted.native_analysis._run_classifier).
+TRAINED_CLASSIFIER = {"head": "classifier-output/classifier.pkl", "metadata": "classifier-output/classifier.meta.pkl",
+                      "classes": "classifier-output/classes.json"}
 # Plain text for refusals people meet while annotating; the code stays in "error".
 RUNTIME_MESSAGES = {
     "runtime_automation_paused": "Assistance is paused while an administrator job uses the server's GPU. Manual annotation and saving still work; the tools come back when the job finishes.",
@@ -413,10 +417,12 @@ class ToolController:
             job, manifest, _ = self.analysis._job(con, job_id)
             view = con.execute("SELECT payload_json FROM hosted_analysis_views WHERE job_id=?", (job_id,)).fetchone()
             rows = con.execute("SELECT relative_path,sha256,size_bytes FROM hosted_analysis_artifacts WHERE job_id=?", (job_id,)).fetchall()
-        if job["consumer"] not in TRAINED_DETECTORS:
-            raise DomainError("trained_model_job_not_supported", 422, "Only a completed Train YOLO or Train RF-DETR result can be installed as a detector.")
+        if job["consumer"] not in TRAINED_DETECTORS and job["consumer"] != "clip_training":
+            raise DomainError("trained_model_job_not_supported", 422, "Only a completed Train YOLO, Train RF-DETR or Train class predictor result can be installed as a model.")
         if job["state"] != "complete" or view is None:
             raise DomainError("trained_model_job_incomplete", 409, "This training run has not finished, so there is no model to install yet.")
+        if job["consumer"] == "clip_training":
+            return self._trained_classifier(job_id, job, manifest, {row[0]: ArtifactRef(row[1], row[2]) for row in rows})
         kind, folder, weight_names = TRAINED_DETECTORS[job["consumer"]]
         files = {row[0]: ArtifactRef(row[1], row[2]) for row in rows}
         runs = {path.split("/")[1] for path in files
@@ -469,7 +475,47 @@ class ToolController:
             "analysis_job_id": job_id, "operation": job["consumer"], "snapshot_id": job["snapshot_id"],
             "dataset_id": manifest["dataset_id"], "dataset_name": manifest.get("dataset_name", ""),
             "completed_at": job["updated_at"], "dataset_class_ids": [row["id"] for row in classes]})
-        return definition, reference
+        return definition, {"checkpoint": reference}
+
+    def _trained_classifier(self, job_id, job, manifest, files):
+        """Definition of the class predictor head a completed classifier job published.
+
+        The head, its saved recipe and its class list are the job's registered
+        artifacts. The class list is plain JSON written by the training child; the
+        head itself is only ever unpickled by the private worker that runs it.
+        """
+        missing = DomainError("trained_model_weights_missing", 409, "This result has no trained class predictor to install.")
+        if any(TRAINED_CLASSIFIER[name] not in files for name in ("head", "metadata")):
+            raise missing
+        reference = files.get(TRAINED_CLASSIFIER["classes"])
+        if reference is None or reference.size_bytes > 1024 * 1024:
+            raise DomainError("trained_model_files_missing", 409, "This result does not record its class predictor's classes. Train it again with this server version.")
+        try:
+            with self.artifacts.open(reference) as stream:
+                recorded = json.loads(stream.read().decode("utf-8"))
+        except (ArtifactError, OSError) as exc:
+            raise DomainError("trained_model_artifact_invalid", 409, "This result's stored files failed verification. Restore the server's artifact store from a backup.") from exc
+        except ValueError as exc:
+            raise DomainError("trained_model_files_missing", 409, "This result's class list cannot be read.") from exc
+        from utils.classifier_utils import _is_background_class_name
+        head = recorded.get("classes") if isinstance(recorded, dict) else None
+        if not isinstance(head, list) or not head or any(not isinstance(name, str) for name in head):
+            raise DomainError("trained_model_files_missing", 409, "This result's class list cannot be read.")
+        # The trainer names classes after the snapshot's labelmap (active classes
+        # in position order) and adds its own __bg_* background classes.
+        classes = sorted(manifest["classes"], key=lambda row: row["position"])
+        trained = {name for name in head if not _is_background_class_name(name)}
+        if not trained or trained - {row["name"] for row in classes}:
+            raise DomainError("trained_model_labels_changed", 409, "The class predictor's classes do not match the classes it was trained on, so its labels cannot be trusted.")
+        used = [row for row in classes if row["name"] in trained]
+        definition = {"kind": "classifier", "labels": [row["name"] for row in used],
+                      "checkpoint_sha256": files[TRAINED_CLASSIFIER["head"]].sha256, "checkpoint_suffix": ".pkl",
+                      "metadata_sha256": files[TRAINED_CLASSIFIER["metadata"]].sha256, "metadata_suffix": ".pkl",
+                      "source": {"analysis_job_id": job_id, "operation": job["consumer"], "snapshot_id": job["snapshot_id"],
+                                 "dataset_id": manifest["dataset_id"], "dataset_name": manifest.get("dataset_name", ""),
+                                 "completed_at": job["updated_at"], "dataset_class_ids": [row["id"] for row in used],
+                                 "background_classes": [name for name in head if _is_background_class_name(name)]}}
+        return definition, {"checkpoint": files[TRAINED_CLASSIFIER["head"]], "metadata": files[TRAINED_CLASSIFIER["metadata"]]}
 
     def install_trained_model(self, actor, job_id, model_id, operation_id):
         """Install the weights a completed server training job published as a tool model.
@@ -493,7 +539,7 @@ class ToolController:
             validate_model_id(model_id)
         except ValueError as exc:
             raise DomainError("tool_model_id_invalid", 422, "Name the model with up to 128 letters, digits, dots, dashes or underscores, starting with a letter or digit.") from exc
-        definition, reference = self._trained_detector(actor, job_id)
+        definition, references = self._trained_detector(actor, job_id)
         with self._lock, self.artifacts.exclusive():
             previous = self.store.raw_receipt(actor, operation_id)
             if previous:
@@ -501,12 +547,13 @@ class ToolController:
             exists = DomainError("tool_model_exists", 409, f"A model named {model_id} is already installed or configured. Choose another name.")
             if model_id in self.configuration.get("models", {}) or self._installed_definition(model_id):
                 raise exists
-            try:
-                self.artifacts.verify(reference)
-            except (ArtifactError, OSError) as exc:
-                raise DomainError("trained_model_artifact_invalid", 409, "This result's stored weights failed verification. Restore the server's artifact store from a backup.") from exc
-            self.operations.register_artifact(actor, reference, "tool_model", model_id,
-                "modelref-" + hashlib.sha256(f"{operation_id}:checkpoint".encode()).hexdigest())
+            for field, reference in references.items():
+                try:
+                    self.artifacts.verify(reference)
+                except (ArtifactError, OSError) as exc:
+                    raise DomainError("trained_model_artifact_invalid", 409, "This result's stored weights failed verification. Restore the server's artifact store from a backup.") from exc
+                self.operations.register_artifact(actor, reference, "tool_model", model_id,
+                    "modelref-" + hashlib.sha256(f"{operation_id}:{field}".encode()).hexdigest())
             def publish(con):
                 if con.execute("SELECT 1 FROM hosted_tool_models WHERE model_id=?", (model_id,)).fetchone():
                     raise exists

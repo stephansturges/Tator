@@ -2968,7 +2968,7 @@
                             <label for="trainBgClassCount">Background classes (1–10)<span class="help-icon" title="Adds hidden “background” classes trained on empty crops. These help the predictor reject false positives by learning what “none of the above” looks like. Use 1–3 for quick runs; 6–10 for tougher datasets. We cluster negatives into multiple groups so each class is coherent (better than one overly-general background class).">?</span></label>
                             <input type="number" id="trainBgClassCount" min="1" max="10" step="1" value="2" />
                             <div class="training-help">
-                                Hidden negative classes sampled from empty areas. More classes give finer “background” coverage, but increase training time.
+                                Up to 3 crops per image are taken from areas that touch no labelled box (at most 40% of all training crops) and clustered into this many hidden background classes (default 2). They teach the predictor what “none of the above” looks like; more classes take longer to train.
                             </div>
                         </div>
                         <button type="button" id="startTrainingBtn">Start Training</button>

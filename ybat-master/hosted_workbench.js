@@ -121,6 +121,8 @@
         el("div", {className: "hosted-wb-actions"}, close));
     document.body.append(dialog);
     close.addEventListener("click", () => dialog.close());
+    // The legacy page's keyboard shortcuts can swallow Escape; close the dialog anyway.
+    dialog.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.stopPropagation(); dialog.close(); } });
     dataButton.addEventListener("click", () => { dialog.showModal(); review.hidden = true; loadDatasets().catch(showError(copyStatus)); });
 
     // The picker only chooses what the dialog lists; the bar and its link keep

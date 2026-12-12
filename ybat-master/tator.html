@@ -3042,8 +3042,8 @@
                         </p>
                         <div class="training-field">
                             <label for="qwenTrainRunName">Run name / subfolder</label>
-                            <input type="text" id="qwenTrainRunName" placeholder="Optional; defaults to job id" />
-                            <div class="training-help">Checkpoints land in <code>uploads/qwen_runs/&lt;run_name&gt;</code>.</div>
+                            <input type="text" id="qwenTrainRunName" placeholder="Optional; defaults to qwen_&lt;dataset&gt;_&lt;job&gt;" />
+                            <div class="training-help">Checkpoints land in <code>uploads/qwen_runs/runs/&lt;run_name&gt;</code>; an existing name is refused.</div>
                         </div>
                         <div class="training-field">
                             <label>Dataset</label>

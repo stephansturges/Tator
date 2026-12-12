@@ -5944,14 +5944,14 @@ def test_class_split_explorer_panel_contract():
     assert re.search(
         r"html\.theme-dark \.class-split-wrong-item__body "
         r"\.class-split-wrong-item__badge--unresolved\s*\{[^}]*"
-        r"background:\s*#1e293b;[^}]*color:\s*#f1f5f9;",
+        r"background:\s*var\(--t-bg3\);[^}]*color:\s*var\(--t-hi\);",
         css,
         re.DOTALL,
     )
     assert re.search(
         r"html\.theme-dark \.class-split-wrong-item__body "
         r"\.class-split-wrong-item__rank-adjustment--semantic\s*\{[^}]*"
-        r"background:\s*#0c4a6e;[^}]*color:\s*#e0f2fe;",
+        r"background:\s*var\(--t-info-bg\);[^}]*color:\s*var\(--t-info\);",
         css,
         re.DOTALL,
     )
@@ -6001,7 +6001,13 @@ def test_class_split_explorer_panel_contract():
         "html.theme-dark .class-split-wrong-item__body "
         ".class-split-wrong-item__badge--dual"
     ) in css
-    assert "background: rgba(127, 29, 29, 0.72);" in css
+    assert re.search(
+        r"html\.theme-dark \.class-split-wrong-item__body "
+        r"\.class-split-wrong-item__badge--dual\s*\{[^}]*"
+        r"background:\s*var\(--t-red\);[^}]*color:\s*var\(--t-bg1\);",
+        css,
+        re.DOTALL,
+    )
     assert "grid-template-columns: 232px minmax(0, 1fr);" in css
     assert "width: 232px;" in css
     assert "height: 192px;" in css

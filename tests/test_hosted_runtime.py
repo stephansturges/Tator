@@ -24,6 +24,12 @@ class FixtureAdapter:
             while not Path(config["start_release"]).exists():
                 time.sleep(0.01)
 
+    def reconfigure(self, config):
+        if not self.config.get("reconfigurable") or not config.get("reconfigurable"):
+            return False
+        self.config = config
+        return True
+
     def execute(self, operation, payload, context):
         self.count += 1
         if operation == "child_hold":
@@ -220,6 +226,12 @@ def test_interactive_cancel_keeps_models_stale_preloads_drop_and_cap_evicts_idle
     other = completed(runtime, runtime.submit(context("bob"), "echo", {}), "bob")["pid"]
     assert other != pid
     eventually(lambda: [row["pid"] for row in runtime.snapshot()["owners"] if row["owner"] == "user:alice"] == [None])
+    # A settings-only change (class links, another dataset) keeps the loaded worker.
+    runtime.register_user("bob", spec(reconfigurable=True, revision=1))
+    first = completed(runtime, runtime.submit(context("bob"), "echo", {}), "bob")
+    runtime.register_user("bob", spec(reconfigurable=True, revision=2))
+    second = completed(runtime, runtime.submit(context("bob"), "echo", {}), "bob")
+    assert second["pid"] == first["pid"] and second["config"] == {"reconfigurable": True, "revision": 2}
 
 
 @pytest.mark.parametrize("heavy_operation", ["fail", "hold"])

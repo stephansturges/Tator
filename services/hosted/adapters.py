@@ -295,6 +295,13 @@ class UserToolAdapter:
                 if self.sam3_chain is None:
                     from services.hosted.sam3_chain import Sam3ChainRuntime
                     self.sam3_chain = Sam3ChainRuntime(self.config["sam3_recipes"], self.device)
+                    sam = self.config["model"] or {}
+                    if self._shared is not None and sam.get("kind") == "sam3":
+                        # A recipe built on the user's own SAM3 model uses the
+                        # network already loaded here instead of a second copy.
+                        from services.hosted.assistance_adapters import Sam3PromptRuntime
+                        identity = hashlib.sha256(json.dumps(sam, sort_keys=True).encode()).hexdigest()
+                        self.sam3_chain.sams[identity] = (self._shared[0], self._shared[1], Sam3PromptRuntime(self._shared[1], self.device))
                 result = self.sam3_chain.execute(image, payload, context)
                 result["image_token"] = token
                 return result

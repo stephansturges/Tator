@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 import threading
 import inspect
-import marshal
 import time
 
 import numpy as np
@@ -15,6 +14,7 @@ from services.dataset_pruning import digest, geometry_key
 from services.dataset_pruning_cache import DescriptorCache, file_state
 from services.data_ingestion import normalize_rows
 from services.dataset_pruning_producer import read_summary
+from utils.local_salad_provenance import code_digest
 
 
 def content_hash(path: Path) -> str:
@@ -84,7 +84,7 @@ def salad_inference_identity(api, *, scope, encoder_backend):
     device = 'mlx' if backend == 'mlx' else 'cpu' if scope == 'bbox_crop' else api.resolve_cradio_aux_torch_device() if encoder_backend == 'mlx' else encoder_backend
     return {'schema': 'pruning-salad-inference-v1', 'backend': backend, 'device': device,
             'numerical_implementation': {key: implementation[key] for key in ['schema', 'files', 'loaded_code'] if key in implementation},
-            'consumer_code': hashlib.sha256(marshal.dumps(inspect.unwrap(api._encode_local_salad_head_np).__code__)).hexdigest()}
+            'consumer_code': code_digest(api._encode_local_salad_head_np)}
 
 
 def scene_recipe(api, encoder, model, head_id="", pooling="summary", *, input_size=None):
@@ -115,7 +115,7 @@ def scene_recipe(api, encoder, model, head_id="", pooling="summary", *, input_si
             "runtime":runtime, 'base_encoder': base,
             'producer': producer, 'head_producer': head_producer, 'input_size': input_size,
             'input_batch_policy': 'equal_source_dimensions_preserve_grid' if base == 'cradio' else 'existing_ingestion_processor',
-            'implementation': {fn.__name__: hashlib.sha256(marshal.dumps(inspect.unwrap(fn).__code__)).hexdigest() for fn in functions}}
+            'implementation': {fn.__name__: code_digest(fn) for fn in functions}}
 
 
 def whole_source_recipe(recipe, width, height):

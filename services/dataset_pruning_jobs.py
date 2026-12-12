@@ -1280,11 +1280,14 @@ class PruningService(PlanningMixin):
                 if chosen.get('split_policy') == 'preserve':
                     assignments = {str(i): images[i]['split'] if images[i]['split'] in {'train', 'val', 'test'} else 'train' for i in chosen['retained']}
                     group_splits = {}
-                    for i in chosen['retained']: group_splits.setdefault(result['groups'][i], set()).add(assignments[str(i)])
+                    # Removed images count too: a removal whose witness sits in
+                    # another split also leaves its group across two splits.
+                    for i in range(len(images)):
+                        group_splits.setdefault(result['groups'][i], set()).add(images[i]['split'] if images[i]['split'] in {'train', 'val', 'test'} else 'train')
                     crossing = sum(len(values) > 1 for values in group_splits.values())
                     splits = {'assignments': assignments, 'train_count': sum(value == 'train' for value in assignments.values()),
                               'val_count': sum(value == 'val' for value in assignments.values()), 'test_count': sum(value == 'test' for value in assignments.values()),
-                              'group_count': len(group_splits), 'method': 'preserve_source_splits',
+                              'group_count': len({result['groups'][i] for i in chosen['retained']}), 'method': 'preserve_source_splits',
                               'warnings': [f'{crossing} near-duplicate groups still cross source splits'] if crossing else []}
                 # Disk and stream operations use the existing export machinery.
                 plan, retained_manifest,caption_records = [], [],[]

@@ -323,19 +323,23 @@ def object_aware_selection(
     initial = [scores(index) for index in range(total)]
     selected: List[int] = []
     fresh_at = np.zeros(total, dtype=np.int64)
+    # Box rows of the selected images in selection order; covered_at[k] is how
+    # many of them the first k selections contributed.
+    covered_rows = np.empty(int(owner.size), dtype=np.int64)
+    covered_at = [0]
 
     def refresh(index: int) -> None:
         """Apply the images selected since this one was last brought up to date."""
-        added = selected[int(fresh_at[index]) :]
+        since = int(fresh_at[index])
         fresh_at[index] = len(selected)
-        if not added:
+        if since >= len(selected):
             return
-        nearest = float(np.maximum(0.0, 1.0 - np.clip(scene[added] @ scene[index], -1.0, 1.0)).min()) / scene_spacing
+        nearest = float(np.maximum(0.0, 1.0 - np.clip(scene[selected[since:]] @ scene[index], -1.0, 1.0)).min()) / scene_spacing
         scene_cover[index] = min(float(scene_cover[index]), nearest)
         lo, hi = int(starts[index]), int(ends[index])
-        covered = [boxes[starts[other] : ends[other]] for other in added if ends[other] > starts[other]]
-        if hi > lo and covered:
-            similarity = boxes[lo:hi] @ np.concatenate(covered).T
+        covered = covered_rows[covered_at[since] : covered_at[-1]]
+        if hi > lo and covered.size:
+            similarity = boxes[lo:hi] @ boxes[covered].T
             nearest_box = np.maximum(0.0, 1.0 - np.clip(similarity.max(axis=1), -1.0, 1.0)) / object_spacing
             box_cover[lo:hi] = np.minimum(box_cover[lo:hi], nearest_box)
 
@@ -354,14 +358,21 @@ def object_aware_selection(
             break
         at_selection[index] = current
         selected.append(index)
+        lo, hi = int(starts[index]), int(ends[index])
+        covered_rows[covered_at[-1] : covered_at[-1] + hi - lo] = np.arange(lo, hi)
+        covered_at.append(covered_at[-1] + hi - lo)
+    # Bring every image that was not selected up to date at once. Taking the
+    # nearest of all selected items equals applying them one at a time, since
+    # a score only takes the minimum.
     chosen = set(selected)
-    final = []
-    for index in range(total):
-        if index in chosen:
-            final.append(at_selection[index])
-        else:
-            refresh(index)
-            final.append(scores(index))
+    rest = np.asarray([index for index in range(total) if index not in chosen], dtype=np.int64)
+    if rest.size and selected:
+        scene_cover[rest] = np.minimum(scene_cover[rest], nearest_distances(scene[rest], scene[selected]) / scene_spacing)
+        covered = covered_rows[: covered_at[-1]]
+        rest_rows = np.concatenate([np.arange(starts[index], ends[index]) for index in rest]) if owner.size else np.empty(0, np.int64)
+        if rest_rows.size and covered.size:
+            box_cover[rest_rows] = np.minimum(box_cover[rest_rows], nearest_distances(boxes[rest_rows], boxes[covered]) / object_spacing)
+    final = [at_selection[index] if index in chosen else scores(index) for index in range(total)]
     restore = np.empty_like(order)
     restore[order] = np.arange(order.shape[0])
     return {
@@ -479,9 +490,10 @@ def object_aware_ranking(
     box_score = box_distance / object_spacing
     # The boxes that make up each image's object score.
     box_top = np.zeros(owner.shape[0], dtype=bool)
-    for index in np.unique(owner):
-        rows = np.flatnonzero(owner == index)
-        box_top[rows[np.argsort(-box_score[rows], kind="stable")[: max(1, int(top_count))]]] = True
+    if owner.size:
+        by_image = np.lexsort((np.arange(owner.size), -box_score, owner))
+        group_start = np.searchsorted(owner[by_image], owner[by_image], side="left")
+        box_top[by_image[np.arange(owner.size) - group_start < max(1, int(top_count))]] = True
     selected_set = set(chosen["selected"])
     reasons: List[Optional[str]] = []
     for index in range(total):
@@ -567,8 +579,7 @@ def greedy_diverse_indices_with_scores(
     elif min_coverage is not None:
         keep_count = total
     if reference_embeddings is not None and np.asarray(reference_embeddings).size:
-        ref = normalize_rows(np.asarray(reference_embeddings, dtype=np.float32))
-        min_distance = cosine_distance_matrix(emb, ref).min(axis=1)
+        min_distance = nearest_distances(emb, np.asarray(reference_embeddings, dtype=np.float32))
     else:
         centroid = normalize_rows(emb.mean(axis=0, keepdims=True))
         min_distance = cosine_distance_matrix(emb, centroid).reshape(-1)
@@ -600,7 +611,7 @@ def greedy_diverse_indices_with_scores(
         distances_to_new = (
             np.asarray(distance_update_fn(idx), dtype=np.float32).reshape(-1)
             if distance_update_fn is not None
-            else cosine_distance_matrix(emb, emb[idx : idx + 1]).reshape(-1)
+            else np.maximum(0.0, 1.0 - np.clip(emb @ emb[idx], -1.0, 1.0)).astype(np.float32)
         )
         if distances_to_new.shape != (total,) or not np.all(np.isfinite(distances_to_new)):
             raise ValueError("coverage_distance_update_invalid")
@@ -647,8 +658,7 @@ def greedy_diverse_indices_with_local_scores(
     if min_coverage is not None:
         keep_count = total
     if reference_embeddings is not None and np.asarray(reference_embeddings).size:
-        ref = normalize_rows(np.asarray(reference_embeddings, dtype=np.float32))
-        min_distance = cosine_distance_matrix(emb, ref).min(axis=1)
+        min_distance = nearest_distances(emb, np.asarray(reference_embeddings, dtype=np.float32))
     else:
         centroid = normalize_rows(emb.mean(axis=0, keepdims=True))
         min_distance = cosine_distance_matrix(emb, centroid).reshape(-1)
@@ -676,7 +686,7 @@ def greedy_diverse_indices_with_local_scores(
         remaining[idx] = False
         if len(selected) >= keep_count:
             break
-        distances_to_new = cosine_distance_matrix(emb, emb[idx : idx + 1]).reshape(-1)
+        distances_to_new = np.maximum(0.0, 1.0 - np.clip(emb @ emb[idx], -1.0, 1.0)).astype(np.float32)
         candidate_scores = np.minimum(candidate_scores, distances_to_new)
     coverage_scores[remaining] = candidate_scores[remaining]
     if np.any(remaining):
@@ -708,14 +718,20 @@ def diversity_summary(
             "mean_reference_distance": None,
         }
     if total >= 2:
-        dmat = cosine_distance_matrix(emb, emb)
-        np.fill_diagonal(dmat, np.inf)
-        mean_nn = float(np.min(dmat, axis=1).mean())
+        # Nearest other row, in blocks so no items-by-items matrix is held.
+        nearest = np.empty(total, dtype=np.float32)
+        step = _distance_chunk(total)
+        for start in range(0, total, step):
+            similarity = emb[start : start + step] @ emb.T
+            rows = np.arange(similarity.shape[0])
+            similarity[rows, rows + start] = -np.inf
+            nearest[start : start + step] = np.maximum(0.0, 1.0 - np.clip(similarity.max(axis=1), -1.0, 1.0))
+        mean_nn = float(nearest.mean())
     else:
         mean_nn = 0.0
     mean_ref: Optional[float] = None
     if reference_embeddings is not None and np.asarray(reference_embeddings).size:
-        mean_ref = float(cosine_distance_matrix(emb, reference_embeddings).min(axis=1).mean())
+        mean_ref = float(nearest_distances(emb, np.asarray(reference_embeddings, dtype=np.float32)).mean())
     return {
         "item_count": total,
         "selected_count": len(selected),

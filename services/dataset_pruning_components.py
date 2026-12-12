@@ -22,6 +22,7 @@ from services.data_ingestion import normalize_rows
 from services.sam3_descriptors import descriptor_backend, descriptor_status, native_runtime_identity
 from services.dataset_pruning_correction import adjust_component_to_memmap, validate_strength
 from utils.class_analysis_quality import resolve_quality_recipe
+from utils.local_salad_provenance import code_digest
 
 PREPROCESS_FIELDS = ('crop_mode', 'padding_ratio', 'preprocess_mode', 'canonical_size', 'background_mode', 'embedding_view_mode')
 
@@ -179,7 +180,7 @@ def raw_component_recipe(api, component, preprocessing, cfg):
         runtime = api._local_salad_encoder_identity(base, component['model'], backend=cfg.get('cradio_backend', 'auto') if base == 'cradio' else '', pooling=component['pooling'])
     functions = [api._class_analysis_stream_encode_records_locked, api._encode_embedding_items_for_head, api._encode_pil_batch_for_head, api._embedding_make_crop_views]
     if base == 'sam3': functions.extend([api._class_analysis_extract_sam3_mask_embeddings, api._class_analysis_sam3_mask_feature_vector])
-    implementation = {fn.__name__: hashlib.sha256(marshal.dumps(inspect.unwrap(fn).__code__)).hexdigest() for fn in functions}
+    implementation = {fn.__name__: code_digest(fn) for fn in functions}
     from services.dataset_pruning_adapter import salad_inference_identity
     head_producer = salad_inference_identity(api, scope='bbox_crop', encoder_backend=runtime.get('resolved_backend')) if component.get('head_id') else None
     return {'schema': 'pruning-raw-component-v1', 'scope': 'bbox_crop', 'id': component['id'], 'encoder': base,

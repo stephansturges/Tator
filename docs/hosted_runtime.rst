@@ -800,7 +800,8 @@ head among its verified ``cache_inputs``. To compare detected objects it also
 needs DINOv3 ViT-B/16 there, named by ``model_environment``
 (``DINOV3_TORCH_MODEL_ROOT`` on a CUDA server, ``MLX_DINOV3_MODEL_ROOT`` on
 Apple Silicon); without that entry the launcher shows the object choice as
-unavailable. A CUDA example, reusing the files a pruning task already lists::
+unavailable. A CUDA example, reusing the DINOv3 files a pruning task already
+lists::
 
     "ingestion": {
       "label": "Incoming diversity",
@@ -808,12 +809,32 @@ unavailable. A CUDA example, reusing the files a pruning task already lists::
       "operation": "ingestion", "device": "cuda:0", "timeout": 90000,
       "allowed_parameters": [],
       "config": {
-        "native_root": "<state>/native-heavy", "timeout": 90000,
-        "cache_input_roots": ["<model-cache>"],
-        "cache_inputs": [<the native-dinov3 entries of the pruning task>],
+        "native_root": "/var/lib/tator-hosted/native-heavy", "timeout": 90000,
+        "cache_input_roots": ["/srv/tator-models"],
+        "cache_inputs": [
+          {"namespace": "models",
+           "relative_path": "native-dinov3/facebook--dinov3-vitb16-pretrain-lvd1689m/config.json",
+           "path": "/srv/tator-models/native-dinov3/facebook--dinov3-vitb16-pretrain-lvd1689m/config.json",
+           "sha256": "<sha256 of the file>", "size_bytes": 0},
+          {"namespace": "models",
+           "relative_path": "native-dinov3/facebook--dinov3-vitb16-pretrain-lvd1689m/model.safetensors",
+           "path": "/srv/tator-models/native-dinov3/facebook--dinov3-vitb16-pretrain-lvd1689m/model.safetensors",
+           "sha256": "<sha256 of the file>", "size_bytes": 0}
+        ],
         "model_environment": {"DINOV3_TORCH_MODEL_ROOT": "models/native-dinov3"}
       }
     }
+
+The `model example <../deployment/hosted/models.example.json>`_ holds this task
+together with ``dqe`` and ``pruning`` tasks for the thorough recipe (DINOv3,
+C-RADIO and SAM3). Replace every ``sha256`` and ``size_bytes`` with the real
+values (``sha256sum`` and ``stat -c %s``). A directory named in
+``model_environment`` must contain exactly the listed files: list every file of
+the C-RADIO package, including its Python sources, not only the three the
+example shows. The SALAD heads attached to the dataset and the dataset detector
+are added at admission; they are not listed here. A start that finds a listed
+file missing, outside ``cache_input_roots`` or different from its recorded
+checksum is refused with that reason, before any compute.
 
 The detector is not configured here. At admission the server pins the weights
 of the dataset's current detector from its artifact store, copies them into the

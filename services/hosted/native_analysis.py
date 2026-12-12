@@ -113,7 +113,9 @@ def _write_json(path, value):
 
 def _copy_verified(source, destination, sha256, size_bytes):
     if _hash_file(source) != (sha256, size_bytes):
-        raise DomainError("native_cache_input_changed", 409)
+        # The file differs from the task configuration before anything was
+        # copied: a configuration error, not a change during the run.
+        raise DomainError("native_cache_input_mismatch", 409)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with open_regular(source) as incoming, destination.open("xb") as output:
         shutil.copyfileobj(incoming, output, 1024 * 1024)
@@ -269,8 +271,12 @@ class NativeAnalysisAdapter:
             if namespace not in NAMESPACES:
                 raise DomainError("native_cache_namespace_invalid", 422)
             source = Path(item["path"]).absolute()
-            allowed = [Path(root).resolve(strict=True) for root in self.config.get("cache_input_roots", [])]
-            matched = next((root for root in allowed if source.resolve(strict=True).is_relative_to(root)), None)
+            try:
+                allowed = [Path(root).resolve(strict=True) for root in self.config.get("cache_input_roots", [])]
+                resolved = source.resolve(strict=True)
+            except OSError:
+                raise DomainError("native_cache_input_missing", 409) from None
+            matched = next((root for root in allowed if resolved.is_relative_to(root)), None)
             if matched is None:
                 raise DomainError("native_cache_source_not_allowed", 422)
             source = _inside(source, matched)

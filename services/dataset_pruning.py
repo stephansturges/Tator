@@ -234,12 +234,13 @@ def pair_evidence(left: dict, right: dict, scene_similarity: float, object_featu
         # Appearance owns matching. Original position only resolves almost-equal
         # assignments; camera displacement cannot turn a strong match into zero.
         affinity = appearance + SIMILARITY_RECIPE["assignment_geometry_weight"] * geometry
+        # One comparison decides eligibility, acceptance and the stored record.
         eligible = appearance >= config.object_threshold
         # First minimize invalid assignments. A full feasible matching must
         # beat an average-score optimum containing one below-threshold object.
         penalty = min(len(ai),len(bi))+1
         rows, cols = linear_sum_assignment(-affinity + (~eligible)*penalty)
-        accepted = appearance[rows,cols] >= config.object_threshold
+        accepted = eligible[rows,cols]
         score = float(appearance[rows[accepted],cols[accepted]].sum())
         cover_a[str(cls)] = score / len(ai)
         cover_b[str(cls)] = score / len(bi)
@@ -252,7 +253,7 @@ def pair_evidence(left: dict, right: dict, scene_similarity: float, object_featu
         for i, j in zip(rows, cols):
             matches.append({"left_row": ai[i]["label_row"], "right_row": bi[j]["label_row"], "class_id": cls,
                             "appearance": float(appearance[i,j]), "geometry": float(geometry[i,j]),
-                            "scale": float(scale[i,j]), "accepted": bool(appearance[i,j] >= config.object_threshold),
+                            "scale": float(scale[i,j]), "accepted": bool(eligible[i,j]),
                             "occupancy_scale": float(occupancy_scale[i,j]),
                             "native_bbox_scale": float(native_bbox_scale[i,j]) if native_bbox_scale is not None else None,
                             "native_image_scale": native_image_scale,

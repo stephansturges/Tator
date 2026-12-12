@@ -137,8 +137,11 @@ The export checks the source and review generation again before publishing
 the download.
 
 The grouped split option keeps duplicate/video groups together when rebuilding
-train/validation splits. The preserve option keeps existing split membership.
-Neither option alters the source dataset.
+train/validation splits. The preserve option keeps existing split membership;
+its warning counts the near-duplicate groups whose images, removed ones and
+their witnesses included, sit in more than one source split. Similarity
+thresholds compare the stored float32 cosines with the threshold rounded to
+float32. Neither option alters the source dataset.
 
 Reusing DQE and SALAD
 ---------------------

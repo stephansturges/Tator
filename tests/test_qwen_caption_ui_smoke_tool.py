@@ -7,7 +7,6 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL_PATH = ROOT / "tools" / "run_qwen_caption_ui_smoke.py"
-README_PATH = ROOT / "tools" / "README.md"
 
 
 def _tool_text() -> str:
@@ -114,7 +113,9 @@ def test_qwen_caption_ui_smoke_tool_covers_critical_controls() -> None:
     assert "--fail-on-unsupervised-backend" in text
 
 
-def test_qwen_caption_ui_smoke_tool_help_and_readme_are_wired() -> None:
+def test_qwen_caption_ui_smoke_tool_help_is_wired() -> None:
+    # tools/README.md became a short operator index (75e5a01) and no longer
+    # lists this internal smoke tool; its --help is the documentation.
     result = subprocess.run(
         [sys.executable, str(TOOL_PATH), "--help"],
         cwd=ROOT,
@@ -126,6 +127,3 @@ def test_qwen_caption_ui_smoke_tool_help_and_readme_are_wired() -> None:
     assert result.returncode == 0
     assert "--base-url" in result.stdout
     assert "--fail-on-unsupervised-backend" in result.stdout
-    readme = README_PATH.read_text(encoding="utf-8")
-    assert "python tools/run_qwen_caption_ui_smoke.py --base-url http://127.0.0.1:8000" in readme
-    assert "--fail-on-unsupervised-backend" in readme

@@ -19,6 +19,44 @@ from PIL import Image
 import localinferenceapi as api
 
 
+@pytest.fixture(autouse=True)
+def _isolated_storage_library(tmp_path, monkeypatch):
+    """Dataset and transient deletes go through the storage library catalog.
+
+    Keep its catalog, lock file, scanned roots and the annotation entity store
+    inside this test's temporary directory instead of the checkout's uploads
+    folder and the user's application-support state.
+    """
+    root = tmp_path / "_storage_library"
+    for name in (
+        "CLASS_ANALYSIS_ROOT",
+        "CLASS_ANALYSIS_CACHE_ROOT",
+        "LOCAL_SALAD_HEAD_ROOT",
+        "DATASET_REGISTRY_ROOT",
+        "SAM3_DATASET_ROOT",
+        "QWEN_DATASET_ROOT",
+        "DATASET_TRANSIENT_STATE_ROOT",
+        "DATASET_ANNOTATION_EXPORT_CACHE_ROOT",
+        "DATASET_UPLOAD_ROOT",
+        "YOLO_DATASET_UPLOAD_SESSION_ROOT",
+    ):
+        monkeypatch.setattr(api, name, root / name.lower())
+    monkeypatch.setenv("TATOR_ANNOTATION_ENTITY_STORE_PATH", str(root / "entity" / "annotation_entities.sqlite3"))
+    monkeypatch.setattr(api, "_STORAGE_LIBRARY_SERVICE", None)
+    monkeypatch.setattr(api, "_STORAGE_LIBRARY_SERVICE_KEY", None)
+
+
+def _library_blocking_users(exc):
+    """Deletes share the storage library's preview blockers (see docs/dataset_library.rst)."""
+    detail = exc.detail if isinstance(exc.detail, dict) else {}
+    assert detail.get("code") == "library_cleanup_blocked", exc.detail
+    return [
+        (blocker["user"]["kind"], blocker["user"]["job_id"])
+        for blocker in detail.get("blockers") or []
+        if blocker.get("code") == "active_operation"
+    ]
+
+
 def _dataset_export_route_client(
     export_payload,
     apply_review_fn=None,
@@ -950,7 +988,10 @@ def test_delete_linked_dataset_only_removes_registry_record(tmp_path, monkeypatc
     registry_root.mkdir(parents=True, exist_ok=True)
     record_root = registry_root / "ds_linked"
     record_root.mkdir(parents=True, exist_ok=True)
-    (record_root / api.DATASET_META_NAME).write_text("{}", encoding="utf-8")
+    (record_root / api.DATASET_META_NAME).write_text(
+        json.dumps({"id": "ds_linked", "storage_mode": "linked", "linked_root": str(source_root)}),
+        encoding="utf-8",
+    )
 
     monkeypatch.setattr(api, "DATASET_REGISTRY_ROOT", registry_root)
     monkeypatch.setattr(
@@ -967,8 +1008,8 @@ def test_delete_linked_dataset_only_removes_registry_record(tmp_path, monkeypatc
 
     out = api.delete_dataset_entry("ds_linked")
 
-    assert out["status"] == "deleted"
-    assert out["storage_mode"] == "linked"
+    assert out["status"] == "unlinked"
+    assert out["original_files_preserved"] is True
     assert source_root.exists(), "linked source must never be deleted"
     assert not record_root.exists(), "registry record should be removed"
 
@@ -984,7 +1025,10 @@ def test_delete_linked_dataset_reports_registry_remove_failure_without_source_de
     registry_root.mkdir(parents=True, exist_ok=True)
     record_root = registry_root / "ds_linked"
     record_root.mkdir(parents=True, exist_ok=True)
-    (record_root / api.DATASET_META_NAME).write_text("{}", encoding="utf-8")
+    (record_root / api.DATASET_META_NAME).write_text(
+        json.dumps({"id": "ds_linked", "storage_mode": "linked", "linked_root": str(source_root)}),
+        encoding="utf-8",
+    )
 
     monkeypatch.setattr(api, "DATASET_REGISTRY_ROOT", registry_root)
     monkeypatch.setattr(
@@ -999,25 +1043,20 @@ def test_delete_linked_dataset_reports_registry_remove_failure_without_source_de
         },
     )
 
-    original_rmtree = api.shutil.rmtree
+    def fail_soft_delete(*_args, **_kwargs):
+        raise OSError("simulated registry remove failure")
 
-    def fail_rmtree(path, *args, **kwargs):
-        if Path(path).resolve(strict=False) == record_root.resolve(strict=False):
-            raise OSError("simulated registry remove failure")
-        return original_rmtree(path, *args, **kwargs)
-
-    monkeypatch.setattr(api.shutil, "rmtree", fail_rmtree)
+    monkeypatch.setattr(api, "_soft_delete_managed_dataset_tree", fail_soft_delete)
 
     with pytest.raises(api.HTTPException) as exc:
         api.delete_dataset_entry("ds_linked")
 
-    assert exc.value.status_code == 500
-    assert str(exc.value.detail).startswith("dataset_delete_failed:")
+    assert exc.value.status_code == 409
     assert source_root.exists(), "linked source must never be deleted"
     assert record_root.exists(), "registry record must remain when deletion fails"
 
 
-def test_delete_linked_dataset_unlinks_registry_symlink_without_target_delete(
+def test_delete_linked_dataset_refuses_registry_symlink_without_target_delete(
     tmp_path, monkeypatch
 ) -> None:
     source_root = tmp_path / "linked_source"
@@ -1046,11 +1085,11 @@ def test_delete_linked_dataset_unlinks_registry_symlink_without_target_delete(
         },
     )
 
-    out = api.delete_dataset_entry("ds_linked")
+    with pytest.raises(api.HTTPException) as exc:
+        api.delete_dataset_entry("ds_linked")
 
-    assert out["status"] == "deleted"
-    assert not record_link.exists()
-    assert not record_link.is_symlink()
+    assert exc.value.status_code == 404
+    assert record_link.is_symlink()
     assert (target_record / "payload.bin").read_bytes() == b"target"
     assert source_root.exists()
 
@@ -1089,8 +1128,8 @@ def test_delete_linked_dataset_rejects_symlinked_registry_parent_without_target_
     with pytest.raises(api.HTTPException) as exc:
         api.delete_dataset_entry("ds_linked")
 
-    assert exc.value.status_code == 400
-    assert exc.value.detail == "dataset_delete_forbidden"
+    assert exc.value.status_code == 409
+    assert exc.value.detail == "storage_library_dataset_identity_ambiguous"
     assert (target_record / "payload.bin").read_bytes() == b"target"
     assert source_root.exists()
 
@@ -1128,8 +1167,8 @@ def test_delete_managed_dataset_rejects_symlinked_registry_parent_without_target
     with pytest.raises(api.HTTPException) as exc:
         api.delete_dataset_entry("managed_ds")
 
-    assert exc.value.status_code == 400
-    assert exc.value.detail == "dataset_delete_forbidden"
+    assert exc.value.status_code == 409
+    assert exc.value.detail == "storage_library_dataset_identity_ambiguous"
     assert (target_root / "payload.bin").read_bytes() == b"target"
 
 
@@ -1307,6 +1346,8 @@ def test_delete_linked_dataset_blocks_active_annotation_lock(tmp_path, monkeypat
     record_root.mkdir(parents=True, exist_ok=True)
     meta = {
         "id": "ds_linked",
+        "storage_mode": "linked",
+        "linked_root": str(source_root),
         "annotation_lock": {
             "holder": "annotator",
             "session_id": "sess-active",
@@ -1332,7 +1373,7 @@ def test_delete_linked_dataset_blocks_active_annotation_lock(tmp_path, monkeypat
         api.delete_dataset_entry("ds_linked")
 
     assert exc.value.status_code == 409
-    assert exc.value.detail == "dataset_delete_blocked_annotation_lock"
+    assert _library_blocking_users(exc.value) == [("annotation_editor", "dataset:registry:ds_linked")]
     assert record_root.exists()
     assert source_root.exists()
 
@@ -1346,7 +1387,7 @@ def test_delete_linked_dataset_blocks_active_job_reference(tmp_path, monkeypatch
     record_root = registry_root / "ds_linked"
     record_root.mkdir(parents=True, exist_ok=True)
     (record_root / api.DATASET_META_NAME).write_text(
-        json.dumps({"id": "ds_linked"}),
+        json.dumps({"id": "ds_linked", "storage_mode": "linked", "linked_root": str(source_root)}),
         encoding="utf-8",
     )
 
@@ -1380,7 +1421,7 @@ def test_delete_linked_dataset_blocks_active_job_reference(tmp_path, monkeypatch
             api.DATA_INGESTION_JOBS.update(original_jobs)
 
     assert exc.value.status_code == 409
-    assert exc.value.detail == "dataset_delete_blocked_active_jobs:data_ingestion"
+    assert _library_blocking_users(exc.value) == [("data_ingestion", "di_active")]
     assert record_root.exists()
     assert source_root.exists()
 
@@ -1396,7 +1437,7 @@ def test_delete_linked_dataset_blocks_active_caption_dataset_job(
     record_root = registry_root / "ds_linked"
     record_root.mkdir(parents=True, exist_ok=True)
     (record_root / api.DATASET_META_NAME).write_text(
-        json.dumps({"id": "ds_linked"}),
+        json.dumps({"id": "ds_linked", "storage_mode": "linked", "linked_root": str(source_root)}),
         encoding="utf-8",
     )
 
@@ -1428,7 +1469,7 @@ def test_delete_linked_dataset_blocks_active_caption_dataset_job(
             api.QWEN_CAPTION_DATASET_JOBS.update(original_jobs)
 
     assert exc.value.status_code == 409
-    assert exc.value.detail == "dataset_delete_blocked_active_jobs:qwen_caption_dataset"
+    assert _library_blocking_users(exc.value) == [("qwen_caption_dataset", "qcap_active")]
     assert record_root.exists()
     assert source_root.exists()
 
@@ -1444,7 +1485,7 @@ def test_delete_linked_dataset_allows_completed_caption_dataset_job(
     record_root = registry_root / "ds_linked"
     record_root.mkdir(parents=True, exist_ok=True)
     (record_root / api.DATASET_META_NAME).write_text(
-        json.dumps({"id": "ds_linked"}),
+        json.dumps({"id": "ds_linked", "storage_mode": "linked", "linked_root": str(source_root)}),
         encoding="utf-8",
     )
 
@@ -1474,7 +1515,8 @@ def test_delete_linked_dataset_allows_completed_caption_dataset_job(
             api.QWEN_CAPTION_DATASET_JOBS.clear()
             api.QWEN_CAPTION_DATASET_JOBS.update(original_jobs)
 
-    assert out == {"status": "deleted", "id": "ds_linked", "storage_mode": "linked"}
+    assert out["status"] == "unlinked"
+    assert out["operation_state"] == "completed"
     assert not record_root.exists()
     assert source_root.exists()
 
@@ -1511,7 +1553,7 @@ def test_delete_managed_dataset_blocks_active_annotation_lock(tmp_path, monkeypa
         api.delete_dataset_entry("managed_ds")
 
     assert exc.value.status_code == 409
-    assert exc.value.detail == "dataset_delete_blocked_annotation_lock"
+    assert _library_blocking_users(exc.value) == [("annotation_editor", "dataset:registry:managed_ds")]
     assert dataset_root.exists()
 
 
@@ -3577,6 +3619,8 @@ def test_transient_annotation_autosaves_survive_backend_restart(
     with api.DATASET_TRANSIENT_LOCK:
         assert session_id in api.DATASET_TRANSIENT_SESSIONS
 
+    # An active editor lease blocks library cleanup; release it as the browser does.
+    api.stop_transient_annotation_session(session_id, {"session_id": lock_id})
     deleted = api.delete_transient_dataset(session_id)
     assert deleted["status"] == "deleted"
     assert not state_path.exists()
@@ -3899,6 +3943,8 @@ def test_transient_heartbeat_does_not_rewrite_large_overlay_but_snapshot_does(
     assert restored["annotation_lock"]["session_id"] == lock_id
     assert len(restored["overlay_text"]) == 2000
     assert restored["overlay_labels"]["train:img.jpg"] == ["0 0.5 0.5 0.2 0.2"]
+    # An active editor lease blocks library cleanup; release it as the browser does.
+    api.stop_transient_annotation_session(session_id, {"session_id": lock_id})
     api.delete_transient_dataset(session_id)
 
 
@@ -3948,6 +3994,8 @@ def test_transient_snapshot_save_does_not_rebuild_full_manifest(
         api._annotation_image_label_revision(["0 0.5 0.5 0.2 0.2"])
     )
     assert saved["records"][0]["annotation_source_identity"].startswith("asi1_")
+    # An active editor lease blocks library cleanup; release it as the browser does.
+    api.stop_transient_annotation_session(session_id, {"session_id": lock_id})
     api.delete_transient_dataset(session_id)
 
 
@@ -4041,20 +4089,27 @@ def test_transient_delete_race_is_linearized_and_never_silently_persists(
 
     def _delete():
         barrier.wait()
-        return api.delete_transient_dataset(session_id)
+        try:
+            return api.delete_transient_dataset(session_id)
+        except api.HTTPException as exc:
+            return exc
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         mutation_future = pool.submit(_mutate)
         delete_future = pool.submit(_delete)
         barrier.wait()
         mutation_result = mutation_future.result()
-        assert delete_future.result()["status"] == "deleted"
+        delete_result = delete_future.result()
 
-    if isinstance(mutation_result, api.HTTPException):
-        assert mutation_result.status_code == 404
-        assert mutation_result.detail == "transient_session_not_found"
-    else:
-        assert mutation_result["annotation_notes"] == "racing mutation"
+    # Library cleanup refuses a session whose editor still holds the lease, so
+    # the racing delete is blocked and the editor's mutation is kept.
+    assert isinstance(delete_result, api.HTTPException)
+    assert _library_blocking_users(delete_result) == [("annotation_editor", f"transient:{session_id}")]
+    assert mutation_result["annotation_notes"] == "racing mutation"
+    assert api._transient_session_state_path(session_id).exists()
+
+    api.stop_transient_annotation_session(session_id, {"session_id": lock_id})
+    assert api.delete_transient_dataset(session_id)["status"] == "deleted"
     with pytest.raises(api.HTTPException) as exc_info:
         api._resolve_transient_session(session_id)
     assert exc_info.value.status_code == 404
@@ -4550,19 +4605,22 @@ def test_transient_meta_patch_never_replaces_source_labelmap_symlink(
         api.DATASET_TRANSIENT_SESSIONS.pop(session_id, None)
 
 
-def test_transient_delete_removes_active_and_expired_leases(monkeypatch) -> None:
-    active_id = "transient-active"
-    expired_id = "transient-expired"
+def test_transient_delete_removes_active_and_expired_leases(tmp_path, monkeypatch) -> None:
+    # Library cleanup only knows sessions that were persisted, as opening does.
+    monkeypatch.setattr(api, "DATASET_LINK_ROOTS", [tmp_path.resolve()])
+    session_ids = []
+    for name in ("active", "expired"):
+        dataset_root = tmp_path / name
+        (dataset_root / "images").mkdir(parents=True)
+        (dataset_root / "labels").mkdir(parents=True)
+        _write_test_image(dataset_root / "images" / "img.jpg")
+        (dataset_root / "labelmap.txt").write_text("car\n", encoding="utf-8")
+        session_ids.append(api.open_dataset_path(str(dataset_root), strict=True)["session_id"])
+    active_id, expired_id = session_ids
     now = time.time()
     with api.DATASET_TRANSIENT_LOCK:
-        api.DATASET_TRANSIENT_SESSIONS[active_id] = {
-            "session_id": active_id,
-            "expires_at": now + 300.0,
-        }
-        api.DATASET_TRANSIENT_SESSIONS[expired_id] = {
-            "session_id": expired_id,
-            "expires_at": now - 1.0,
-        }
+        api.DATASET_TRANSIENT_SESSIONS[active_id]["expires_at"] = now + 300.0
+        api.DATASET_TRANSIENT_SESSIONS[expired_id]["expires_at"] = now - 1.0
 
     expired = api._resolve_transient_session(expired_id)
     assert expired["expires_at"] > now

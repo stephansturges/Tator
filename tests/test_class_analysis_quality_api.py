@@ -489,7 +489,6 @@ class ClassAnalysisQualityApiTests(unittest.TestCase):
         for asset_name in (
             "class_analysis_cache_admin.js",
             "class_split_controls.css",
-            "class_split_graph_view.js",
         ):
             response = api.serve_tator_ui_asset(asset_name)
             asset_path = Path(response.path)

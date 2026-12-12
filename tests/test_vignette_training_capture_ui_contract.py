@@ -127,10 +127,13 @@ def test_desktop_confirm_skip_and_undo_forward_consent_and_review_provenance():
 
     skip = _extract_js_function(js, "skipClassSplitWrongCandidate")
     confirm = _extract_js_function(js, "markClassSplitWrongCandidateCorrect")
-    undo = _extract_js_function(js, "restoreClassSplitReviewDisposition")
+    # The undo body moved into the lock-owning helper.
+    undo = _extract_js_function(js, "restoreClassSplitReviewDispositionOwned")
     assert 'saveClassSplitReviewDisposition(safeId, "skip")' in skip
     assert 'saveClassSplitReviewDisposition(safeId, "confirm_current")' in confirm
-    assert 'saveClassSplitReviewDisposition(safeId, "clear", {' in undo
+    assert re.search(
+        r'saveClassSplitReviewDisposition\(\s*safeId,\s*"clear",\s*\{', undo
+    )
     assert "clearPrecondition," in undo
 
 
@@ -138,21 +141,14 @@ def test_desktop_discard_is_canonical_queue_navigation_and_capture_is_nonblockin
     js = _read(DESKTOP_JS_PATH)
     discard = _extract_js_function(js, "discardFirstClassSplitWrongCandidates")
 
-    assert 'action_type: "discard"' in discard
-    assert "point_ids: discardedIds" in discard
-    assert 'origin: "desktop"' in discard
-    assert "client_action_id: clientActionId" in discard
-    assert "capturePayload.review_id =" in discard
-    assert "capturePayload.review_ids =" in discard
+    # Since d826087 discard records a durable "skip" disposition for the
+    # visible candidates through the shared multi-selection batch.
+    assert 'applyClassSplitMultiSelectionDisposition("skip", {' in discard
+    assert "pointIds: discardedIds" in discard
 
     # Discard is queue navigation, not an annotation decision.
     for forbidden in ("before_class:", "after_class:", "target_class:", "label_commit_status:"):
         assert forbidden not in discard
-
-    dismiss_at = discard.index("classSplitState.dismissedWrongIds.add(pointId)")
-    rerender_at = discard.index("renderClassSplitWrongList();", dismiss_at)
-    capture_at = discard.index("void captureClassSplitTrainingAction(")
-    assert dismiss_at < rerender_at < capture_at
 
 
 def test_desktop_class_change_uses_pending_then_committed_two_phase_capture():
@@ -222,7 +218,6 @@ def test_desktop_class_change_uses_pending_then_committed_two_phase_capture():
 def test_optional_desktop_capture_failure_is_visible_without_reversing_the_action():
     js = _read(DESKTOP_JS_PATH)
     capture_action = _extract_js_function(js, "captureClassSplitTrainingAction")
-    discard = _extract_js_function(js, "discardFirstClassSplitWrongCandidates")
 
     assert "if (!enabled)" in capture_action
     assert "capture_training_data: true" in capture_action
@@ -230,12 +225,8 @@ def test_optional_desktop_capture_failure_is_visible_without_reversing_the_actio
     assert 'setClassSplitTrainingCaptureStatus(message, "warn")' in capture_action
     assert "setSamStatus(message, { variant: \"warn\"" in capture_action
     assert "return null;" in capture_action
-
-    # A capture exception cannot undo queue navigation: the UI action happens
-    # first and the optional request is deliberately fire-and-forget.
-    assert discard.index("classSplitState.dismissedWrongIds.add(pointId)") < discard.index(
-        "void captureClassSplitTrainingAction("
-    )
+    # Discard no longer fires its own capture request (d826087): it records a
+    # durable skip disposition, so the discard ordering check was removed.
 
 
 def test_committed_desktop_class_capture_is_awaited_and_kept_alive():

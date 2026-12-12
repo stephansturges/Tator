@@ -50,7 +50,9 @@ the result says so, and Auto Class still always proposes a dataset class.
 **Set as this dataset's class predictor…** opens **Tools & models** with the
 labels linked to the classes it was trained on. Classes with fewer than two
 boxes are left out of the head. Annotators' Auto Class uses it once the
-administrator selects **Set dataset classifier**.
+administrator selects **Set dataset classifier**. The trainer runs on the
+task's device (``cuda:N``, ``mps`` or ``cpu``), and the result names it; an
+``mps`` setting no longer falls back to the CPU silently.
 
 For Incoming diversity analysis, first select unassigned images in **Incoming**
 and attach a whole-image SALAD descriptor in **Analysis presets**. To compare

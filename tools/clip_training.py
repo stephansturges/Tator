@@ -694,6 +694,11 @@ def _resolve_device(requested: Optional[str]) -> str:
             if idx < 0 or idx >= torch.cuda.device_count():
                 raise TrainingError(f"CUDA device index {idx} is out of range.")
             return f"cuda:{idx}"
+        if req == "mps":
+            # An explicit Apple GPU request used to fall through to the CPU silently.
+            if not (getattr(torch.backends, "mps", None) and torch.backends.mps.is_available()):
+                raise TrainingError("MPS requested but it is not available.")
+            return "mps"
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 

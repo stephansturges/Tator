@@ -242,6 +242,16 @@ class CoverageIndex:
         image = np.exp(-.5 * np.abs(np.log(self.dimensions[own] / self.dimensions[other])).mean(axis=1))
         return np.minimum(occupancy, np.minimum(bbox, image))
 
+    def _object_cut(self):
+        """The object threshold as the float32 proofs apply it.
+
+        Full proofs compare float32 cosines with the threshold in float32. A
+        row score is that same float32 value, so comparing it with the float32
+        threshold keeps a row certificate from rejecting what its proof
+        accepted when the threshold rounds down (0.7, 0.9, 0.95).
+        """
+        return float(np.float32(self.config.object_threshold))
+
     def _cosines(self, q, rows):
         query = self._features([q])[0]
         norm = float(np.linalg.norm(query))
@@ -865,7 +875,7 @@ class CoverageIndex:
                 targets = np.arange(start, min(start + BLOCK, self.image_count))
                 with np.errstate(over="ignore", invalid="ignore"):
                     scores = np.clip(np.asarray(self.scene[targets]) @ query[local], 0, 1)
-                covered[local, targets] = (scores >= thresholds[local]) & valid[local, targets]
+                covered[local, targets] = (scores >= np.float32(thresholds[local])) & valid[local, targets]
                 refined += 1
         covered[np.arange(len(queries)), queries] = True
         return covered, refined
@@ -1019,7 +1029,7 @@ class CoverageIndex:
     def _witness(self, kind, q, retained, cancelled, verify=True):
         if kind == "object":
             ids, scores = self.object_rank_images[q], self.object_rank_scores[q]
-            threshold = self.config.object_threshold
+            threshold = self._object_cut()
         else:
             ids, scores = self.scene_rank_images[q], self.scene_rank_scores[q]
             threshold = self.config.negative_scene_threshold if self.negative[q] else self.config.scene_threshold
@@ -1194,14 +1204,14 @@ class CoverageIndex:
             if len(positions):
                 candidate = int(self.object_rank_rows[q, int(positions[0])])
                 score = self._object_row_scores(q, [candidate], cancelled, verify=self.objects is not None).get(candidate)
-                if score is not None and score >= self.config.object_threshold:
+                if score is not None and score >= self._object_cut():
                     row = candidate
             if row is None and self.objects is not None:
                 targets = self.image_objects[witness]
                 targets = targets[(self.classes[targets] == self.classes[q]) & (self._scale(q, targets) >= self.config.rarity_scale_threshold)]
                 scores = self._object_row_scores(q, targets, cancelled)
                 qualifying = [(target, value) for target, value in scores.items()
-                              if value is not None and value >= self.config.object_threshold]
+                              if value is not None and value >= self._object_cut()]
                 if not qualifying:
                     raise ValueError("Saved object coverage has no qualifying native correspondence")
                 row, score = min(qualifying, key=lambda item: (-item[1], item[0]))

@@ -1,11 +1,17 @@
 [Unit]
 Description=Tator hosted dataset and annotation service (user installation)
+# Ordering only: when the admin workbench is enabled too, its socket exists first.
+After=tator-workbench.service
+# Keep retrying after a crash for as long as it takes (no start-rate limit);
+# a crash loop is visible with journalctl -t tator-hosted.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 WorkingDirectory=%h/tator/current
 EnvironmentFile=%h/.config/tator/hosted.env
 Environment=PYTHONUNBUFFERED=1
+SyslogIdentifier=tator-hosted
 Environment=HF_HOME=%h/.local/share/tator-hosted/model-cache
 Environment=TORCH_HOME=%h/.local/share/tator-hosted/model-cache/torch
 ExecStart=%h/tator/current/.venv/bin/python -m uvicorn hosted_app:create_app --factory --host 127.0.0.1 --port 8010 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-access-log

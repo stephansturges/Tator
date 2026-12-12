@@ -48,18 +48,19 @@ Server (``tator-hosted`` service, ``hosted.env``)
    or empty turn it off. Read by ``hosted_app.py``. Safe to change; restart.
 
 ``TATOR_HOSTED_MAINTENANCE_SECONDS``
-   Default: ``300`` seconds. Interval between maintenance passes. Read by
+   Default: ``300`` seconds. Interval between maintenance passes; ``0`` turns maintenance
+   off. Read by
    ``services/hosted/maintenance.py``. Safe to change; restart.
 
 ``TATOR_HOSTED_DISK_RESERVE_GB``
    Default: ``5`` GiB. Free space kept in reserve on the state directory's
-   disk. Below it new bulk data is refused with ``507 disk_space_low`` so the
+   disk. Below twice the reserve ``/health`` reports ``degraded``. Below it new bulk data is refused with ``507 disk_space_low`` so the
    reserve stays free for saving annotations. Read by ``services/hosted/maintenance.py``. Safe to
    change; restart.
 
 ``TATOR_HOSTED_EXPORT_DAYS``
-   Default: ``14`` days. Prepared exports older than this are removed by
-   maintenance. Read by ``services/hosted/maintenance.py``. Safe to change;
+   Default: ``14`` days. Prepared export archives older than this are removed
+   by maintenance; ``0`` keeps every archive. Read by ``services/hosted/maintenance.py``. Safe to change;
    restart.
 
 ``TATOR_HOSTED_RECOVERY_DOWNLOAD_DAYS``
@@ -68,8 +69,9 @@ Server (``tator-hosted`` service, ``hosted.env``)
    restart.
 
 ``TATOR_HOSTED_WORKSPACE_DAYS``
-   Default: ``3`` days. Age after which leftover working folders are removed
-   by maintenance. Read by ``services/hosted/maintenance.py``. Safe to change;
+   Default: ``3`` days. A server job workspace (``native-*``) is removed
+   once nothing was written in it for this long and no job from its root is
+   still running. Read by ``services/hosted/maintenance.py``. Safe to change;
    restart.
 
 Set by the server for its own child processes

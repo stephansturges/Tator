@@ -197,6 +197,11 @@ or changing images lets downloads already under way finish and holds back ones
 not yet started; the cache clears when the account changes or the page closes.
 It keeps at most 256 MiB of encoded image data, skipping images larger than
 32 MiB until you open them. No extra model inference runs for prefetching.
+The two nearest images (up to 12 MiB each) are also decoded ahead, and their
+image records are read ahead so the next picture is painted at once. A record
+read ahead is checked on arrival: the editing reservation is granted only for
+the version it names, the image's version and queue membership are read
+again, and if the version changed the image is opened afresh as a new page.
 
 The hosted server compresses public JavaScript and CSS for browsers that support
 gzip and lets browsers revalidate those files when reopening a page. JSON

@@ -51,7 +51,34 @@
     }
     function clearMediaPrefetch() {
         mediaEpoch++; mediaCacheAllowed = false;
-        pauseMediaPrefetch(); mediaPrefetch?.clear();
+        pauseMediaPrefetch(); mediaPrefetch?.clear(); warmRecords.clear();
+    }
+    // The records of the next two images are read ahead so the next picture
+    // can be painted at once. A record read ahead is never trusted for
+    // editing: the editing reservation is granted only for the version it
+    // names (the server refuses an older one), and the image's version and
+    // queue membership are read again on arrival.
+    const RECORD_AHEAD = 2, RECORD_TTL = 60000;
+    const warmRecords = new Map();
+    function warmNextRecords() {
+        const ids = queue?.peek(imageId, RECORD_AHEAD) || [];
+        for (const id of [...warmRecords.keys()]) if (!ids.includes(id)) warmRecords.delete(id);
+        const epoch = mediaEpoch;
+        for (const id of ids) {
+            if (warmRecords.has(id)) continue;
+            const entry = {at: Date.now(), epoch, value: null};
+            warmRecords.set(id, entry);
+            api(`/api/hosted/images/${encodeURIComponent(id)}?include_review=true`).then(value => {
+                if (warmRecords.get(id) === entry && value?.id === id) entry.value = value; else if (warmRecords.get(id) === entry) warmRecords.delete(id);
+            }, error => {
+                if (warmRecords.get(id) === entry) warmRecords.delete(id);
+                if ([401, 403, 409].includes(error?.status)) clearMediaPrefetch();
+            });
+        }
+    }
+    function takeWarmRecord(id) {
+        const entry = warmRecords.get(id); warmRecords.delete(id);
+        return entry?.value && entry.epoch === mediaEpoch && Date.now() - entry.at < RECORD_TTL ? entry.value : null;
     }
     function scheduleMediaPrefetch() {
         clearTimeout(mediaWarmTimer);
@@ -60,7 +87,10 @@
         mediaWarmTimer = setTimeout(async () => {
             if (!ready || busy || handoff || recoveryRequired || accountChanged || !mediaCacheAllowed || document.hidden) return;
             try { await queue?.ahead(imageId, mediaAhead); } catch (_) { /* Foreground navigation will expose a queue error. */ }
-            if (ready && !busy && !handoff && !accountChanged && mediaCacheAllowed && !document.hidden) mediaPrefetch?.schedule(window.TatorHostedCanvas?.nextImageIds(mediaAhead) || []);
+            if (ready && !busy && !handoff && !accountChanged && mediaCacheAllowed && !document.hidden) {
+                mediaPrefetch?.schedule(window.TatorHostedCanvas?.nextImageIds(mediaAhead) || []);
+                warmNextRecords();
+            }
         }, 150);
     }
     // The first image's bytes start downloading as soon as its record is read,
@@ -878,8 +908,12 @@
         // Every request carries this tab's CSRF proof and installation, which
         // the server checks against the signed-in session: the record read
         // itself confirms the account, so no separate session round trip.
-        const [target, scoped] = await Promise.all([api(`/api/hosted/images/${encodeURIComponent(targetId)}?include_review=true`), queue.authorize(targetId)]);
-        updateTranche(scoped.tranche);
+        const warm = takeWarmRecord(targetId);
+        const reading = Promise.all([api(`/api/hosted/images/${encodeURIComponent(targetId)}?include_review=true`), queue.authorize(targetId)]);
+        let target = warm, scoped = null;
+        if (warm) reading.catch(() => {});
+        else [target, scoped] = await reading;
+        if (scoped) updateTranche(scoped.tranche);
         if (target.dataset_id !== dataset.id) throw new Error("Open the other dataset from the workspace.");
         let releasing = null;
         if (editable) {
@@ -910,7 +944,30 @@
         }
         ready = true; lastSaved = JSON.stringify(draft()); resetUndo();
         announceImage();
-        const accessError = await acquiring;
+        let accessError = await acquiring;
+        if (warm) {
+            // Painted from a record read ahead: confirm it is still this
+            // image's current version and that the image is still in this queue.
+            let fresh;
+            try { [fresh, scoped] = await reading; }
+            catch (error) {
+                if (editable) { editable = false; api(`${base}/release`, context()).catch(() => {}); }
+                await releasing; throw error;
+            }
+            updateTranche(scoped.tranche);
+            if (fresh.current_version !== warm.current_version || fresh.state !== warm.state || fresh.dataset_id !== dataset.id) {
+                // The picture showed an older version: open the image afresh.
+                if (editable) { editable = false; await api(`${base}/release`, context()).catch(() => null); }
+                await releasing; ready = false; leavingWithDraft = true; location.assign(queue.url(targetId)); return;
+            }
+            if (accessError && fresh.generation !== warm.generation) {
+                // Only the editing generation moved (someone opened and left
+                // it meanwhile); ask again for the confirmed current version.
+                record = fresh;
+                accessError = await acquire(false, false, fresh, Promise.resolve()).then(() => null, error => error);
+            }
+            if (Object.prototype.hasOwnProperty.call(fresh, "review_feedback")) record = { ...record, review_feedback: fresh.review_feedback };
+        }
         await releasing;
         if (accessError) { editable = false; clearMediaPrefetch(); }
         window.TatorHostedCanvas.freeze(!editable);

@@ -1,0 +1,83 @@
+/* Tator themes: Dark (the default), Light, and Pip-Boy.
+   Colours are named by role (--t-bg0..3 grounds, --t-line hairlines, --t-text/--t-hi/--t-muted text, --t-accent,
+   and four state colours ok / amber / red / info). Every stylesheet reads these roles; the older names
+   (--bg, --surface, --text, --muted, --border, --control-border, --accent, --accent-light, --warning) map onto them.
+   Shape: 2px and 3px corners, 1px hairlines, Schibsted Grotesk for interface text, IBM Plex Mono for labels and numbers.
+   Pip-Boy keeps its own green or amber phosphor look; its roles are set below so shared parts follow it.
+   Fonts are served from /fonts (SIL Open Font License, see fonts/LICENSE-*); without that route the system faces apply. */
+@font-face{font-family:"Schibsted Grotesk";src:url(/fonts/schibsted-grotesk-latin-wght-normal.woff2) format("woff2");font-weight:400 900;font-style:normal;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"IBM Plex Mono";src:url(/fonts/ibm-plex-mono-latin-400-normal.woff2) format("woff2");font-weight:400;font-style:normal;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"IBM Plex Mono";src:url(/fonts/ibm-plex-mono-latin-500-normal.woff2) format("woff2");font-weight:500;font-style:normal;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"IBM Plex Mono";src:url(/fonts/ibm-plex-mono-latin-600-normal.woff2) format("woff2");font-weight:600 700;font-style:normal;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+
+/* ---------- Roles ---------- */
+/* Dark is also the reading before any script runs (no data-theme yet). */
+:root,html[data-theme=dark]{color-scheme:dark;--t-bg0:#0f0f14;--t-bg1:#15151c;--t-bg2:#1b1b23;--t-bg3:#25242a;--t-line:#443d36;--t-line-soft:#2c2928;--t-line-strong:#7a6b55;--t-muted:#b09d7c;--t-faint:#a08d6c;--t-text:#ecd3a4;--t-hi:#fff3dc;--t-accent:#ffdb9d;--t-mark:#ffdb9d;--t-mark-ink:#15151c;--t-ok:#a3c38a;--t-amber:#eeab55;--t-red:#e86f63;--t-ok-bg:#20251f;--t-ok-line:#4c5946;--t-warn-bg:#2a2320;--t-warn-line:#60492e;--t-err-bg:#2d1b20;--t-err-line:#702b2c;--t-sel-bg:#ac3936;--t-sel-ink:#fff3dc;--t-shadow:rgba(0,0,0,.5);
+ --t-info:#86b6bd;--t-info-bg:#172227;--t-info-line:#2f4c52;--t-sel-row:#2b2722;--t-sel-bar:#ffdb9d}
+html[data-theme=light]{color-scheme:light;--t-bg0:#d2d2cb;--t-bg1:#e8e8e3;--t-bg2:#f2f2ee;--t-bg3:#dcdcd6;--t-line:#bbbab4;--t-line-soft:#d3d2cc;--t-line-strong:#7a7973;--t-muted:#4d4c47;--t-faint:#5c5b56;--t-text:#2b2a26;--t-hi:#0f0e0d;--t-accent:#181715;--t-mark:#bfb21a;--t-mark-ink:#181715;--t-ok:#3c6731;--t-amber:#7d5306;--t-red:#a1302b;--t-ok-bg:#d9ddd2;--t-ok-line:#a4b69d;--t-warn-bg:#e6dcc5;--t-warn-line:#bca881;--t-err-bg:#ead9d5;--t-err-line:#cd9995;--t-sel-bg:#bfb21a;--t-sel-ink:#181715;--t-shadow:rgba(24,23,21,.16);
+ --t-info:#2d6271;--t-info-bg:#d5e0e1;--t-info-line:#8fb0b8;--t-sel-row:#e6e2b9;--t-sel-bar:#181715}
+/* Pip-Boy: the same roles on the green phosphor (or amber with data-pipboy-accent=amber). */
+html[data-theme=pipboy],html.theme-pipboy{color-scheme:dark;--t-bg0:#010501;--t-bg1:#020703;--t-bg2:#071708;--t-bg3:#0b220d;--t-line:#2f7d35;--t-line-soft:#1a4a1e;--t-line-strong:#58c84d;--t-muted:#58c84d;--t-faint:#58c84d;--t-text:#84ff5b;--t-hi:#b7ff8a;--t-accent:#b7ff8a;--t-mark:#84ff5b;--t-mark-ink:#020703;--t-ok:#84ff5b;--t-amber:#ffd85e;--t-red:#ff6848;--t-ok-bg:#0b220d;--t-ok-line:#2f7d35;--t-warn-bg:#1f1d07;--t-warn-line:#7d6a2a;--t-err-bg:#250c06;--t-err-line:#7d3324;--t-sel-bg:#103114;--t-sel-ink:#b7ff8a;--t-shadow:rgba(0,0,0,.6);
+ --t-info:#84ff5b;--t-info-bg:#0b220d;--t-info-line:#2f7d35;--t-sel-row:#103114;--t-sel-bar:#b7ff8a}
+html[data-theme=pipboy][data-pipboy-accent=amber],html.theme-pipboy.theme-pipboy-amber{--t-bg0:#090500;--t-bg1:#080501;--t-bg2:#1b1002;--t-bg3:#2b1a04;--t-line:#7e5818;--t-line-soft:#3a2608;--t-line-strong:#d99424;--t-muted:#d99424;--t-faint:#d99424;--t-text:#ffbf3d;--t-hi:#ffe28a;--t-accent:#ffe28a;--t-mark:#ffbf3d;--t-mark-ink:#080501;--t-ok:#ffbf3d;--t-amber:#fff2b0;--t-red:#ff775b;--t-ok-bg:#2b1a04;--t-ok-line:#7e5818;--t-warn-bg:#2b1a04;--t-warn-line:#a0721f;--t-err-bg:#2a0c05;--t-err-line:#86391f;--t-sel-bg:#3a2608;--t-sel-ink:#ffe28a;
+ --t-info:#ffbf3d;--t-info-bg:#2b1a04;--t-info-line:#7e5818;--t-sel-row:#3a2608;--t-sel-bar:#ffe28a}
+/* Shared scales and the older names every stylesheet already uses */
+:root,html[data-theme]{--f-ui:"Schibsted Grotesk","Helvetica Neue",Arial,system-ui,sans-serif;--f-sys:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;--r:2px;--r-lg:3px;--ease:cubic-bezier(.2,.8,.2,1)}
+/* Pip-Boy keeps the system face where a part names the interface font (its own text uses the Pip-Boy monospace). */
+html[data-theme=pipboy],html.theme-pipboy{--f-ui:system-ui,-apple-system,sans-serif}
+:root:not([data-theme=pipboy]):not(.theme-pipboy){--bg:var(--t-bg1);--surface:var(--t-bg2);--text:var(--t-text);--muted:var(--t-muted);--border:var(--t-line);--control-border:var(--t-line-strong);--accent:var(--t-accent);--accent-light:var(--t-sel-row);--warning:var(--t-amber);--danger:var(--t-red);--line:var(--t-line);--shadow:none;
+ --panel-bg:var(--t-bg2);--border-color:var(--t-line);--text-color:var(--t-text)}
+html.theme-pipboy{--bg:var(--pip-bg);--surface:var(--pip-panel);--text:var(--pip-green);--muted:var(--pip-green-muted);--border:var(--pip-border);--control-border:var(--pip-border-strong);--accent:var(--pip-green-strong);--accent-light:var(--pip-panel-3);--warning:var(--pip-amber);--danger:var(--pip-red);--line:var(--pip-border);
+ --panel-bg:var(--pip-panel);--border-color:var(--pip-border);--text-color:var(--pip-green)}
+
+/* ---------- Base (Dark and Light; Pip-Boy keeps its own type) ---------- */
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) body{font-family:var(--f-ui);-webkit-font-smoothing:antialiased;text-shadow:none}
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) :is(h1,h2,h3,h4){font-family:var(--f-ui);color:var(--t-hi);font-weight:550;letter-spacing:-.01em}
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) :is(button,input,select,textarea){font-family:inherit}
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) :is(code,pre,kbd,samp,output,th,.eyebrow,.badge,.pill){font-family:var(--f-sys)}
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) :is(output,progress,time){font-variant-numeric:tabular-nums}
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) ::selection{background:var(--t-sel-bg);color:var(--t-sel-ink)}
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) :focus-visible{outline:2px solid var(--t-accent);outline-offset:2px}
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) a{color:var(--t-info);text-decoration-color:color-mix(in srgb,currentColor 40%,transparent);text-underline-offset:3px}
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) kbd{font:500 11px/1.5 var(--f-sys);padding:0 5px;border:1px solid var(--t-line);border-bottom-width:2px;border-radius:var(--r);color:var(--t-hi);background:var(--t-bg2)}
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) *{scrollbar-color:var(--t-line) transparent}
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) :is(input,textarea)::placeholder{color:var(--t-muted);opacity:1}
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) :is(input[type=checkbox],input[type=radio],input[type=range]){accent-color:var(--t-accent)}
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) progress{accent-color:var(--t-info)}
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) input[type=file]::file-selector-button{font:500 12px var(--f-ui);color:var(--t-text);background:var(--t-bg2);border:1px solid var(--t-line);border-radius:var(--r);padding:5px 10px;margin-right:10px;cursor:pointer}
+
+/* ---------- Dialogs, notes and badges ---------- */
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) dialog{color:var(--t-text);background:var(--t-bg2);border:1px solid var(--t-line);border-radius:var(--r-lg);box-shadow:0 24px 80px var(--t-shadow)}
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) dialog::backdrop{background:color-mix(in srgb,var(--t-bg0) 74%,transparent)}
+:where(html[data-theme]) .infoNote{color:var(--t-text);border-left:2px solid var(--t-info);padding:2px 0 2px 12px;background:transparent;border-radius:0}
+:where(html[data-theme]) .warnNote{color:var(--t-text);border-left:2px solid var(--t-amber);padding:2px 0 2px 12px;background:transparent;border-radius:0}
+:where(html[data-theme]) .criticalNote{color:var(--t-red);border-left:2px solid var(--t-red);padding:2px 0 2px 12px;background:transparent;border-radius:0}
+
+/* ---------- The annotation canvas and the legacy tabs (ybat.css): main surfaces, buttons and fields ---------- */
+html:not([data-theme=pipboy]):not(.theme-pipboy) body{background:var(--t-bg1);color:var(--t-text)}
+html:not([data-theme=pipboy]):not(.theme-pipboy) .tab-bar{background:var(--t-bg1);border-bottom:1px solid var(--t-line)}
+html:not([data-theme=pipboy]):not(.theme-pipboy) .tab-button{background:transparent;border:1px solid var(--t-line);border-radius:var(--r);color:var(--t-text);font-family:var(--f-ui)}
+html:not([data-theme=pipboy]):not(.theme-pipboy) .tab-button:hover{background:var(--t-bg3);color:var(--t-hi);border-color:var(--t-line-strong)}
+html:not([data-theme=pipboy]):not(.theme-pipboy) .tab-button.active{background:var(--t-sel-row);border-color:var(--t-line-strong);color:var(--t-hi);box-shadow:inset 0 -2px 0 var(--t-sel-bar)}
+html:not([data-theme=pipboy]):not(.theme-pipboy) .theme-toggle-button{background:transparent;border:1px solid var(--t-line);border-radius:var(--r);color:var(--t-text);box-shadow:none}
+html:not([data-theme=pipboy]):not(.theme-pipboy) .theme-toggle-button:hover{background:var(--t-bg3);border-color:var(--t-line-strong);color:var(--t-hi)}
+html:not([data-theme=pipboy]):not(.theme-pipboy) :is(.tab-panels,.container){background:var(--t-bg1)}
+html:not([data-theme=pipboy]):not(.theme-pipboy) .left{color:var(--t-text)}
+html:not([data-theme=pipboy]):not(.theme-pipboy) .right{background:var(--t-bg0);border-left-color:var(--t-line)}
+html:not([data-theme=pipboy]):not(.theme-pipboy) #canvas{background:var(--t-bg0)}
+html:not([data-theme=pipboy]):not(.theme-pipboy) hr{border-color:var(--t-line)}
+html:not([data-theme=pipboy]):not(.theme-pipboy) :is(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]),textarea,select){background:var(--t-bg1);border:1px solid var(--t-line-strong);border-radius:var(--r);color:var(--t-text)}
+html:not([data-theme=pipboy]):not(.theme-pipboy) :is(input,select,textarea):disabled{background:transparent;border-style:dashed;color:var(--t-muted);opacity:1}
+html:not([data-theme=pipboy]):not(.theme-pipboy) :is(input,textarea)::placeholder{color:var(--t-muted);opacity:1}
+/* Secondary: hairline. Primary: the accent fill with dark ink. Destructive: red outline, never filled.
+   Disabled: dashed edge and muted text, never faded. */
+html:not([data-theme=pipboy]):not(.theme-pipboy) :is(.training-button,.training-button--ghost){background:transparent;border:1px solid var(--t-line);border-radius:var(--r);color:var(--t-text);font-family:var(--f-ui);font-weight:500;box-shadow:none}
+html:not([data-theme=pipboy]):not(.theme-pipboy) :is(.training-button,.training-button--ghost):not(:disabled):hover{background:var(--t-bg3);border-color:var(--t-line-strong);color:var(--t-hi)}
+html:not([data-theme=pipboy]):not(.theme-pipboy) :is(.training-button.primary,.training-button--primary,.primary-button){background:var(--t-accent);border-color:var(--t-accent);color:var(--t-bg1);font-weight:600}
+html:not([data-theme=pipboy]):not(.theme-pipboy) :is(.training-button.primary,.training-button--primary,.primary-button):not(:disabled):hover{background:color-mix(in srgb,var(--t-accent) 86%,var(--t-text));color:var(--t-bg1)}
+html:not([data-theme=pipboy]):not(.theme-pipboy) :is(.training-button-danger,.training-button.danger,button.danger){background:transparent;border:1px solid var(--t-red);color:var(--t-red)}
+html:not([data-theme=pipboy]):not(.theme-pipboy) :is(.training-button-danger,.training-button.danger,button.danger):not(:disabled):hover{background:var(--t-err-bg);color:var(--t-red)}
+html:not([data-theme=pipboy]):not(.theme-pipboy) :is(.training-button,.training-button-danger,.tab-button,button.button-disabled,.button-disabled):is(:disabled,.button-disabled){background:transparent;border-style:dashed;border-color:var(--t-line-strong);color:var(--t-muted);opacity:1;box-shadow:none}
+html:not([data-theme=pipboy]):not(.theme-pipboy) :is(.modal__dialog,.settings-panel,.tool-panel,.training-card){background:var(--t-bg2);border-color:var(--t-line);border-radius:var(--r-lg);box-shadow:none;color:var(--t-text)}
+html:not([data-theme=pipboy]):not(.theme-pipboy) .modal__dialog{box-shadow:0 24px 80px var(--t-shadow)}
+html:not([data-theme=pipboy]):not(.theme-pipboy) :is(.training-card__header,.training-card__footer,details.training-card>summary,.tool-panel[open]>summary){background:transparent;border-color:var(--t-line);color:var(--t-hi)}

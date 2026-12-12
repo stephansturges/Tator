@@ -708,7 +708,7 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
 
     # Readable pages follow the theme the person chose in the workspace (same keys as hosted.js).
     THEME_SCRIPT = ('<script>try{const r=document.documentElement,m=localStorage.getItem("tator.themeMode");'
-                    'r.dataset.theme=["light","dark","pipboy"].includes(m)?m:matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";'
+                    'r.dataset.theme=["light","dark","pipboy"].includes(m)?m:"dark";'
                     'if(m==="pipboy"&&localStorage.getItem("tator.pipboyAccent")==="amber")r.dataset.pipboyAccent="amber"}catch(e){}</script>')
     page_messages = {
         "login_required": ("Sign in to continue", "You are not signed in, or your session has ended. After you sign in, this page opens.", "Sign in"),
@@ -731,7 +731,7 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         target = "/?" + urlencode({"next": request.url.path + (f"?{request.url.query}" if request.url.query else "")}) if error.code == "login_required" else "/"
         return HTMLResponse('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'<title>Tator · {escape(title)}</title><link rel="stylesheet" href="/hosted.css">{THEME_SCRIPT}</head>'
+            f'<title>Tator · {escape(title)}</title><link rel="stylesheet" href="/tator_theme.css"><link rel="stylesheet" href="/hosted.css">{THEME_SCRIPT}</head>'
             f'<body><main class="hosted-login"><h1>{escape(title)}</h1><p>{escape(message)}</p>'
             f'<p><a href="{escape(target)}">{escape(link or "Back to the dataset workspace")}</a></p></main></body></html>',
             status_code=error.status)
@@ -768,7 +768,7 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
                        + " · read-only")
         return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<title>Tator · Dataset pruning</title><link rel="stylesheet" href="/hosted.css">'
+            '<title>Tator · Dataset pruning</title><link rel="stylesheet" href="/tator_theme.css"><link rel="stylesheet" href="/hosted.css">' + THEME_SCRIPT +
             '<link rel="stylesheet" href="/dataset_pruning.css">'
             '<script>window.TatorPruningBoot=' + bootstrap + ';</script>'
             '<script src="/dataset_pruning.js" defer></script><script src="/hosted_pruning_ui.js" defer></script>'
@@ -824,6 +824,10 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         # role-aware navigation to hosted, snapshot-bound destinations.
         html = html.replace("<body>", '<body class="hosted-canvas">', 1)
         return html.replace("</head>", '<link rel="stylesheet" href="/hosted_canvas.css"><link rel="stylesheet" href="/hosted_admin_nav.css"><script src="/hosted_admin_nav.js" defer></script><script src="/hosted_caption_ui.js" defer></script><script src="/hosted_caption_review.js" defer></script><script src="/hosted_paid_batches_ui.js" defer></script><script src="/hosted_import_conflicts_ui.js" defer></script><script src="/hosted_history_ui.js" defer></script><script src="/hosted_instruction_review.js" defer></script></head>', 1)
+
+    @app.api_route("/fonts/{font_name}", methods=["GET", "HEAD"])
+    def font(font_name: str, request: Request):
+        return public_assets.font(font_name, request)
 
     @app.api_route("/{asset_name}", methods=["GET", "HEAD"])
     def asset(asset_name: str, request: Request):

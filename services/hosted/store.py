@@ -15,8 +15,10 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from contextlib import closing, contextmanager
@@ -38,6 +40,25 @@ from .tranche_schema import SCHEMA_VERSION, migrate_store
 
 STATES = ("unassigned", "assigned", "returned", "submitted", "confirmed")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+_WRITERS: dict[str, threading.RLock] = {}
+_WRITERS_GUARD = threading.Lock()
+
+
+def _writer_lock(path: Path) -> threading.RLock:
+    key = str(path.absolute())
+    with _WRITERS_GUARD:
+        return _WRITERS.setdefault(key, threading.RLock())
+
+
+def _writers_after_fork() -> None:
+    global _WRITERS_GUARD
+    _WRITERS.clear()
+    _WRITERS_GUARD = threading.Lock()
+
+
+os.register_at_fork(after_in_child=_writers_after_fork)
 
 
 def _id(prefix: str) -> str:
@@ -68,43 +89,108 @@ class HostedStore(TrancheMixin):
         if self.path.is_symlink():
             raise ValueError("Hosted database must not be a symlink")
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # One idle read and one idle write connection per thread. Opening a
+        # connection costs a file open, pragmas and a schema parse, and a new
+        # connection starts with an empty page cache; every request used to
+        # pay that several times. A connection in use is never shared: a
+        # nested call on the same thread simply opens a private one.
+        self._idle = threading.local()
         self._initialize()
 
     def _connect(self, *, readonly: bool = False) -> sqlite3.Connection:
         target = self.path.resolve().as_uri() + "?mode=ro" if readonly else str(self.path)
-        con = sqlite3.connect(target, uri=readonly, timeout=15, isolation_level=None)
+        con = sqlite3.connect(target, uri=readonly, timeout=15, isolation_level=None, check_same_thread=False)
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA foreign_keys=ON")
         con.execute("PRAGMA busy_timeout=15000")
+        # Per-connection page cache (KiB when negative) and in-memory sorts.
+        con.execute("PRAGMA cache_size=-16384")
+        con.execute("PRAGMA temp_store=MEMORY")
         if readonly:
             con.execute("PRAGMA query_only=ON")
         else:
             con.execute("PRAGMA synchronous=FULL")
+            # Connections stay open, so the log is no longer removed when the
+            # last one closes; after each completed checkpoint trim it to this.
+            con.execute("PRAGMA journal_size_limit=67108864")
         return con
+
+    def _borrow(self, readonly: bool) -> sqlite3.Connection:
+        idle = self._idle
+        if getattr(idle, "pid", None) != os.getpid():
+            idle.__dict__.clear()
+            idle.pid = os.getpid()
+        con = idle.__dict__.pop("ro" if readonly else "rw", None)
+        return con if con is not None else self._connect(readonly=readonly)
+
+    def _give_back(self, con: sqlite3.Connection, readonly: bool, reusable: bool) -> None:
+        slot = "ro" if readonly else "rw"
+        if reusable and not con.in_transaction and getattr(self._idle, "pid", None) == os.getpid() \
+                and slot not in self._idle.__dict__:
+            self._idle.__dict__[slot] = con
+        else:
+            con.close()
+
+    def close_idle_connections(self) -> None:
+        """Close this thread's idle connections (shutdown, tests, restores)."""
+        for slot in ("ro", "rw"):
+            con = self._idle.__dict__.pop(slot, None)
+            if con is not None:
+                con.close()
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
-        con = self._connect()
+        # Writers of this process queue on a lock instead of SQLite's busy
+        # handler, which sleeps in growing steps (up to 100 ms) and made
+        # one-millisecond saves wait tens of milliseconds behind each other.
+        # The wait is bounded by the busy timeout; after that SQLite's own
+        # locking decides exactly as before (other processes, nesting).
+        writer = _writer_lock(self.path)
+        queued = writer.acquire(timeout=15)
+        try:
+            with self._write_transaction() as con:
+                yield con
+        finally:
+            if queued:
+                writer.release()
+
+    @contextmanager
+    def _write_transaction(self) -> Iterator[sqlite3.Connection]:
+        con = self._borrow(False)
+        reusable = False
         try:
             con.execute("BEGIN IMMEDIATE")
             yield con
             con.commit()
-        except BaseException:
-            con.rollback()
+            reusable = True
+        except BaseException as error:
+            try:
+                con.rollback()
+            finally:
+                # Ordinary refusals leave a healthy connection; an SQLite
+                # error might not, so that connection is discarded.
+                reusable = not isinstance(error, sqlite3.Error)
             raise
         finally:
-            con.close()
+            self._give_back(con, False, reusable)
 
     @contextmanager
     def read_connection(self) -> Iterator[sqlite3.Connection]:
         """One coherent read snapshot; safe for auth and backup consumers."""
-        con = self._connect(readonly=True)
+        con = self._borrow(True)
+        reusable = False
         try:
             con.execute("BEGIN")
             yield con
+            reusable = True
+        except BaseException as error:
+            reusable = not isinstance(error, sqlite3.Error)
+            raise
         finally:
-            con.rollback()
-            con.close()
+            try:
+                con.rollback()
+            finally:
+                self._give_back(con, True, reusable)
 
     def _initialize(self) -> None:
         with closing(self._connect()) as con:
@@ -245,6 +331,8 @@ class HostedStore(TrancheMixin):
             if "merged_into" not in {row[1] for row in con.execute("PRAGMA table_info(hosted_classes)")}:
                 con.execute("ALTER TABLE hosted_classes ADD COLUMN merged_into TEXT REFERENCES hosted_classes(id)")
             migrate_store(con, now=self.clock())
+            # An annotator's own submission status filters by actor.
+            con.execute("CREATE INDEX IF NOT EXISTS hosted_submissions_actor ON hosted_submissions(actor_id)")
             for table in ("hosted_annotation_versions", "hosted_class_versions", "hosted_dataset_setting_versions", "hosted_submissions",
                           "hosted_reviews", "hosted_receipts", "hosted_events", "hosted_snapshots",
                           "hosted_import_conflicts", "hosted_import_conflict_decisions"):

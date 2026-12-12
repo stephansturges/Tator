@@ -8,6 +8,7 @@ must explicitly construct a test app; production never disables authentication.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -30,6 +31,7 @@ from starlette.concurrency import run_in_threadpool
 from services.hosted.artifacts import ArtifactError, ArtifactStore
 from services.hosted.auth import AuthService
 from services.hosted.errors import DomainError
+from services.hosted.maintenance import Maintenance
 from services.hosted.store import HostedStore
 from services.hosted.operations_api import install_operations_api
 from services.hosted.http_boundary import BodyLimitMiddleware
@@ -47,6 +49,7 @@ from services.hosted.thumbnails import DEFAULT_THUMBNAIL_SIZE, THUMBNAIL_SIZES, 
 from services.hosted.static_assets import PublicStaticAssets
 
 WEB_ROOT = Path(__file__).resolve().parent / "ybat-master"
+server_log = logging.getLogger("tator.hosted")
 COOKIE = "tator_session"
 
 
@@ -250,6 +253,14 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
     artifacts = ArtifactStore(root / "artifacts")
     media_store = HostedMedia(store, artifacts)
     thumbnails = Thumbnails(root / "derived" / "thumbnails", media_store, artifacts)
+
+    def native_roots():
+        tools = getattr(app.state, "tools", None)
+        configured = getattr(tools, "configuration", {}).get("heavy_jobs", {}) if tools else {}
+        return [value["config"]["native_root"] for value in configured.values()
+                if isinstance(value, dict) and isinstance(value.get("config"), dict) and value["config"].get("native_root")]
+
+    maintenance = Maintenance(store, root, native_roots=native_roots)
     workbench_address = workbench_url(workbench if workbench is not None else os.environ.get("TATOR_HOSTED_WORKBENCH_URL"))
     shutdown_hooks = []
     @asynccontextmanager
@@ -266,16 +277,21 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
                 # Remote Batch work outlives this process. Its reservations
                 # become reconcilable only with verified terminal evidence.
                 con.execute("UPDATE hosted_provider_calls SET state='unknown' WHERE state='dispatched' AND NOT EXISTS (SELECT 1 FROM hosted_paid_batch_rows r WHERE r.call_id=hosted_provider_calls.id)")
+            # Upkeep for months of uptime: WAL, expired rows, leftovers, disk.
+            maintenance.start()
             yield
         finally:
+            maintenance.stop()
             for hook in shutdown_hooks:
                 await hook()
+            store.close_idle_connections()
             os.close(descriptor)
 
     app = FastAPI(title="Tator hosted authority", docs_url=None, redoc_url=None, openapi_url=None, lifespan=control_lifespan)
     app.state.store, app.state.auth, app.state.artifacts = store, auth, artifacts
     app.state.media = media_store
     app.state.root = root
+    app.state.maintenance = maintenance
     public_assets = PublicStaticAssets(WEB_ROOT)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[parsed.hostname])
     app.add_middleware(BodyLimitMiddleware, large_prefixes=(WORKBENCH_PREFIX,), large_limit=WORKBENCH_UPLOAD_LIMIT)
@@ -306,6 +322,25 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
     async def artifact_error(_request, _error):
         return JSONResponse({"error": "artifact_invalid", "detail": "The stored file failed validation."}, status_code=422)
 
+    def database_refusal(error: sqlite3.OperationalError) -> JSONResponse:
+        # The transaction was rolled back: say so plainly, so a client keeps
+        # its unsaved work and retries instead of assuming it was stored.
+        message = str(error).lower()
+        if "full" in message:
+            server_log.error("hosted database write refused: disk full")
+            return JSONResponse({"error": "disk_full", "commit_outcome": "not_committed", "detail":
+                "The server's disk is full, so this change was not saved. Keep this page open; an administrator needs to free space on the server."}, status_code=507)
+        if "locked" in message or "busy" in message:
+            server_log.warning("hosted database busy: %s", error)
+            return JSONResponse({"error": "database_busy", "commit_outcome": "not_committed", "detail":
+                "The server is busy and did not save this change. Try again in a moment."}, status_code=503, headers={"Retry-After": "2"})
+        server_log.error("hosted database error", exc_info=error)
+        return JSONResponse({"error": "database_error", "commit_outcome": "not_committed", "detail": "The server could not complete this request."}, status_code=500)
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def database_error(_request, error):
+        return database_refusal(error)
+
     @app.middleware("http")
     async def boundary(request: Request, call_next):
         def finish(response):
@@ -335,6 +370,17 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
                 request.state.hosted_actor = await run_in_threadpool(actor, request)
             except DomainError as error:
                 return finish(JSONResponse({"error": error.code, "detail": error.detail}, status_code=error.status))
+            except sqlite3.OperationalError as error:
+                return finish(database_refusal(error))
+            # New bulk data waits while the disk is inside its reserve; saves
+            # and every other request continue.
+            if request.method == "POST" and (length > 32 * 1024 * 1024 or request.url.path == "/api/hosted/tools/heavy"
+                                             or re.fullmatch(r"/api/hosted/datasets/[^/]+/incoming", request.url.path)):
+                try:
+                    maintenance.require_space("adding images and starting server jobs"
+                                              if request.url.path != "/api/hosted/tools/heavy" else "starting server jobs")
+                except DomainError as error:
+                    return finish(JSONResponse({"error": error.code, "detail": error.detail}, status_code=error.status))
         response = await call_next(request)
         return finish(response)
 
@@ -355,8 +401,36 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         return identity
 
     @app.get("/health")
-    def health():
-        return {"status": "ok", "mode": "hosted"}
+    def health(request: Request):
+        # Cheap: one indexed read, a cached statvfs and in-memory state.
+        # A signed-out caller learns only the overall status.
+        try:
+            with store.read_connection() as con:
+                con.execute("SELECT 1").fetchone()
+            database = "ok"
+        except sqlite3.Error:
+            database = "unavailable"
+        disk = maintenance.disk()
+        status = "unavailable" if database != "ok" else "ok" if disk["state"] == "ok" else "degraded"
+        body = {"status": status, "mode": "hosted"}
+        is_admin = False
+        if request.cookies.get(COOKIE) and database == "ok":
+            try:
+                is_admin = actor(request).role == "admin"
+            except (DomainError, sqlite3.Error):
+                is_admin = False
+        if is_admin:
+            wal = Path(str(store.path) + "-wal")
+            body["database"] = {"state": database, "size_bytes": store.path.stat().st_size,
+                                "wal_bytes": wal.stat().st_size if wal.exists() else 0}
+            body["disk"] = disk
+            last = maintenance.last_run
+            body["maintenance"] = {"last_run_at": last.get("at"), "seconds": last.get("total_seconds"),
+                                   "errors": last.get("errors", {})} if last else {"last_run_at": None}
+            tools = getattr(app.state, "tools", None)
+            runtime = getattr(tools, "_runtime", None)
+            body["workers"] = runtime.snapshot() if runtime is not None else {"phase": "not started"}
+        return JSONResponse(body, status_code=503 if database != "ok" else 200)
 
     @app.post("/api/hosted/login")
     def login(body: Credentials, request: Request):

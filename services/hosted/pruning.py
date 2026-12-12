@@ -261,8 +261,10 @@ class HostedPruning:
         self.analysis.status(actor, job_id)
         key = (job_id, actor.user_id, actor.session_id, actor.instance_id)
         with self._job_lock(job_id):
-            if key in self.services:
-                return self.services[key]
+            with self.lock:
+                if key in self.services:
+                    self.services[key] = self.services.pop(key)
+                    return self.services[key]
             with self.store.read_connection() as con:
                 self.store._actor(con, actor, admin=True)
                 job, manifest, _ = self.analysis._job(con, job_id)
@@ -333,7 +335,13 @@ class HostedPruning:
             service.lock = self._job_lock(job_id)
             service.cache = FrozenRows(service.cache, target)
             service.hosted_native_id = native_id
-            self.services[key] = service
+            # One review per admin session holds its fitted rows in memory.
+            # Sessions come and go for months; keep only the recent ones.
+            # An evicted review reopens from its hydrated files on demand.
+            with self.lock:
+                self.services[key] = service
+                while len(self.services) > 4:
+                    self.services.pop(next(iter(self.services)))
             return service
     def checkpoint(self, job_id, service):
         """Freeze files plus the native SQLite ledger into the recovery closure."""

@@ -16236,9 +16236,9 @@ function updateTrainingDeviceHelp(message) {
     }
     const gpuCount = trainingGpuInfo.deviceCount;
     if (gpuCount) {
-        trainingElements.deviceOverrideHelp.textContent = `Use cpu, cuda, or cuda:N. Available GPU indices: 0-${gpuCount - 1}.`;
+        trainingElements.deviceOverrideHelp.textContent = `Blank uses CUDA when available, otherwise the processor. Use cpu, cuda, cuda:N or mps. Available GPU indices: 0-${gpuCount - 1}.`;
     } else {
-        trainingElements.deviceOverrideHelp.textContent = "Use cpu, cuda, or cuda:N (e.g., cuda:0).";
+        trainingElements.deviceOverrideHelp.textContent = "Blank uses CUDA when available, otherwise the processor (not Apple MPS). Use cpu, cuda, cuda:N (e.g., cuda:0) or mps.";
     }
 }
 

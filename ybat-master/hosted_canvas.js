@@ -63,6 +63,23 @@
             if (ready && !busy && !handoff && !accountChanged && mediaCacheAllowed && !document.hidden) mediaPrefetch?.schedule(window.TatorHostedCanvas?.nextImageIds(mediaAhead) || []);
         }, 150);
     }
+    // The first image's bytes start downloading as soon as its record is read,
+    // alongside the dataset, queue and editing reservation reads.
+    let bootMedia = null;
+    function startBootMedia() {
+        const id = imageId, sourceHash = record?.media_hash;
+        if (!sourceHash || accountChanged) return;
+        const promise = nativeFetch(`/api/hosted/images/${encodeURIComponent(id)}/media`, {
+            credentials: "same-origin", headers: headers(), cache: "no-store", priority: "high",
+        }).then(async response => {
+            if (!response.ok || response.headers.get("X-Tator-Source-Media-Hash") !== sourceHash) {
+                await response.body?.cancel(); return null;
+            }
+            return response.blob();
+        });
+        promise.catch(() => {});
+        bootMedia = {id, sourceHash, epoch: mediaEpoch, promise};
+    }
     async function mediaBlobFor(id) {
         if (accountChanged) throw new Error("Your account changed. Reopen the workspace.");
         const epoch = mediaEpoch;
@@ -73,6 +90,13 @@
                 throw new DOMException("The image or account changed.", "AbortError");
             }
         };
+        const early = bootMedia;
+        bootMedia = null;
+        if (current && early?.id === id && early.sourceHash === sourceHash && early.epoch === epoch) {
+            const blob = await early.promise.catch(() => null);
+            check();
+            if (blob) return blob;
+        }
         if (current && mediaCacheAllowed) {
             const blob = await mediaPrefetch?.take(id, sourceHash);
             check();
@@ -792,6 +816,19 @@
         }
         if (next && queue) {
             let image = await queue.neighbor(imageId, 1);
+            if (image && !scopeLeft && !recoveryRequired && !pending) {
+                // Continue on this page: the next pictures are already
+                // downloaded. If the next image cannot open here, it loads as
+                // a new page below, exactly as before.
+                const finished = imageId;
+                try {
+                    await openImage(image.id);
+                    if (imageId !== finished) { queue.remove(finished); window.TatorHostedCanvas.removeQueue([finished]); }
+                    return;
+                } catch (error) {
+                    if (imageId !== finished) { if ([401, 403, 404, 409, 423].includes(error.status)) clearMediaPrefetch(); report(error); return; }
+                }
+            }
             while (image) {
                 try { await queue.authorize(image.id); leavingWithDraft = true; location.assign(queue.url(image.id)); return; }
                 catch (error) {
@@ -824,6 +861,65 @@
         try { const target = await queue.neighbor(imageId, delta); if (target) await navigate(target.id); else status(delta > 0 ? "You reached the end of this queue." : "You reached the beginning of this queue."); }
         catch (error) { report(error); }
     }
+    // The panel's buttons depend on the role and, for the administrator, on
+    // the image's state. Moving to an image with the same controls stays on
+    // this page; anything else loads the image as a new page.
+    let builtLayout = null;
+    function layoutFor(state) {
+        if (boot.user.role !== "admin") return "annotator";
+        return ["assigned", "returned"].includes(state) ? "held" : state;
+    }
+    function announceImage() {
+        // Runtime helpers (SAM embedding preload) follow the current image and
+        // the images whose bytes are being preloaded, nearest first.
+        window.dispatchEvent(new CustomEvent("tator:image-shown", { detail: { imageId, upcoming: queue?.peek(imageId, mediaAhead) || [] } }));
+    }
+    async function openImage(targetId) {
+        // Every request carries this tab's CSRF proof and installation, which
+        // the server checks against the signed-in session: the record read
+        // itself confirms the account, so no separate session round trip.
+        const [target, scoped] = await Promise.all([api(`/api/hosted/images/${encodeURIComponent(targetId)}?include_review=true`), queue.authorize(targetId)]);
+        updateTranche(scoped.tranche);
+        if (target.dataset_id !== dataset.id) throw new Error("Open the other dataset from the workspace.");
+        let releasing = null;
+        if (editable) {
+            if (!await save({ manual: true })) throw new Error("Save your current image before changing images.");
+            // The saved image is handed back while the next one opens; an
+            // unanswered release expires by itself on the server.
+            releasing = api(`${base}/release`, context()).catch(() => null); editable = false;
+        }
+        const targetKey = `tator.hosted.draft:${boot.instance_id}:${boot.user.user_id}:${targetId}`;
+        if (sessionStorage.getItem(targetKey) || layoutFor(target.state) !== builtLayout) { await releasing; if (handoff) leavingWithDraft = true; location.assign(queue.url(targetId)); return; }
+        ready = false; editable = false; pending = null; rejected = null; retentionCommand = null; handoff = false;
+        imageId = targetId; base = `/api/hosted/images/${encodeURIComponent(imageId)}`; key = targetKey; record = target;
+        // Paint at once from the preloaded bytes; editing stays blocked until
+        // the server grants this tab the image's editing reservation.
+        const acquiring = acquire(false, false, target, Promise.resolve()).then(() => null, error => error);
+        history.replaceState(null, "", queue.url(imageId));
+        $("hostedComplete").checked = record.complete; $("hostedNegative").checked = record.negative;
+        if ($("hostedFeedback")) $("hostedFeedback").value = "";
+        document.querySelector(".hosted-canvas-title strong").textContent = record.filename;
+        if ($("hostedStateLine")) $("hostedStateLine").textContent = `${dataset.name} · ${stateText()} · ${boot.user.username}`;
+        document.querySelectorAll(".hosted-review-note").forEach((item) => item.remove());
+        window.TatorHostedCanvas.freeze(true);
+        window.TatorHostedCanvas.activate(record, dataset);
+        const began = Date.now();
+        while (!window.TatorHostedCanvas.ready()) {
+            if (Date.now() - began > 30000) throw new Error("This image did not finish loading. Reopen it to retry.");
+            await new Promise((resolve) => setTimeout(resolve, 16));
+        }
+        ready = true; lastSaved = JSON.stringify(draft()); resetUndo();
+        announceImage();
+        const accessError = await acquiring;
+        await releasing;
+        if (accessError) { editable = false; clearMediaPrefetch(); }
+        window.TatorHostedCanvas.freeze(!editable);
+        window.dispatchEvent(new Event("tator:hosted-image"));
+        history.replaceState(null, "", queue.url(imageId));
+        await refreshFeedback();
+        if (accessError) report(accessError);
+        else status("Connected · edits save automatically");
+    }
     async function navigate(targetId) {
         if (!queue || scopeLeft || recoveryRequired) throw new Error("Recover the retained draft or open its current work queue before changing images.");
         if (busy || handoff) throw new Error("Wait for the current save or handoff before changing images.");
@@ -831,38 +927,7 @@
         if ([...activeTools.values()].some((item) => !["sam_preload", "sam_state"].includes(item.operation))) throw new Error("Wait for the current annotation tool, or cancel it before changing images.");
         busy = true; pauseMediaPrefetch(targetId); update();
         try {
-            const sessionCheck = verifySession();
-            const [, target, scoped] = await Promise.all([sessionCheck, api(`/api/hosted/images/${encodeURIComponent(targetId)}?include_review=true`), queue.authorize(targetId)]);
-            updateTranche(scoped.tranche);
-            if (target.dataset_id !== dataset.id) throw new Error("Open the other dataset from the workspace.");
-            if (editable) {
-                if (!await save({ manual: true })) throw new Error("Save your current image before changing images.");
-                await api(`${base}/release`, context()); editable = false;
-            }
-            const targetKey = `tator.hosted.draft:${boot.instance_id}:${boot.user.user_id}:${targetId}`;
-            if (sessionStorage.getItem(targetKey) || target.state !== record.state) { location.assign(queue.url(targetId)); return; }
-            ready = false; editable = false; pending = null; rejected = null; retentionCommand = null;
-            imageId = targetId; base = `/api/hosted/images/${encodeURIComponent(imageId)}`; key = targetKey; record = target;
-            let accessError = null;
-            try { await acquire(false, false, target, sessionCheck); } catch (error) { accessError = error; editable = false; clearMediaPrefetch(); }
-            history.replaceState(null, "", queue.url(imageId));
-            $("hostedComplete").checked = record.complete; $("hostedNegative").checked = record.negative;
-            document.querySelector(".hosted-canvas-title strong").textContent = record.filename;
-            if ($("hostedStateLine")) $("hostedStateLine").textContent = `${dataset.name} · ${stateText()} · ${boot.user.username}`;
-            document.querySelectorAll(".hosted-review-note").forEach((item) => item.remove());
-            window.TatorHostedCanvas.activate(record, dataset);
-            const began = Date.now();
-            while (!window.TatorHostedCanvas.ready()) {
-                if (Date.now() - began > 30000) throw new Error("This image did not finish loading. Reopen it to retry.");
-                await new Promise((resolve) => setTimeout(resolve, 16));
-            }
-            ready = true; lastSaved = JSON.stringify(draft()); resetUndo();
-            window.TatorHostedCanvas.freeze(!editable);
-            window.dispatchEvent(new Event("tator:hosted-image"));
-            history.replaceState(null, "", queue.url(imageId));
-            await refreshFeedback();
-            if (accessError) report(accessError);
-            else status("Connected · edits save automatically");
+            await openImage(targetId);
         } catch (error) {
             if (targetId !== imageId && ["image_left_queue", "queue_scope_mismatch"].includes(error.code)) {
                 queue.remove(targetId); window.TatorHostedCanvas.removeQueue([targetId]);
@@ -955,6 +1020,7 @@
     }
     function buildUi() {
         document.body.classList.add("hosted-canvas");
+        builtLayout = layoutFor(record.state);
         const panel = node("aside"); panel.className = "hosted-canvas-panel"; panel.setAttribute("aria-label", "Annotation workflow");
         const header = node("div"); header.className = "hosted-canvas-header";
         const back = addButton(header, "hostedBack", backLabel(), () => leave(false, backUrl()));
@@ -1190,24 +1256,36 @@
     async function start() {
         try {
             const sessionCheck = verifySession();
-            await sessionCheck;
             const retained = sessionStorage.getItem(key);
             const recovery = retained ? JSON.parse(retained) : null;
+            // Independent first reads go out together; a pending recovery
+            // checks its receipt before anything else is read.
+            const readRecord = () => api(`${base}?include_review=true`);
+            const earlyRecord = recovery?.pending ? null : readRecord();
+            earlyRecord?.catch(() => {});
+            await sessionCheck;
             if (recovery?.scope) originScope = recovery.scope;
             if (recovery?.state === "committed_restricted") throw new Error("Your earlier change was saved, but its result is no longer available to this account. A later draft is retained in this tab. Ask an administrator to help recover it.");
             let recoveredReceipt = recovery?.pending ? await commandReceipt(recovery.pending) : null;
             if (recoveredReceipt && !recovery.pending.path.endsWith("/save")) {
                 clearJournal(); location.assign(scopeBackUrl(recovery.scope || originScope)); return;
             }
-            record = await api(`${base}?include_review=true`); dataset = await api(`/api/hosted/datasets/${record.dataset_id}`);
+            record = await (earlyRecord || readRecord());
+            // The picture downloads while the dataset, queue and editing
+            // reservation are read; the canvas checks its source hash.
+            startBootMedia();
+            const acquiring = !retained && !scopeLeft ? acquire(false, false, record, sessionCheck).then(() => null, error => error) : null;
+            const [datasetValue, scoped] = await Promise.all([api(`/api/hosted/datasets/${record.dataset_id}`),
+                boot.scope ? Promise.resolve({scope: boot.scope, tranche: boot.tranche}) : api(`${base}/scope`)]);
+            dataset = datasetValue;
             // Retired classes are never offered. Active classes are numbered 0..n-1, so positions still index this list.
             dataset.classes = dataset.classes.filter((entry) => !entry.retired);
-            const scoped = boot.scope ? {scope: boot.scope, tranche: boot.tranche} : await api(`${base}/scope`);
             scopeLeft = scopeLeft || Boolean(recovery?.scope && !sameScope(recovery.scope, scoped.scope));
             tranche = scoped.tranche;
             const neighbors = scopeLeft ? [record] : await openScope(scoped);
             buildUi();
-            if (!retained && !scopeLeft) try { await acquire(false, false, record, sessionCheck); } catch (error) { report(error); }
+            const accessError = acquiring ? await acquiring : null;
+            if (accessError) report(accessError);
             if (scopeLeft) {
                 const notice = node("p", "This image left its previous tranche or queue. Back returns to that work list; your retained draft can be recovered only if you still have editing access and its saved version is unchanged.");
                 notice.id = "hostedScopeNotice"; $("hostedSaveState").parentElement.append(notice);
@@ -1220,6 +1298,7 @@
             const start = Date.now();
             while (!window.TatorHostedCanvas.ready()) { if (Date.now() - start > 30000) throw new Error("Image loading did not finish. Reopen it to retry."); await new Promise((resolve) => setTimeout(resolve, 16)); }
             ready = true; lastSaved = JSON.stringify(draft()); resetUndo(); window.TatorHostedCanvas.freeze(!editable); update();
+            announceImage();
             if (retained) {
                 recoveryRequired = true;
                 freeze();

@@ -1,5 +1,63 @@
-"""Bound request bytes even when clients omit Content-Length."""
+"""Bound request bytes even when clients omit Content-Length; compress JSON replies."""
+import gzip
+
 from starlette.responses import JSONResponse
+
+
+class JsonGzipMiddleware:
+    """Gzip complete JSON replies for clients that accept it.
+
+    Image records, queue pages and catalogs are JSON that compresses several
+    times over a slow link. Media, streams and already-encoded replies pass
+    through untouched (image prefetch relies on their exact Content-Length).
+    Replies that carry the session's CSRF proof are never compressed, so its
+    length cannot leak through compression (BREACH); HTML pages are not
+    compressed for the same reason.
+    """
+
+    SECRET_PATHS = frozenset({'/api/hosted/session', '/api/hosted/login'})
+
+    def __init__(self, app, minimum_size=1024, level=5, prefixes=('/api/hosted/',)):
+        self.app, self.minimum_size, self.level, self.prefixes = app, minimum_size, level, tuple(prefixes)
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get('path', '')
+        if scope['type'] != 'http' or not path.startswith(self.prefixes) or path in self.SECRET_PATHS:
+            return await self.app(scope, receive, send)
+        accepted = dict(scope.get('headers', [])).get(b'accept-encoding', b'').lower()
+        if b'gzip' not in accepted:
+            return await self.app(scope, receive, send)
+        held = None
+        passthrough = False
+
+        async def compressing_send(message):
+            nonlocal held, passthrough
+            if passthrough:
+                return await send(message)
+            if message['type'] == 'http.response.start':
+                headers = {key.lower(): value for key, value in message.get('headers', [])}
+                if headers.get(b'content-type', b'').startswith(b'application/json') and b'content-encoding' not in headers:
+                    held = message
+                    return
+                passthrough = True
+                return await send(message)
+            if message['type'] == 'http.response.body' and held is not None:
+                start, held = held, None
+                passthrough = True
+                body = message.get('body', b'')
+                if message.get('more_body', False) or len(body) < self.minimum_size:
+                    await send(start)
+                    return await send(message)
+                compressed = gzip.compress(body, compresslevel=self.level, mtime=0)
+                headers = [(key, value) for key, value in start.get('headers', []) if key.lower() not in (b'content-length', b'vary')]
+                vary = [value for key, value in start.get('headers', []) if key.lower() == b'vary']
+                headers += [(b'content-encoding', b'gzip'), (b'content-length', str(len(compressed)).encode()),
+                            (b'vary', (vary[0] + b', Accept-Encoding') if vary else b'Accept-Encoding')]
+                await send({**start, 'headers': headers})
+                return await send({**message, 'body': compressed})
+            return await send(message)
+
+        await self.app(scope, receive, compressing_send)
 
 
 class RequestBodyTooLarge(Exception):

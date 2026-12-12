@@ -346,8 +346,9 @@ Annotation tools in the first pane
 The image opens in the **Label Images** canvas. Available assistance depends on
 installed model packages, the dataset configuration and your current editing
 permission. **Tools & models** shows what is selected. Auto Class, SAM, detector
-and caption controls whose model is not set up for the dataset are hidden behind
-one line that says what is missing. A tool that fails after you draw a box keeps
+and caption controls, and the Qwen detection and Detection Recipe panels, whose
+model is not set up for the dataset are hidden behind one line that says what is
+missing. A tool that fails after you draw a box keeps
 the box as drawn, and a detector batch reports how many images ran and failed.
 Folder-based Batch recovery (**Scan recoverable artifacts**, **Adopt artifact**)
 does not exist in hosted mode, and the remote Batch manager appears only for a

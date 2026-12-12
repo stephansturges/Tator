@@ -136,14 +136,23 @@ and **More tools** appears. The administrator navigation is never shown to
 annotators. A link that opens a tool (``?tool=``) or a result (``?analysis=``)
 opens it once and then leaves the address, which keeps the result's dataset.
 
-The theme button, in the workspace header and in the annotation panel, switches
-between light and dark. Double-click it for the Pip-Boy theme; a click then
-switches its green and amber colors, and another double-click leaves it. In the
-workspace, Shift+click (Shift+Enter from the keyboard) does the same as a
-double-click. The choice is kept in the browser and applies to the workspace,
-the annotation canvas, the workbench and the short pages that explain a refused
-or unknown link. Keyboard focus is outlined in the theme's accent colour, and
-text fields keep a visible border in every theme.
+Pages open in the Dark theme unless another one was chosen in this browser,
+whatever the system setting. The theme button, in the workspace header and in
+the annotation panel, switches between Dark and Light. Double-click it for the
+Pip-Boy theme; a click then switches its green and amber colors, and another
+double-click leaves it. In the workspace, Shift+click (Shift+Enter from the
+keyboard) does the same as a double-click. The choice is kept in the browser and
+applies to the workspace, the annotation canvas, the workbench and the short
+pages that explain a refused or unknown link. Keyboard focus is outlined in the
+theme's accent colour, and text fields keep a visible border in every theme.
+
+Dark and Light share one set of parts (``ybat-master/tator_theme.css``): square
+2px corners, 1px rules, Schibsted Grotesk for text and IBM Plex Mono for labels
+and numbers (served from ``/fonts``, SIL Open Font License; without them the
+system faces apply). The main action of a view is filled with the accent colour;
+other buttons are outlined; buttons that remove or reject are outlined in red;
+unavailable buttons keep a dashed edge and muted text. The colours of boxes and
+classes drawn on the image do not change with the theme.
 
 A link to the canvas, a pruning result or the workbench that is opened while
 signed out leads to the sign-in form and, after signing in, to the page that

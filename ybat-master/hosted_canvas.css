@@ -36,7 +36,7 @@ body.hosted-canvas{display:flex;flex-direction:column;height:100vh;height:100dvh
 #hostedPanelToggle{width:32px;height:32px;padding:0;font-size:20px;flex-shrink:0}
 .hosted-canvas-title{display:flex;flex-direction:column;min-width:0;flex-shrink:0}
 .hosted-canvas-title strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.hosted-canvas-title small{font-size:12px;opacity:.8;overflow-wrap:anywhere}
+.hosted-canvas-title small{font-size:12px;color:var(--t-muted);overflow-wrap:anywhere}
 .hosted-canvas-status{display:grid;gap:6px;font-size:12px;flex-shrink:0;overflow-wrap:anywhere}
 .hosted-canvas-status [data-error=true]{color:var(--t-red)}
 #hostedWorkflowControls{min-height:0;overflow:auto;overscroll-behavior:contain}

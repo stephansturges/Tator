@@ -593,20 +593,20 @@
     --pruning-paper:var(--t-bg2);
 }
 :is(html.theme-dark,body.theme-dark,body.dark-mode,body[data-theme=dark]) .pruning-source,:is(html.theme-dark,body.theme-dark,body.dark-mode,body[data-theme=dark]) .pruning-family-graph,:is(html.theme-dark,body.theme-dark,body.dark-mode,body[data-theme=dark]) .pruning-recipe-summary {
-    background:#263c51;
+    background:var(--t-bg3);
 }
 :is(html.theme-dark,body.theme-dark,body.dark-mode,body[data-theme=dark]) .pruning-size-note,:is(html.theme-dark,body.theme-dark,body.dark-mode,body[data-theme=dark]) .pruning-gap {
-    background:#443c26;
+    background:var(--t-bg3);
 }
 :is(html.theme-dark,body.theme-dark,body.dark-mode,body[data-theme=dark]) .pruning-bulk-toolbar {
-    background:#263c51;
-    border-color:#47668a;
+    background:var(--t-bg3);
+    border-color:var(--t-accent);
 }
 :is(html.theme-dark,body.theme-dark,body.dark-mode,body[data-theme=dark]) .pruning-member.is-keeper {
-    background:#233e34;
+    background:var(--t-bg3);
 }
 :is(html.theme-dark,body.theme-dark,body.dark-mode,body[data-theme=dark]) .pruning-chart-label {
-    fill:#bdcedb;
+    fill:var(--t-text);
 }
 @media(max-width:1000px) {
     .pruning-rule-grid {

@@ -267,7 +267,7 @@
                                 <button type="button" id="sam3SimilarityButton" class="training-button secondary" title="Shift-click/drag selects positives (green). Shift+Alt selects negatives (red). Runs on the selected boxes for this image.">
                                     SAM3 similarity prompt (use selected box(es))
                                 </button>
-                                <label for="sam3SimilarityThreshold" class="training-help" style="margin-top: 6px;">Similarity score (higher = stricter)</label>
+                                <label for="sam3SimilarityThreshold" class="training-help" style="margin-top: 6px;" title="Matches scoring below this are dropped, 0 to 1 (default 0.55). The similarity prompt also uses the mask threshold and max results set in the SAM3 Text panel.">Similarity score (higher = stricter)</label>
                                 <input type="range" id="sam3SimilarityThreshold" min="0" max="1" step="0.05" value="0.55" />
                             </div>
                             <div class="tool-panel-stack">

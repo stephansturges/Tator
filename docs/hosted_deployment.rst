@@ -375,7 +375,13 @@ that stopped partway. Archived images can be restored one by one from
 ``--undo applied.json --admin ADMIN_USERNAME --backup-dir BACKUPS``. The undo
 restores every image this selection archived, also those of a run that stopped
 partway and was finished by a second run, and puts back the previous splits of
-images nobody changed since.
+images nobody changed since. A run that stopped partway can also be undone
+from its own unfinished report file: it names the dataset and the selection,
+so the images archived so far are restored (splits are only set at the end of
+a run, so there are none to put back). An interrupted run releases its own
+reservation on the image it was archiving, so the next run is not refused. If
+the backup cannot be written or fails its check, its partial file is removed
+and nothing is changed.
 
 Paid providers
 --------------

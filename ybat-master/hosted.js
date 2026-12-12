@@ -352,7 +352,7 @@
         $("incomingFilterLabel").hidden = state.view !== "incoming";
         $("reviewTrancheLabel").hidden = $("reviewAnnotatorLabel").hidden = state.view !== "submitted";
         if (!isAdmin || state.view !== "submitted") return;
-        $("reviewAnnotator").replaceChildren(new Option("All annotators", ""), ...state.users.map(user => new Option(personLabel(user), user.id)));
+        $("reviewAnnotator").replaceChildren(new Option("All annotators", ""), ...state.users.filter(user => user.role === "annotator" || user.id === state.filters.annotator).map(user => new Option(personLabel(user), user.id)));
         $("reviewAnnotator").value = state.filters.annotator;
         const ticket = state.reviewTrancheTicket = (state.reviewTrancheTicket || 0) + 1, dataset = $("datasetChoice").value;
         if (!dataset) return;

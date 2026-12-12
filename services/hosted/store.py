@@ -989,7 +989,12 @@ class HostedStore(TrancheMixin):
                 raise DomainError("tranche_capacity_exceeded", 422, {"maximum": 10000})
             if any(self._member(con, identifier) for identifier in image_ids):
                 raise DomainError("image_not_assignable", 409)
-            tranche = self._new_tranche(con, actor, dataset_id, "Assignment " + operation_id[:80], annotator_id=annotator_id)
+            # People see this name on their work list, so it says when the images
+            # were handed over and how many there are, not an internal identifier.
+            count = len(image_ids)
+            name = (f"Assigned {time.strftime('%d %b %Y %H:%M', time.gmtime(self.clock()))} UTC"
+                    f" · {count} image{'' if count == 1 else 's'}")
+            tranche = self._new_tranche(con, actor, dataset_id, name, annotator_id=annotator_id)
             images = [self._image(con, identifier) for identifier in image_ids]
             self._reserve(con, actor, tranche["id"], images)
             con.execute("UPDATE hosted_tranches SET lifecycle='active' WHERE id=?", (tranche["id"],))

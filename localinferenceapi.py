@@ -17716,6 +17716,10 @@ def _storage_library_legacy_cleanup(action, item_ids):
                 "removed_logical_bytes": sum(row["removed_logical_bytes"] for row in results)}
     service = _get_storage_library_service()
     try:
+        # Legacy routes preview and commit in one call. Annotation autosaves and
+        # session start/stop rewrite saved state without notifying the library, so
+        # rescan first; a stale signature fails the commit and strands the item.
+        service.library.invalidate()
         _storage_library_wait_for_inventory(service)
         preview = service.preview_cleanup({"action": action, "item_ids": item_ids})
         operation = service.commit_cleanup({"preview_id": preview["preview_id"], "digest": preview["digest"], "idempotency_key": uuid.uuid4().hex})

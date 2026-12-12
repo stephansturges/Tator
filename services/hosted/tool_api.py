@@ -1,7 +1,8 @@
 """Authenticated hosted assistance boundary and trusted model selection."""
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+import copy
 from dataclasses import asdict, replace
 import hashlib
 import json
@@ -238,6 +239,7 @@ class ToolController:
         self._publication_threads = []
         self._reaper_stop = threading.Event()
         self._reaper_thread = None
+        self._call_reads = threading.local()
         with store.transaction() as con:
             con.execute("CREATE TABLE IF NOT EXISTS hosted_tool_models (model_id TEXT PRIMARY KEY, definition_json TEXT NOT NULL, updated_at REAL NOT NULL)")
             con.execute("CREATE TABLE IF NOT EXISTS hosted_tool_preferences (user_id TEXT PRIMARY KEY REFERENCES hosted_users(id), model_id TEXT NOT NULL, revision INTEGER NOT NULL)")
@@ -548,7 +550,33 @@ class ToolController:
                   and model_runtime_capability(row, device)["available"]]
         return [row["model_id"] for row in sorted(models, key=lambda row: (row["kind"] != "sam1", row["model_id"]))]
 
+    @contextmanager
+    def _one_read(self):
+        """Within one status call, read each dataset and SAM choice only once."""
+        if getattr(self._call_reads, "values", None) is not None:
+            yield
+            return
+        self._call_reads.values = {}
+        try:
+            yield
+        finally:
+            self._call_reads.values = None
+
+    def _read_once(self, key, compute):
+        values = getattr(self._call_reads, "values", None)
+        if values is None:
+            return compute()
+        if key not in values:
+            values[key] = compute()
+        return copy.deepcopy(values[key])
+
+    def _dataset_read(self, actor, dataset_id):
+        return self._read_once(("dataset", actor.user_id, dataset_id), lambda: self.store.get_dataset(actor, dataset_id))
+
     def _sam_selection(self, actor):
+        return self._read_once(("sam_selection", actor.user_id), lambda: self._read_sam_selection(actor))
+
+    def _read_sam_selection(self, actor):
         with self.store.read_connection() as con:
             self.store._actor(con, actor)
             selected = con.execute("SELECT model_id,revision FROM hosted_tool_preferences WHERE user_id=?", (actor.user_id,)).fetchone()
@@ -644,7 +672,7 @@ class ToolController:
 
     def _dataset_pipeline_spec(self, actor, dataset_id, operation):
         from services.hosted.config import _native_device
-        dataset = self.store.get_dataset(actor, dataset_id)
+        dataset = self._dataset_read(actor, dataset_id)
         device = _native_device(self.configuration.get("detector_device"))
         # Active classes are numbered 0..n-1, so a class's position indexes this list.
         labelmap = [row["name"] for row in sorted(dataset["classes"], key=lambda row: row["position"]) if not row["retired"]]
@@ -694,7 +722,7 @@ class ToolController:
         if operation in DETECTOR_OPERATIONS | EDR_OPERATIONS:
             return self._dataset_pipeline_spec(actor, dataset_id, operation)
         if operation in SAM_OPERATIONS | QWEN_OPERATIONS | SAM_RECIPE_OPERATIONS:
-            dataset = self.store.get_dataset(actor, dataset_id)
+            dataset = self._dataset_read(actor, dataset_id)
             # Check the model the operation itself needs first, so a missing
             # classifier or Qwen model is reported as such, not as a SAM problem.
             classifier, bindings = self._dataset_model(dataset, "classifier", required=operation in CLASSIFIER_OPERATIONS)
@@ -1168,7 +1196,7 @@ class ToolController:
         sam_models = self._sam_model_ids()
         allowed = set(sam_models)
         allowed.update(self.configuration.get("user_qwen", {}).get("allowed_model_ids", []))
-        dataset = self.store.get_dataset(actor, dataset_id) if dataset_id else None
+        dataset = self._dataset_read(actor, dataset_id) if dataset_id else None
         if dataset:
             allowed.update(value.get("model_id") for key in ("detector", "classifier", "edr") if isinstance(value := dataset["settings"].get(key), dict))
             allowed.update(dataset["settings"].get("sam3_recipes", {}).get("model_ids", []))
@@ -1231,6 +1259,10 @@ class ToolController:
         return result
 
     def state(self, actor, dataset_id=None):
+        with self._one_read():
+            return self._state(actor, dataset_id)
+
+    def _state(self, actor, dataset_id):
         catalog = self.catalog(actor, dataset_id)
         snapshot = self._runtime.snapshot() if self._runtime else {"phase": "available", "owners": []}
         own = next((owner for owner in snapshot["owners"] if owner["owner"] == "user:" + actor.user_id), None)
@@ -1739,7 +1771,8 @@ def install_tool_api(app, store, auth, artifacts, actor_dependency, admin_depend
 
     @router.get("/catalog")
     def catalog(dataset_id: str | None = None, actor=Depends(actor_dependency)):
-        return translate(controller.catalog, actor, dataset_id)
+        with controller._one_read():
+            return translate(controller.catalog, actor, dataset_id)
 
     @router.get("/state")
     def state(dataset_id: str | None = None, actor=Depends(actor_dependency)):

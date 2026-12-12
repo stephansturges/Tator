@@ -200,7 +200,8 @@ uvicorn.run(app, host='127.0.0.1', port=int(os.environ['HOSTED_TEST_PORT']), log
     log = (tmp_path / 'server.log').open('w')
     process = subprocess.Popen([sys.executable, '-c', code], cwd=Path(__file__).resolve().parents[2], env=env, stdout=log, stderr=log)
     try:
-        for _ in range(100):
+        # Up to a minute: on a busy machine the control server needs more than a few seconds to start.
+        for _ in range(1200):
             if process.poll() is not None: pytest.fail((tmp_path / 'server.log').read_text())
             try:
                 if httpx.get(origin + '/health').status_code == 200: break

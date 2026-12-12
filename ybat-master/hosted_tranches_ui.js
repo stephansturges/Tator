@@ -233,9 +233,11 @@
         if (!listRows.length) panel.append(el("p", admin() ? `${lifecycle === "open" ? "No open tranches. Closed tranches are listed under Status. " : ""}Create a tranche from Incoming images, or start an empty Draft here.` : "No tranches match this view. Your submitted work remains available below."));
         if (listCursor) panel.append(button("Load more tranches", () => list(true)));
     }
-    async function detail(id, append = false) {
+    async function detail(id, append = false, quiet = false) {
         const ticket = ++sequence, dataset = app.datasetId;
-        if (!append) { members = []; selected.clear(); cursor = null; if (current?.id !== id) filter = "all"; }
+        // A quiet refresh keeps the members and the selection until the new page arrives,
+        // so a click that lands while it is on its way still acts on what is shown.
+        if (!append && !quiet) { members = []; selected.clear(); cursor = null; if (current?.id !== id) filter = "all"; }
         const params = new URLSearchParams({state: filter, limit: "100"}); if (append && cursor) params.set("cursor", cursor);
         let result;
         try { result = await app.api(`/tranches/${encodeURIComponent(id)}/members?${params}`); }
@@ -251,6 +253,11 @@
             history.replaceState(null, "", `/?${new URLSearchParams({dataset, view: admin() ? "tranches" : "mine"})}`);
             app.notice("That tranche belongs to another dataset. Showing this dataset's tranches.", true);
             return list();
+        }
+        if (quiet) {
+            // The person selected images or opened a dialog meanwhile: their view stays.
+            if (selected.size || pending || running || document.querySelector("dialog[open]")) return;
+            members = []; cursor = null;
         }
         current = result.tranche; members.push(...result.members); cursor = result.next_cursor; renderDetail();
     }
@@ -494,7 +501,7 @@
             persist({label: `Withdraw ${image.filename}`, dataset_id: image.dataset_id, image_command: true, path: `/images/${image.id}/withdraw-submission`, body: {operation_id: crypto.randomUUID(), expected_version: fresh.current_version, generation: fresh.generation, editor_id: crypto.randomUUID(), submission_id: fresh.active_submission, reason: reason.value.trim()}, tranche_id: current.id}); await resume();
         });
     }
-    async function show(quiet = false) { shown = true; shownAt = Date.now(); panel.hidden = false; readPending(); if (!app.datasetId) { panel.replaceChildren(el("p", "No datasets are available for this account.")); return; } const id = currentQuery().get("tranche"); return id ? detail(id) : list(false, quiet); }
+    async function show(quiet = false) { shown = true; shownAt = Date.now(); panel.hidden = false; readPending(); if (!app.datasetId) { panel.replaceChildren(el("p", "No datasets are available for this account.")); return; } const id = currentQuery().get("tranche"); return id ? detail(id, false, quiet) : list(false, quiet); }
     // Other people keep working: coming back to this tab or window reloads the
     // counts and cards, unless the person is in the middle of something here.
     let shownAt = 0;

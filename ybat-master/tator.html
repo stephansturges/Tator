@@ -1320,7 +1320,7 @@
                                 <input type="file" id="dataIngestionFiles" multiple accept="image/*,video/*" />
                             </div>
                             <div class="data-ingestion-field">
-                                <label for="dataIngestionKeepFraction">Keep fraction<span class="help-icon" title="Fraction of all candidate images and sampled video frames in this analysis run to keep after diversity ranking. 0.2 keeps the top 20% across the whole upload batch, not 20% of each file or video.">?</span></label>
+                                <label for="dataIngestionKeepFraction">Keep fraction<span class="help-icon" title="Fraction of all candidate images and sampled video frames in this analysis run to keep after diversity ranking. 0.2 keeps the top 20% across the whole upload batch, not 20% of each file or video. The count is rounded up, with at least one image kept.">?</span></label>
                                 <input type="number" id="dataIngestionKeepFraction" min="0.01" max="1" step="0.01" value="0.2" />
                             </div>
                             <div class="data-ingestion-field">
@@ -1328,7 +1328,7 @@
                                 <label><input type="checkbox" id="dataIngestionLocalVendiEnabled" checked /> Use Local Vendi</label>
                             </div>
                             <div class="data-ingestion-field">
-                                <label for="dataIngestionLocalVendiWeight">Local Vendi weight<span class="help-icon" title="Each pick ranks images by (1 - weight) x coverage percentile + weight x Local Vendi percentile. Default 0.2. 0 shows the metric without affecting selection. With a distance cutoff, images below the cutoff are never kept, whatever their Local Vendi.">?</span></label>
+                                <label for="dataIngestionLocalVendiWeight">Local Vendi weight<span class="help-icon" title="Each pick ranks images by (1 - weight) x coverage percentile + weight x Local Vendi percentile. Default 0.2. 0 shows the metric without affecting selection.">?</span></label>
                                 <input type="number" id="dataIngestionLocalVendiWeight" min="0" max="0.5" step="0.05" value="0.2" />
                             </div>
                             <div class="data-ingestion-field">

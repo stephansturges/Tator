@@ -356,15 +356,17 @@ def apply_selection(state_dir: Path, dataset_ref: str, manifest: dict, *, admin:
             context = MutationContext(image_id, lease["current_version"], lease["generation"], editor,
                                       f"selection-{tag}-archive-{image_id}-g{lease['generation']}")
             result = operations.archive_image(actor, context, reason[:10000])
-        except DomainError as error:
+        except BaseException as error:  # Also an interruption (Ctrl-C, a locked database).
             if lease is not None:
                 # Do not leave this tool's own reservation behind: it would make
                 # the next run report the image as open in an editor.
                 try:
                     store.release_editor(actor, MutationContext(image_id, lease["current_version"], lease["generation"], editor,
                                                                 f"selection-{tag}-release-{image_id}-g{lease['generation']}"))
-                except DomainError:
+                except Exception:
                     pass
+            if not isinstance(error, DomainError):
+                raise
             raise SelectionError(f"Archiving {item['filename']} failed ({error.code}) after {len(archived)} of "
                                  f"{len(plan['archive'])}; run the same command again to continue. Images archived so far "
                                  "carry this selection's tag, so --undo with the report of the completed run restores them too.") from error

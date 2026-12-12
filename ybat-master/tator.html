@@ -2630,7 +2630,7 @@
                                 <option value="mlp" selected>MLP (nonlinear, slower)</option>
                             </select>
                             <div class="training-help">MLP can improve class separation at the cost of extra training time. LogReg is fast and stable.</div>
-                            <div class="training-help">MLP input size equals the encoder embedding size (CLIP ViT-B = 512, ViT-L = 768, DINOv3 varies). Use hidden sizes around 0.5–1.0× the embedding for best results.</div>
+                            <div class="training-help">MLP input size equals the encoder embedding size (CLIP ViT-B = 512, ViT-L = 768, DINOv3 varies). Hidden sizes around 0.5–1.0× the embedding size are a reasonable start.</div>
                             <div class="training-help mlp-only" hidden>LogReg-only tuning (solver, C, hard mining, max iter) is hidden when MLP is selected.</div>
                         </div>
                         <div class="training-field">
@@ -2793,7 +2793,7 @@
                                     <input type="text" id="trainMlpHiddenSizes" value="256" />
                                     <button type="button" class="training-button secondary" id="trainMlpHiddenSizesAuto">Use recommended</button>
                                 </div>
-                                <div class="training-help">Comma-separated layer sizes (e.g., 768,384). Use recommended to match the selected backbone. Smaller layers train faster, larger layers boost accuracy.</div>
+                                <div class="training-help">Comma-separated layer sizes (e.g., 768,384). Use recommended to match the selected backbone. Smaller layers train faster; larger layers can separate harder classes but may overfit small datasets.</div>
                             </div>
                             <div class="mlp-only" hidden>
                                 <label for="trainMlpDropout">MLP dropout</label>
@@ -3517,7 +3517,7 @@
                             </div>
                             <div>
                                 <label for="yoloScale">Model scale</label>
-                                <select id="yoloScale" title="Scale controls width/depth. Larger = more accuracy, more VRAM.">
+                                <select id="yoloScale" title="Scale sets network width and depth. Larger scales train more slowly and need more GPU memory.">
                                     <option value="n" selected>Nano (fastest)</option>
                                     <option value="s">Small</option>
                                     <option value="m">Medium</option>

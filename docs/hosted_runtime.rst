@@ -353,6 +353,59 @@ for the administrator. Installing a configured model under the name of a
 trained one is refused as well. Selecting the new model as a dataset's
 detector is the separate ``POST /datasets/{id}/detector`` call.
 
+A class predictor trained by a **Train class predictor** server job
+(``clip_training``) is installed the same way, as ``kind: classifier``. The
+head is ``classifier-output/classifier.pkl``, its saved recipe
+``classifier-output/classifier.meta.pkl``, and its classes come from
+``classifier-output/classes.json``, plain JSON the training child writes from
+the head it just saved, so the server never unpickles anything to install it;
+only the user's private worker loads the head. The labels are the head's
+classes that are not ``__bg_*`` background classes, in the snapshot's class
+order, and each must be one of the snapshot's classes (refused otherwise). The
+``source`` records the snapshot class IDs in label order and the background
+classes. Results from before this version have no ``classes.json`` and are
+refused with a sentence asking for a new run. Selecting it is the separate
+``POST /datasets/{id}/classifier`` call; Tools & models proposes the class
+links. Auto Class never proposes a background class: when the head's best
+answer is background, the worker returns the best dataset class instead.
+
+The training child's ``HOME`` is private, so a CLIP backbone must be given to
+the job as a verified ``cache_inputs`` entry with namespace ``clip`` and
+``relative_path`` ``ViT-B-32.pt`` (the file name ``clip.load`` uses, under
+``~/.cache/clip``); otherwise ``clip.load`` tries to download it. DINOv3
+encoders come through the ``huggingface`` namespace.
+
+Models trained in the workbench
+-------------------------------
+
+Models trained in the ``/workbench`` training tabs are not installed
+automatically, and there is no button for them in Tools & models. The operator
+installs one through the model configuration, which keeps the same root, file
+and SHA-256 checks as any configured model:
+
+1. Find the files in the workbench storage root
+   (``/var/lib/tator-workbench`` in the packaged service). A YOLO run keeps
+   ``uploads/yolo_runs/<run>/best.pt`` and ``labelmap.txt``. A CLIP/DINOv3
+   class predictor keeps ``uploads/classifiers/<name>.pkl`` and
+   ``<name>.meta.pkl``, and its class list in ``uploads/labelmaps/``.
+2. Copy them into a directory listed in ``allowed_model_roots`` (copy, do not
+   link; links are refused), and record their SHA-256.
+3. Add a definition to the model configuration, for example::
+
+       "workbench-yolo": {"kind": "yolo", "labels": ["car", "bus"],
+                          "checkpoint": "/srv/tator-model-source/wb/best.pt",
+                          "checkpoint_sha256": "<sha256>"},
+       "workbench-head": {"kind": "classifier", "labels": ["car", "bus"],
+                          "checkpoint": "/srv/tator-model-source/wb/head.pkl",
+                          "metadata_path": "/srv/tator-model-source/wb/head.meta.pkl",
+                          "checkpoint_sha256": "<sha256>", "metadata_sha256": "<sha256>"}
+
+   ``labels`` is the run's labelmap in its own order for YOLO, and every
+   non-``__bg_*`` class of the head for a class predictor.
+4. Restart the hosted service so it reads the configuration, install the model
+   from Tools & models, then select it as the dataset's detector or class
+   predictor and check the class links.
+
 Every installed SAM1 or SAM3 model is a personal choice for every dataset; there
 is no second SAM allowlist. With no explicit default, the controller picks an
 installed SAM1 first. A saved personal choice and an explicit server default

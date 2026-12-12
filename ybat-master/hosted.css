@@ -139,3 +139,5 @@ input:not([type=checkbox]):not([type=radio]),select,textarea{border-color:var(--
 .hosted-diversity-thumb rect.newest{fill:var(--t-amber);fill-opacity:.12;stroke:var(--t-amber);stroke-width:2.4}
 .hosted-diversity-card>p{margin:.25rem 0;font-size:.9rem}.hosted-diversity-card>small{display:block;overflow-wrap:anywhere}
 .hosted-diversity-compare,.hosted-diversity-objects{grid-column:1/-1;margin:0}.hosted-diversity-compare select{max-width:100%}.hosted-diversity-objects input[type=range]{width:100%}.hosted-diversity-objects small{display:block;color:var(--muted)}
+/* Class predictor training result: per-class validation scores. */
+.hosted-classifier-scores{border-collapse:collapse;margin:.25rem 0 .75rem}.hosted-classifier-scores th,.hosted-classifier-scores td{border-bottom:1px solid var(--border);padding:.25rem .6rem;text-align:left}.hosted-classifier-scores td+td,.hosted-classifier-scores th+th{text-align:right}

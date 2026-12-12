@@ -534,7 +534,7 @@ class ToolController:
         # records them separately in classes.json.
         backgrounds = recorded.get("background_classes")
         backgrounds = [name for name in backgrounds if isinstance(name, str)] if isinstance(backgrounds, list) else []
-        definition ={"kind": "classifier", "labels": [row["name"] for row in used],
+        definition = {"kind": "classifier", "labels": [row["name"] for row in used],
                       "checkpoint_sha256": files[TRAINED_CLASSIFIER["head"]].sha256, "checkpoint_suffix": ".pkl",
                       "metadata_sha256": files[TRAINED_CLASSIFIER["metadata"]].sha256, "metadata_suffix": ".pkl",
                       "source": {"analysis_job_id": job_id, "operation": job["consumer"], "snapshot_id": job["snapshot_id"],

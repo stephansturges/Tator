@@ -178,8 +178,16 @@ within the selected queue. Annotation versions and editing ownership are checked
 image is opened; faster navigation does not reuse an old permission to edit.
 SAM preloading runs only when a SAM model is configured for the hosted account.
 Image switching loads the latest review feedback with the image instead of
-downloading every past annotation version. Account checks can run alongside the
-image lookup; saving and the transfer of editing ownership still happen in order.
+downloading every past annotation version. Every canvas request carries the
+tab's session proof, so opening an image needs no separate account check. The
+current image is saved first; the old image's editing reservation is then
+handed back while the next image opens. The next image is painted as soon as
+its record arrives, from bytes already downloaded, and editing stays blocked
+until the server grants this tab its editing reservation. **Submit & next**,
+**Approve & next** and **Return** continue on the same page when the next image
+uses the same panel controls; otherwise the next image loads as a new page, as
+before. After an image is shown the page dispatches a ``tator:image-shown``
+event naming the image and the images being preloaded, nearest first.
 
 Once the current image is ready, the browser downloads the next eight images in
 the displayed list in the background, nearest first and three at a time. These
@@ -191,7 +199,9 @@ It keeps at most 256 MiB of encoded image data, skipping images larger than
 32 MiB until you open them. No extra model inference runs for prefetching.
 
 The hosted server compresses public JavaScript and CSS for browsers that support
-gzip and lets browsers revalidate those files when reopening a page. Updated
+gzip and lets browsers revalidate those files when reopening a page. JSON
+replies under ``/api/hosted/`` larger than 1 KiB are gzip-compressed for such
+browsers too; image bytes are sent unchanged. Updated
 files receive new content validators. Dataset responses and authenticated pages
 remain uncached. The annotation page loads its labeling tools; the larger graph
 library loads separately when an administrator opens an analysis graph.

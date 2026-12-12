@@ -16238,7 +16238,7 @@ function updateTrainingDeviceHelp(message) {
     if (gpuCount) {
         trainingElements.deviceOverrideHelp.textContent = `Blank uses CUDA when available, otherwise the processor. Use cpu, cuda, cuda:N or mps. Available GPU indices: 0-${gpuCount - 1}.`;
     } else {
-        trainingElements.deviceOverrideHelp.textContent = "Blank uses CUDA when available, otherwise the processor (not Apple MPS). Use cpu, cuda, cuda:N (e.g., cuda:0) or mps.";
+        trainingElements.deviceOverrideHelp.textContent = "Blank uses CUDA when available, otherwise the processor (DINOv3 and C-RADIOv4 may use Apple MLX on a Mac). Use cpu, cuda, cuda:N (e.g., cuda:0) or mps.";
     }
 }
 

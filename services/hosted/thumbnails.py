@@ -50,11 +50,13 @@ class Thumbnails:
             return target
         with self._guard:
             key = self._keys.setdefault((digest, size), threading.Lock())
-        with key, self._slots:
-            if not target.is_file():
-                self._render(digest, size, target)
-        with self._guard:
-            self._keys.pop((digest, size), None)
+        try:
+            with key, self._slots:
+                if not target.is_file():
+                    self._render(digest, size, target)
+        finally:
+            with self._guard:
+                self._keys.pop((digest, size), None)
         return target
 
     def warm(self, digest: str, size: int = DEFAULT_THUMBNAIL_SIZE) -> None:

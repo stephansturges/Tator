@@ -303,6 +303,13 @@ the same tarball and a ``sha256sum -c`` manifest beside it::
 
     deployment/hosted/build_release.sh <commit> ~/tator-releases
 
+A release holds tracked files only, so the Python environment must live
+outside the releases (for example ``<base>/runtime/venv``): point
+``TATOR_DEPLOY_PYTHON`` and each unit's ``ExecStart`` at it. The example units
+start ``current/.venv/bin/python``, which fits a source checkout with its own
+environment; change that line when the server uses releases, or the service
+will not start after the first redeploy.
+
 Copy `deploy.env.example <../deployment/hosted/deploy.env.example>`_ outside the
 repository and fill in the server, its directories, the units, the health-check
 hostname, required model files and untracked directories copied into each
@@ -348,7 +355,7 @@ counts before and after::
 
     python -m tools.hosted_apply_selection --state-dir STATE --dataset DATASET_ID --manifest selection.json
     python -m tools.hosted_apply_selection --state-dir STATE --dataset DATASET_ID --manifest selection.json \
-      --apply --admin ADMIN_USERNAME --backup-dir BACKUPS --report applied.json
+      --apply --admin ADMIN_USERNAME --backup-dir BACKUPS --report applied.json --expect-revision N
 
 ``--apply`` takes a database backup first (or accepts ``--backup-file``), then
 archives each removed confirmed image and sets the kept images' splits through
@@ -356,11 +363,16 @@ the store's own archive and split operations, so history events and receipts
 are written as for the web interface. It refuses names that match several
 images (``--ambiguous skip|all`` resolves them, ``--match exact|stem`` changes
 the comparison), missing names (``--allow-missing``), open editors and split
-capture groups. Running it again changes nothing already in place. It is safe
-with the service running or stopped. Archived images can be restored one by one
-from **Export & recovery**, or all together with
-``--undo applied.json --admin ADMIN_USERNAME --backup-dir BACKUPS``, which also
-puts back the previous splits of images nobody changed since.
+capture groups. ``--expect-revision N`` (the revision the dry run printed)
+refuses when the dataset changed since it was reviewed; use it whenever the
+service is running. The report file is reserved before anything changes.
+Running the command again changes nothing already in place and finishes a run
+that stopped partway. Archived images can be restored one by one from
+**Export & recovery**, or all together with
+``--undo applied.json --admin ADMIN_USERNAME --backup-dir BACKUPS``. The undo
+restores every image this selection archived, also those of a run that stopped
+partway and was finished by a second run, and puts back the previous splits of
+images nobody changed since.
 
 Paid providers
 --------------

@@ -931,9 +931,14 @@
         // the server checks against the signed-in session: the record read
         // itself confirms the account, so no separate session round trip.
         const warm = takeWarmRecord(targetId);
-        const reading = Promise.all([api(`/api/hosted/images/${encodeURIComponent(targetId)}?include_review=true`), queue.authorize(targetId)]);
+        const authorizing = queue.authorize(targetId);
+        const reading = Promise.all([api(`/api/hosted/images/${encodeURIComponent(targetId)}?include_review=true`), authorizing]);
         let target = warm, scoped = null;
-        if (warm) reading.catch(() => {});
+        // A record read ahead lets the picture be painted at once, but only
+        // after the server confirmed that the image is still in this queue.
+        // Otherwise a recalled or handed-on image would take the place of the
+        // current one, which is released on the way.
+        if (warm) { reading.catch(() => {}); scoped = await authorizing; }
         else [target, scoped] = await reading;
         if (scoped) updateTranche(scoped.tranche);
         if (target.dataset_id !== dataset.id) throw new Error("Open the other dataset from the workspace.");
@@ -947,6 +952,8 @@
         const targetKey = `tator.hosted.draft:${boot.instance_id}:${boot.user.user_id}:${targetId}`;
         if (sessionStorage.getItem(targetKey) || layoutFor(target.state) !== builtLayout) { await releasing; if (handoff) leavingWithDraft = true; location.assign(queue.url(targetId)); return; }
         ready = false; editable = false; pending = null; rejected = null; retentionCommand = null; handoff = false;
+        // What was learned about the previous image does not describe this one.
+        lostImage = false; ownLeaseConflict = false; $("hostedReloadImage")?.remove();
         imageId = targetId; base = `/api/hosted/images/${encodeURIComponent(imageId)}`; key = targetKey; record = target;
         // Paint at once from the preloaded bytes; editing stays blocked until
         // the server grants this tab the image's editing reservation.
@@ -961,7 +968,11 @@
         window.TatorHostedCanvas.activate(record, dataset);
         const began = Date.now();
         while (!window.TatorHostedCanvas.ready()) {
-            if (Date.now() - began > 30000) throw new Error("This image did not finish loading. Reopen it to retry.");
+            if (Date.now() - began > 30000) {
+                // Hand the image back, so the person can step away from a picture that never arrived.
+                if (await acquiring === null && editable) { editable = false; api(`${base}/release`, context()).catch(() => {}); }
+                throw new Error("This image did not finish loading. Reopen it to retry.");
+            }
             await new Promise((resolve) => setTimeout(resolve, 16));
         }
         ready = true; lastSaved = JSON.stringify(draft()); resetUndo();
@@ -1294,7 +1305,7 @@
         if (modifier && key === "s") { if (ready) run(null, () => save({ manual: true })); }
         else if (openDialog && openDialog.id !== "hostedHelpDialog") handled = false;
         else if (event.key === "?" && !modifier && !typing) toggleHelp();
-        else if (key === "c" && !openDialog && !typing && !modifier && !event.altKey && !event.shiftKey && !event.repeat) {
+        else if (key === "c" && !openDialog && !typing && !target?.closest("select:not(#classList):not(#imageList)") && !modifier && !event.altKey && !event.shiftKey && !event.repeat) {
             // C ticks or clears "Annotations checked", so Ctrl/Cmd+Enter can follow without the mouse.
             const checked = $("hostedComplete");
             if (checked && !checked.disabled) { checked.click(); status(checked.checked ? `Annotations checked · ${keyName("Enter")} ${boot.user.role === "annotator" ? "submits" : "approves"}` : "Annotations checked cleared"); }

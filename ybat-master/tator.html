@@ -129,7 +129,7 @@
                                     Polygon draw: On (P)
                                 </button>
                             </div>
-                            <div class="training-help">Click (or press P) to draw polygons: click each corner, double-click to close. Click again to pause polygon drawing and select or move existing polygons.</div>
+                            <div class="training-help">Click this button (or press P) to draw polygons: click each corner, then double-click to close once there are at least three. Click the button again to pause drawing and select or move existing polygons.</div>
                             <label for="classes">Classes:</label>
                             <input type="file" id="classes" name="classes" accept="text/plain" class="file-input-hidden" />
                             <label for="classes" id="classesSelect" class="training-button" role="button" tabindex="0">Load Classes…</label>
@@ -138,24 +138,24 @@
                             <div id="bboxInformation"></div>
                             <hr />
                             <div class="training-field training-field--inline">
-                                <label for="autoMode">Auto Class</label>
+                                <label for="autoMode" title="After you draw a box, the classifier proposes a class for that crop and applies it. If it answers background or unknown, the box keeps the class it was drawn with.">Auto Class</label>
                                 <input type="checkbox" id="autoMode" name="autoMode" />
                             </div>
                             <div class="training-field training-field--inline">
-                                <label for="autoClassMarginEnabled">Auto-class clarity guard<span class="help-icon" title="Optional. Auto Class accepts the predicted class only if its probability beats the runner-up class by at least the min margin below. Otherwise the box keeps its current class.">?</span></label>
+                                <label for="autoClassMarginEnabled">Auto-class clarity guard<span class="help-icon" title="Optional. Auto Class applies the predicted class only if its probability beats the runner-up by at least the min margin below. Otherwise the box keeps the class it was drawn with.">?</span></label>
                                 <input type="checkbox" id="autoClassMarginEnabled" />
                             </div>
                             <div class="training-field">
-                                <label for="autoClassMarginValue">Auto-class min margin<span class="help-icon" title="Minimum gap between the top and second class probabilities (0-1, default 0.2). If the gap is smaller, the box keeps its current class.">?</span></label>
+                                <label for="autoClassMarginValue">Auto-class min margin<span class="help-icon" title="Minimum gap between the top and second class probabilities, 0 to 1 (default 0.2). If the gap is smaller, the box keeps the class it was drawn with.">?</span></label>
                                 <input type="number" id="autoClassMarginValue" value="0.2" min="0" max="1" step="0.01" />
                                 <div class="training-help">Use higher values for stricter auto-class picks (fewer ambiguous labels).</div>
                             </div>
                             <div class="training-field training-field--inline">
-                                <label for="autoClassMarginWarn">Show ambiguity notice<span class="help-icon" title="If the clarity guard rejects a class, show a quick notice that the classifier is unclear between candidate classes.">?</span></label>
+                                <label for="autoClassMarginWarn">Show ambiguity notice<span class="help-icon" title="When the clarity guard rejects a class, show a notice naming the top two candidate classes.">?</span></label>
                                 <input type="checkbox" id="autoClassMarginWarn" />
                             </div>
                             <div class="training-field training-field--inline">
-                                <label for="samMode">SAM Mode</label>
+                                <label for="samMode" title="When on, each box you draw is sent to SAM as a prompt and replaced by the box around the object SAM segments. Point and Multi-Point modes need this on.">SAM Mode</label>
                                 <input type="checkbox" id="samMode" name="samMode" />
                             </div>
                             <div class="training-field">
@@ -166,7 +166,7 @@
                                 </select>
                             </div>
                             <div class="training-field" id="sam3RuntimeField">
-                                <label for="sam3Runtime">SAM 3 runtime<span class="help-icon" title="Choose the checkpoint precision used for interactive point and box masks. Each runtime has an independent embedding cache, so changing this safely preloads the current image again.">?</span></label>
+                                <label for="sam3Runtime">SAM 3 runtime<span class="help-icon" title="Checkpoint precision used for interactive point and box masks. Changing it cancels SAM jobs in progress and, if Preload SAM is on, prepares the current image again.">?</span></label>
                                 <select id="sam3Runtime" name="sam3Runtime" title="BF16 was both fastest and strongest overall on the local 12-object Torch-agreement benchmark.">
                                     <option value="auto" selected>Automatic - BF16 MLX if available</option>
                                     <option value="mlx-bf16">MLX BF16 - Recommended</option>
@@ -180,15 +180,15 @@
                                 <div id="sam3RuntimeHelp" class="training-help">Recommended: BF16 MLX. It was faster than every quantized variant locally. Quantized choices primarily save memory and disk, not time.</div>
                             </div>
                             <div class="training-field training-field--inline">
-                                <label for="samPreload" title="Compute the image embedding while the image loads so the first annotation click is immediate.">Preload SAM</label>
+                                <label for="samPreload" title="When an image opens, compute its SAM embedding in advance so the first SAM click does not wait for it.">Preload SAM</label>
                                 <input type="checkbox" id="samPreload" name="samPreload" checked />
                             </div>
                             <div class="training-field training-field--inline">
-                                <label for="pointMode">Point Mode</label>
+                                <label for="pointMode" title="Needs SAM Mode. A left click sends one positive point to SAM and adds a box around the object it segments.">Point Mode</label>
                                 <input type="checkbox" id="pointMode" name="pointMode" />
                             </div>
                             <div class="training-field training-field--inline">
-                                <label for="multiPointMode">Multi-Point Mode</label>
+                                <label for="multiPointMode" title="Needs SAM Mode. Clicks do not add points: press the positive key (default F) or negative key (default G) to add a point at the cursor, then the submit key (default Enter) to send them to SAM.">Multi-Point Mode</label>
                                 <input type="checkbox" id="multiPointMode" name="multiPointMode" />
                             </div>
                             <div class="training-field">
@@ -209,7 +209,7 @@
                                 <input type="number" id="yoloRegionIou" value="0.45" min="0" max="1" step="0.01" />
                             </div>
                             <div class="training-field">
-                                <label for="yoloRegionMaxDet">Region max dets<span class="help-icon" title="Max boxes returned for the selected region.">?</span></label>
+                                <label for="yoloRegionMaxDet">Region max dets<span class="help-icon" title="Most boxes one detector run returns, 1 to 10000 (default 100). Applies to full-image and windowed runs too.">?</span></label>
                                 <input type="number" id="yoloRegionMaxDet" value="100" min="1" step="1" />
                             </div>
                             <div class="training-field">
@@ -222,11 +222,11 @@
                             </div>
                             <div id="detectorWindowOptions">
                                 <div class="training-field">
-                                    <label for="detectorSliceSize">Window size (px)<span class="help-icon" title="Tile size for windowed detection. Smaller tiles find tiny objects but cost more time.">?</span></label>
+                                    <label for="detectorSliceSize">Window size (px)<span class="help-icon" title="Square tile side in pixels for windowed runs, 64 up to the image's longer side (default 640). Smaller tiles find smaller objects but take longer.">?</span></label>
                                     <input type="number" id="detectorSliceSize" value="640" min="64" step="32" />
                                 </div>
                                 <div class="training-field">
-                                    <label for="detectorSliceOverlap">Window overlap<span class="help-icon" title="Overlap between tiles (0–0.9). Higher overlap reduces missed objects at tile edges.">?</span></label>
+                                    <label for="detectorSliceOverlap">Window overlap<span class="help-icon" title="Fraction of each tile shared with its neighbour, 0 to 0.9 (default 0.2). More overlap misses fewer objects at tile edges.">?</span></label>
                                     <input type="number" id="detectorSliceOverlap" value="0.2" min="0" max="0.9" step="0.05" />
                                 </div>
                                 <div class="training-field">
@@ -267,7 +267,7 @@
                                 <button type="button" id="sam3SimilarityButton" class="training-button secondary" title="Shift-click/drag selects positives (green). Shift+Alt selects negatives (red). Runs on the selected boxes for this image.">
                                     SAM3 similarity prompt (use selected box(es))
                                 </button>
-                                <label for="sam3SimilarityThreshold" class="training-help" style="margin-top: 6px;">Similarity score (higher = stricter)</label>
+                                <label for="sam3SimilarityThreshold" class="training-help" style="margin-top: 6px;" title="Matches scoring below this are dropped, 0 to 1 (default 0.55). The similarity prompt also uses the mask threshold and max results set in the SAM3 Text panel.">Similarity score (higher = stricter)</label>
                                 <input type="range" id="sam3SimilarityThreshold" min="0" max="1" step="0.05" value="0.55" />
                             </div>
                             <div class="tool-panel-stack">
@@ -443,11 +443,11 @@
                                                     <div class="training-help">Windowed adds crop captions and, when crop captions exist, a separate merge pass after full-image composition.</div>
                                                 </div>
                                                 <div class="qwen-caption-settings__field">
-                                                    <label for="qwenCaptionWindowSize" title="Detailed/windowed mode splits the image into overlapping crops. This is the crop size in pixels.">Window size (px)</label>
+                                                    <label for="qwenCaptionWindowSize" title="Windowed mode splits the image into overlapping square crops. Crop side in pixels, 128 to 4096; an empty field uses 672. A crop is never larger than the image's shorter side.">Window size (px)</label>
                                                     <input id="qwenCaptionWindowSize" type="number" min="128" max="4096" placeholder="672">
                                                 </div>
                                                 <div class="qwen-caption-settings__field">
-                                                    <label for="qwenCaptionWindowOverlap" title="Overlap between caption crops in Detailed/windowed mode (0.0-0.1). Higher overlap increases redundancy at crop edges.">Window overlap</label>
+                                                    <label for="qwenCaptionWindowOverlap" title="Fraction of each crop shared with its neighbour in windowed mode, 0 to 0.1; an empty field uses 0.1. More overlap repeats more content at crop edges.">Window overlap</label>
                                                     <input id="qwenCaptionWindowOverlap" type="number" min="0" max="0.1" step="0.01" placeholder="0.1">
                                                 </div>
                                                 <div class="qwen-caption-settings__field">
@@ -1076,11 +1076,11 @@
                                     </div>
                                     <div class="sam3-text-grid">
                                         <div class="sam3-text-field">
-                                            <label for="sam3Threshold">Score threshold</label>
+                                            <label for="sam3Threshold" title="Detections scoring below this are dropped, 0 to 1 (default 0.5). Higher keeps fewer, surer results.">Score threshold</label>
                                             <input type="number" id="sam3Threshold" step="0.05" min="0" max="1" value="0.5" />
                                         </div>
                                         <div class="sam3-text-field">
-                                            <label for="sam3MaskThreshold">Mask threshold</label>
+                                            <label for="sam3MaskThreshold" title="Pixel probability cut-off that turns each predicted mask into a shape, 0 to 1 (default 0.5). Higher gives tighter masks.">Mask threshold</label>
                                             <input type="number" id="sam3MaskThreshold" step="0.05" min="0" max="1" value="0.5" />
                                         </div>
                                         <div class="sam3-text-field">
@@ -1104,11 +1104,11 @@
                                             <input type="checkbox" id="sam3TextWindowed" />
                                         </div>
                                         <div class="sam3-text-field">
-                                            <label for="sam3TextWindowSize">Window size (px)</label>
+                                            <label for="sam3TextWindowSize" title="Square tile side in pixels for windowed mode, 64 up to the image's longer side (default 672).">Window size (px)</label>
                                             <input type="number" id="sam3TextWindowSize" min="64" step="32" value="672" />
                                         </div>
                                         <div class="sam3-text-field">
-                                            <label for="sam3TextWindowOverlap">Window overlap</label>
+                                            <label for="sam3TextWindowOverlap" title="Fraction of each tile shared with its neighbour, 0 to 0.9 (default 0.1).">Window overlap</label>
                                             <input type="number" id="sam3TextWindowOverlap" min="0" max="0.9" step="0.05" value="0.1" />
                                         </div>
                                     </div>
@@ -4832,7 +4832,7 @@
                                                     <input type="checkbox" id="datasetUploadCurrentSplit" />
                                                     Create validation split
                                                 </label>
-                                                <div class="training-help">Splits the current labeling set into train/val before upload (seeded shuffle).</div>
+                                                <div class="training-help">Moves Val percent of the images (1 to 50, default 10; at least one) to a val split, chosen by a shuffle with Val seed (default 42). Needs two or more images.</div>
                                             </div>
                                             <div>
                                                 <label for="datasetUploadCurrentValPercent">Val percent</label>
@@ -5184,10 +5184,10 @@
                         </div>
                         <div class="active-field active-fallback">
                             <h3>Fallback: Dilate Crop on Low Confidence</h3>
-                            <p class="active-help">When Auto Class is on, CLIP may occasionally return a low-confidence score for a rough bbox. Enable this fallback to automatically enlarge (dilate) the crop and retry the prediction before surfacing an error.</p>
+                            <p class="active-help">Not in effect: the browser sends these settings with SAM requests made while Auto Class is on, but the server does not read them, so low-confidence crops are never enlarged or retried.</p>
                             <label class="active-inline">
                                 <input type="checkbox" id="useFallbackDilate" name="useFallbackDilate" />
-                                Turn on fallback dilation when CLIP probability is below the threshold.
+                                Send fallback dilation settings (currently ignored by the server).
                             </label>
                             <div class="fallback-options">
                                 <label for="minProba">Min CLIP confidence (0–1)</label>
@@ -5195,7 +5195,7 @@
                                 <label for="dilateRatio">Dilate ratio</label>
                                 <input type="number" id="dilateRatio" name="dilateRatio" min="0" max="1" step="0.05" value="0.10" />
                             </div>
-                            <p class="active-help">Example: a 0.55 threshold + 0.10 ratio expands each low-confidence bbox by 10% in every direction before rerunning CLIP. Leave disabled if you prefer to review low-confidence crops manually.</p>
+                            <p class="active-help">Intended use: a 0.55 threshold and 0.10 ratio would expand each low-confidence box by 10% on every side and classify it again. This retry is not implemented on the server.</p>
                         </div>
                         <div class="active-buttons">
                             <button type="button" class="training-button" id="activateLatestModelBtn" disabled>Activate Latest Training Run</button>

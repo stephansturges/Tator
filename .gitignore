@@ -317,3 +317,6 @@ tmp/
 /models/*_training_report.json
 
 .agent-state/
+
+# Agent worktrees and session state
+.claude/

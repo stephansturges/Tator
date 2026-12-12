@@ -67,6 +67,42 @@ def test_ambiguous_names_are_refused_unless_resolved(store, tmp_path):
     assert not exact["blockers"] and [item["filename"] for item in exact["archive"]] == ["a.png"]
 
 
+def test_interrupted_apply_releases_its_lease_and_its_report_undoes_it(store, tmp_path, monkeypatch, capsys):
+    ds = dataset(store)
+    for name in ("a", "b", "c"):
+        confirmed(store, ds, name)
+    manifest = _write(tmp_path, {"remove": ["a.png", "b.png", "c.png"]})
+    report = tmp_path / "applied.json"
+    apply = ["--state-dir", str(tmp_path), "--dataset", ds["id"], "--manifest", str(manifest), "--apply",
+             "--admin", ADMIN.username, "--backup-dir", str(tmp_path / "backups"), "--report", str(report)]
+    real_open = tool._open
+
+    def interrupted(state_dir):
+        store_, operations = real_open(state_dir)
+        archive, calls = operations.archive_image, []
+
+        def archive_image(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return archive(*args, **kwargs)
+        operations.archive_image = archive_image
+        return store_, operations
+    monkeypatch.setattr(tool, "_open", interrupted)
+    try:
+        tool.main(apply)
+    except KeyboardInterrupt:
+        pass
+    monkeypatch.setattr(tool, "_open", real_open)
+    assert len(_splits(store, ds)) == 2
+    with store.read_connection() as con:
+        assert con.execute("SELECT COUNT(*) FROM hosted_editor_leases").fetchone()[0] == 0
+    undo = ["--state-dir", str(tmp_path), "--undo", str(report), "--admin", ADMIN.username, "--backup-dir", str(tmp_path / "backups")]
+    assert tool.main(undo) == 0
+    assert set(_splits(store, ds)) == {"a.png", "b.png", "c.png"}
+    capsys.readouterr()
+
+
 def _write(tmp_path, data):
     path = tmp_path / "manifest.json"
     path.write_text(json.dumps(data))

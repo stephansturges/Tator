@@ -1565,7 +1565,7 @@
                                 </select><small id="classSplitProjectionHint">UMAP emphasizes local neighborhoods; PCA gives a stable global view.</small></label></div>
                       <details class="class-split-tune" id="classSplitProjectionTuning"><summary>Map tuning</summary>
                         <div class="class-split-tune__grid">
-                          <label class="class-split-field" for="classSplitProjectionNeighborK"><span>UMAP neighbors</span><input type="number" id="classSplitProjectionNeighborK" min="0" max="5000" value="10" /></label>
+                          <label class="class-split-field" for="classSplitProjectionNeighborK"><span>UMAP neighbors</span><input type="number" id="classSplitProjectionNeighborK" min="0" max="5000" value="10" title="Neighbors per object when UMAP builds the map. Larger values give a more global layout. The value used is kept between 2 and the number of objects minus 1. It does not change review ranking." /></label>
                           <label class="class-split-field" for="classSplitProjectionMinDist"><span>UMAP minimum distance</span><input type="number" id="classSplitProjectionMinDist" min="0" max="0.99" step="0.01" value="0.08" /></label>
                           <label class="class-split-field" for="classSplitProjectionMetric"><span>Distance metric</span><select id="classSplitProjectionMetric">
                                     <option value="cosine" selected>cosine</option>

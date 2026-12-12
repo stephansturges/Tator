@@ -103,7 +103,11 @@ Each annotator who uses assistance gets one private worker process (plus a
 tiny guardian process with no model). It holds one SAM network and, when the
 dataset has one, the class predictor. A dataset's detector is one more worker.
 Nothing else starts per request. At most ``runtime.max_workers`` workers
-(default 10) are loaded at once. A request that needs a new worker evicts the
+are loaded at once: by default five per GPU in ``runtime.gpus`` (five when
+workers use one indexed device). A worker with native SAM3 and a CLIP class
+predictor needs roughly 7 GB of GPU memory; this is an estimate from the model
+sizes, not a measurement. Qwen is loaded per user on first use and is much
+larger; count it separately. A request that needs a new worker evicts the
 least recently used idle one; when every loaded worker is busy, the request
 waits in its queue and the canvas says that all assistance workers are in use.
 An idle worker unloads after ``runtime.idle_seconds`` (default 900). A

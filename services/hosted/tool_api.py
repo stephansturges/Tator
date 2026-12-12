@@ -807,7 +807,10 @@ class ToolController:
         gpus = policy.get("gpus")
         if gpus is None and "cuda" in {self.configuration.get("user_sam", {}).get("device"), self.configuration.get("detector_device")}:
             gpus = _visible_gpus()
-        return {"max_workers": int(policy.get("max_workers", 10)), "idle_seconds": float(policy.get("idle_seconds", 900)),
+        # About 7 GB per worker with native SAM3 and a CLIP classifier: five
+        # fit on one 48 GB GPU with room for a detector's activations.
+        default = 5 * max(1, len(gpus or ()))
+        return {"max_workers": int(policy.get("max_workers", default)), "idle_seconds": float(policy.get("idle_seconds", 900)),
                 "gpus": tuple(gpus or ())}
 
     def _reap_loop(self):

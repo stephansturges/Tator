@@ -201,6 +201,10 @@ def nearest_distances(queries: np.ndarray, references: np.ndarray) -> np.ndarray
     left = normalize_rows(np.asarray(queries, dtype=np.float32).reshape(len(queries), -1)) if len(queries) else np.empty((0, 0), np.float32)
     out = np.ones(left.shape[0], dtype=np.float32)
     right = np.asarray(references, dtype=np.float32)
+    if right.size and right.ndim != 2:
+        # A single vector is not a set of rows: refuse it rather than score
+        # every candidate as if nothing were confirmed yet.
+        raise ValueError("embeddings must be a 2D array")
     if not left.shape[0] or right.ndim != 2 or not right.shape[0]:
         return out
     right = normalize_rows(right)

@@ -260,7 +260,7 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         return [value["config"]["native_root"] for value in configured.values()
                 if isinstance(value, dict) and isinstance(value.get("config"), dict) and value["config"].get("native_root")]
 
-    maintenance = Maintenance(store, root, native_roots=native_roots)
+    maintenance = Maintenance(store, root, native_roots=native_roots, artifacts=artifacts)
     workbench_address = workbench_url(workbench if workbench is not None else os.environ.get("TATOR_HOSTED_WORKBENCH_URL"))
     shutdown_hooks = []
     @asynccontextmanager

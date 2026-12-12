@@ -37,6 +37,10 @@ class RuntimeRejected(RuntimeError):
         super().__init__(code)
 
 
+class _OperationFailed(RuntimeRejected):
+    """The worker answered with an error; its process and models are intact."""
+
+
 def _plain(value):
     if isinstance(value, Mapping):
         return {key: _plain(item) for key, item in value.items()}
@@ -114,10 +118,14 @@ class AdapterSpec:
 
 
 class _ProcessWorker:
-    def __init__(self, spec: AdapterSpec, *, startup_timeout: float):
+    def __init__(self, spec: AdapterSpec, *, startup_timeout: float, device: str | None = None):
         self.spec = spec
+        # The device actually used. An unindexed "cuda" spec is placed on one
+        # GPU by the supervisor; the spec (and its identity) stays unchanged.
+        self.device = device or spec.device
         self.startup_timeout = startup_timeout
         self.stderr = deque(maxlen=64)
+        self.doomed = False  # Set before a cancellation or drain kills it.
         env = dict(os.environ)
         env["TATOR_HOSTED_PARENT_PID"] = str(os.getpid())
         package_root = str(Path(__file__).resolve().parents[2])
@@ -176,12 +184,30 @@ class _ProcessWorker:
             raise RuntimeRejected("worker_protocol_invalid")
         if response.get("ok") is not True:
             code = response.get("error_code")
-            raise RuntimeRejected(code if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) else "worker_operation_failed")
+            raise _OperationFailed(code if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) else "worker_operation_failed")
         return response
 
     def initialize(self):
         self._exchange({"id": uuid.uuid4().hex, "command": "initialize", "factory": self.spec.factory,
-                        "config": _plain(self.spec.config), "device": self.spec.device}, self.startup_timeout)
+                        "config": _plain(self.spec.config), "device": self.device}, self.startup_timeout)
+
+    def reconfigure(self, spec):
+        """Apply settings that need no new weights (class links, recipes) in place.
+
+        Returns False when the adapter must be rebuilt in a fresh process.
+        """
+        if spec.factory != self.spec.factory or spec.device != self.spec.device:
+            return False
+        try:
+            applied = self._exchange({"id": uuid.uuid4().hex, "command": "reconfigure", "config": _plain(spec.config)},
+                                     self.startup_timeout).get("applied") is True
+        except RuntimeRejected as exc:
+            if exc.code == "worker_reconfigure_unsupported":
+                return False
+            raise
+        if applied:
+            self.spec = spec
+        return applied
 
     def execute(self, request_id, operation, payload, context, timeout):
         return self._exchange({"id": request_id, "command": "execute", "operation": operation,
@@ -236,6 +262,9 @@ class _Owner:
     last_used: float = field(default_factory=time.monotonic)
     thread: threading.Thread | None = None
     error: str | None = None
+    failures: int = 0
+    retry_at: float = 0.0
+    waiting: str | None = None
 
 
 class RuntimeSupervisor:
@@ -243,12 +272,16 @@ class RuntimeSupervisor:
                  event_sink: Callable[[dict], None] | None = None, idle_seconds: float = 900,
                  queue_limit: int = 32, pending_limit: int = 128, history_limit: int = 1024,
                  payload_bytes_limit: int = 128 * 1024 * 1024, result_bytes_limit: int = 64 * 1024 * 1024,
-                 startup_timeout: float = 180, request_timeout: float = 300, owner_limit: int = 128):
+                 startup_timeout: float = 180, request_timeout: float = 300, owner_limit: int = 128,
+                 max_workers: int = 10, gpus=(), restart_backoff: float = 2.0):
         limits = (idle_seconds, queue_limit, pending_limit, history_limit, payload_bytes_limit,
-                  result_bytes_limit, startup_timeout, request_timeout, owner_limit)
+                  result_bytes_limit, startup_timeout, request_timeout, owner_limit, max_workers, restart_backoff)
         if any(not math.isfinite(value) or value <= 0 for value in limits):
             raise ValueError("runtime_limits_invalid")
-        if any(type(value) is not int for value in (queue_limit, pending_limit, history_limit, payload_bytes_limit, result_bytes_limit, owner_limit)):
+        if any(type(value) is not int for value in (queue_limit, pending_limit, history_limit, payload_bytes_limit, result_bytes_limit, owner_limit, max_workers)):
+            raise ValueError("runtime_limits_invalid")
+        gpus = tuple(gpus)
+        if any(not isinstance(item, str) or not re.fullmatch(r"cuda:[0-9]+", item) for item in gpus) or len(set(gpus)) != len(gpus):
             raise ValueError("runtime_limits_invalid")
         self.root = Path(state_dir)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -261,6 +294,10 @@ class RuntimeSupervisor:
         self.authorize, self.event_sink = authorize, event_sink
         self.idle_seconds, self.queue_limit, self.pending_limit = idle_seconds, queue_limit, pending_limit
         self.owner_limit = owner_limit
+        # At most this many model workers (users' tools and dataset detectors)
+        # are loaded at once. A new one evicts the least recently used idle
+        # worker; when every worker is busy the request waits in its queue.
+        self.max_workers, self.gpus, self.restart_backoff = max_workers, gpus, restart_backoff
         self.history_limit, self.payload_bytes_limit, self.result_bytes_limit = history_limit, payload_bytes_limit, result_bytes_limit
         self.startup_timeout, self.request_timeout = startup_timeout, request_timeout
         self._condition = threading.Condition(threading.RLock())
@@ -439,7 +476,16 @@ class RuntimeSupervisor:
         self._payload_bytes += size
         return record
 
-    def submit(self, context: RequestContext, operation: str, payload: Mapping[str, Any], *, owner: str = "user", timeout: float | None = None) -> str:
+    def submit(self, context: RequestContext, operation: str, payload: Mapping[str, Any], *, owner: str = "user", timeout: float | None = None,
+               terminate_on_cancel: bool = True, supersede: str | None = None) -> str:
+        """Queue one request.
+
+        ``terminate_on_cancel=False`` marks a short interactive request: cancelling
+        it while it runs discards its result but keeps the loaded worker, so a
+        user stepping through images never forces a model reload. ``supersede``
+        drops this actor's still-queued requests with the same key (for example
+        a preload of an image the user has already left).
+        """
         if owner not in {"user", "dataset"} or not context.image_id or not context.annotation_version or not context.editor_id:
             raise ValueError("runtime_inference_context_required")
         context = replace(context, operation=operation)
@@ -463,7 +509,15 @@ class RuntimeSupervisor:
             if context.model_config and _json(context.model_config) != _json(entry.spec.config):
                 raise RuntimeRejected("runtime_configuration_changed")
             context = replace(context, model_config=entry.spec.config)
+            if supersede:
+                for request_id in [rid for rid in entry.queue if self._requests[rid].get("supersede") == supersede
+                                   and self._requests[rid]["context"].actor_id == context.actor_id]:
+                    entry.queue.remove(request_id)
+                    self._requests[request_id]["cancel_requested"] = True
+                    self._finish_locked(self._requests[request_id], "cancelled", error="runtime_superseded")
             record = self._new_record_locked(context, operation, payload, key, entry.spec.identity, timeout)
+            record["terminate_on_cancel"] = bool(terminate_on_cancel)
+            record["supersede"] = supersede
             entry.queue.append(record["id"])
             entry.wanted = True
             self._persist_locked()
@@ -499,7 +553,11 @@ class RuntimeSupervisor:
                 with self._condition:
                     if self._closed:
                         return
+                    if self._phase == "available" and owner.queue and owner.worker is None and not self._capacity_locked(owner):
+                        self._condition.wait(timeout=0.1)
+                        continue
                     if self._phase == "available" and owner.queue:
+                        owner.waiting = None
                         # Interleave actors on a dataset's sequential pipeline,
                         # while preserving submission order for each actor.
                         request_id = next((rid for rid in owner.queue if self._requests[rid]["context"].actor_id != owner.last_actor), owner.queue[0])
@@ -509,6 +567,7 @@ class RuntimeSupervisor:
                         owner.active_request = record["id"]
                         owner.state = "busy"
                         record["state"] = "running"
+                        record["started_at"] = time.time()
                         spec = owner.spec
                         self._persist_locked()
                     elif self._phase == "available" and owner.worker and time.monotonic() - owner.last_used >= self.idle_seconds:
@@ -522,6 +581,28 @@ class RuntimeSupervisor:
                     dispose.close()
                     continue
                 self._authorized(record["context"], "dispatch")
+                with self._condition:
+                    worker = owner.worker
+                if worker and worker.process.poll() is not None:
+                    # It died while idle (for example killed by the system).
+                    # Start a fresh one for this request instead of failing it.
+                    worker.close()
+                    with self._condition:
+                        owner.worker = None
+                        owner.failures += 1
+                        self._event_locked("runtime_worker_exited", owner=owner.key)
+                    worker = None
+                if worker and worker.spec.identity != spec.identity and record["runtime_identity"] == spec.identity:
+                    # A changed class link or recipe keeps the loaded weights.
+                    try:
+                        if not worker.reconfigure(spec):
+                            worker.close()
+                            with self._condition:
+                                owner.worker = None
+                    except RuntimeRejected:
+                        worker.close()
+                        with self._condition:
+                            owner.worker = None
                 if record["runtime_identity"] != spec.identity:
                     raise RuntimeRejected("runtime_configuration_changed")
                 with self._condition:
@@ -537,10 +618,11 @@ class RuntimeSupervisor:
                     with self._condition:
                         if record["cancel_requested"] or self._closed or self._persistence_error:
                             raise RuntimeRejected("runtime_cancelled")
-                        worker = _ProcessWorker(spec, startup_timeout=self.startup_timeout)
+                        worker = _ProcessWorker(spec, startup_timeout=self.startup_timeout, device=self._place_locked(spec))
                         owner.worker = worker
                         owner.used = True
                         owner.state = "loading"
+                        self._event_locked("runtime_loading", owner=owner.key)
                     worker.initialize()
                 # Loading weights can take minutes. A logout, handoff or model
                 # change during initialization must prevent the inference, not
@@ -562,13 +644,19 @@ class RuntimeSupervisor:
                     else:
                         self._finish_locked(record, "completed", result=result)
                         owner.error = None
+                    owner.failures = 0
             except Exception as exc:
                 code = exc.code if isinstance(exc, RuntimeRejected) else "worker_failed"
                 with self._condition:
                     # A stale actor/image does not damage the loaded model.
                     # In particular, one revoked annotator must not evict the
                     # dataset detector serving other people's queued requests.
-                    preserve = code == "runtime_authority_changed" and owner.worker is not None and owner.worker.spec.identity == owner.spec.identity
+                    # Neither does an invalid prompt the worker answered, nor
+                    # a cooperative cancellation: reloading weights for those
+                    # would only make the next click slow.
+                    preserve = (owner.worker is not None and owner.worker.spec.identity == owner.spec.identity
+                                and not owner.worker.doomed and not self._closed and owner.worker.process.poll() is None
+                                and (code in {"runtime_authority_changed", "runtime_cancelled"} or isinstance(exc, _OperationFailed)))
                     worker = None if preserve else owner.worker
                     if not preserve:
                         owner.worker = None
@@ -582,6 +670,11 @@ class RuntimeSupervisor:
                             self._phase = "failed"
                             owner.worker = worker
                 with self._condition:
+                    if worker and not (record is not None and record["cancel_requested"]) and code not in {"runtime_authority_changed", "runtime_configuration_changed", "runtime_cancelled"}:
+                        # A crashed or failed worker restarts on the next
+                        # request, after a growing pause (2 s, 4 s ... 60 s).
+                        owner.failures += 1
+                        owner.retry_at = time.monotonic() + min(60.0, self.restart_backoff * 2 ** (owner.failures - 1))
                     if record is not None:
                         state = "cancelled" if record["cancel_requested"] else "stale" if code in {"runtime_authority_changed", "runtime_configuration_changed"} else "failed"
                         try:
@@ -597,12 +690,44 @@ class RuntimeSupervisor:
                         owner.state = "ready" if owner.worker else "unloaded"
                         self._condition.notify_all()
 
+    def _capacity_locked(self, owner):
+        """Reserve room to load ``owner``'s worker, evicting an idle one if needed."""
+        if time.monotonic() < owner.retry_at:
+            owner.waiting = "runtime_restarting"
+            return False
+        loaded = [item for item in self._owners.values() if item is not owner and (item.worker or item.active_request)]
+        if len(loaded) < self.max_workers:
+            return True
+        idle = [item for item in loaded if item.worker and not item.active_request and not item.queue]
+        if not idle:
+            owner.waiting = "runtime_capacity"
+            return False
+        victim = min(idle, key=lambda item: item.last_used)
+        worker, victim.worker = victim.worker, None
+        victim.state = "unloaded"
+        self._event_locked("runtime_evicted", owner=victim.key)
+        # Closing takes up to two seconds; do it outside the supervisor lock.
+        threading.Thread(target=worker.close, daemon=True, name="hosted-worker-evict").start()
+        return True
+
+    def _place_locked(self, spec):
+        """Choose the least loaded configured GPU for an unindexed CUDA spec."""
+        if spec.device != "cuda" or not self.gpus:
+            return spec.device
+        counts = {gpu: 0 for gpu in self.gpus}
+        for item in self._owners.values():
+            if item.worker and item.worker.device in counts:
+                counts[item.worker.device] += 1
+        return min(self.gpus, key=lambda gpu: (counts[gpu], self.gpus.index(gpu)))
+
     def request_status(self, request_id: str, *, actor_id: str) -> dict:
         with self._condition:
             record = self._requests.get(request_id)
             if record is None or record["context"].actor_id != actor_id:
                 raise RuntimeRejected("runtime_request_not_found")
-            return {key: record[key] for key in ("id", "state", "error", "created_at", "finished_at", "runtime_identity")} | {"result_available": record["result"] is not None and not self._persistence_error, "runtime_phase": self._phase}
+            owner = self._owners.get(record["owner"])
+            waiting = owner.waiting if owner and record["state"] == "queued" and owner.worker is None else None
+            return {key: record[key] for key in ("id", "state", "error", "created_at", "finished_at", "runtime_identity")} | {"result_available": record["result"] is not None and not self._persistence_error, "runtime_phase": self._phase, "waiting": waiting}
 
     def result(self, request_id: str, *, actor_id: str) -> dict:
         with self._condition:
@@ -650,8 +775,10 @@ class RuntimeSupervisor:
                 if request_id in owner.queue:
                     owner.queue.remove(request_id)
                     self._finish_locked(record, "cancelled", error="runtime_cancelled")
-                else:
+                elif record.get("terminate_on_cancel", True):
                     worker = owner.worker
+            if worker:
+                worker.doomed = True
             self._persist_locked()
             self._condition.notify_all()
         if worker:
@@ -664,7 +791,8 @@ class RuntimeSupervisor:
             return {"instance_id": self.instance_id, "phase": self._phase, "heavy_id": self._heavy_id,
                     "owners": [{"owner": item.key, "state": item.state, "queued": len(item.queue),
                                 "active_request": item.active_request, "runtime_identity": item.spec.identity,
-                                "pid": item.worker.process.pid if item.worker else None, "error": item.error}
+                                "pid": item.worker.process.pid if item.worker else None, "error": item.error,
+                                "device": item.worker.device if item.worker else None}
                                for item in self._owners.values()]}
 
     def begin_heavy(self, context: RequestContext, spec: AdapterSpec, operation: str, payload: Mapping[str, Any], *, drain_timeout: float = 30, timeout: float | None = None, request_id: str | None = None) -> str:
@@ -710,8 +838,10 @@ class RuntimeSupervisor:
                 if self._closed or record["cancel_requested"]:
                     raise RuntimeRejected("runtime_cancelled")
                 active = [(owner, owner.worker) for owner in self._owners.values() if owner.active_request]
-                for owner, _ in active:
+                for owner, busy in active:
                     self._requests[owner.active_request]["cancel_requested"] = True
+                    if busy:
+                        busy.doomed = True
             for _, busy in active:
                 if busy:
                     busy.terminate()
@@ -783,7 +913,7 @@ class RuntimeSupervisor:
                             continue
                         selected = owner.spec
                         owner.state = "loading"
-                        instance = _ProcessWorker(selected, startup_timeout=self.startup_timeout)
+                        instance = _ProcessWorker(selected, startup_timeout=self.startup_timeout, device=self._place_locked(selected))
                         owner.worker = instance
                     instance.initialize()
                     with self._condition:

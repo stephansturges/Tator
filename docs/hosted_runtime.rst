@@ -96,6 +96,60 @@ temporary media path or artifact reference to the authorized request and keep
 it alive through worker consumption. Do not allow clients to choose filesystem
 paths or resolve an image through a global current-image variable.
 
+Worker budget, reloads and preloading
+-------------------------------------
+
+Each annotator who uses assistance gets one private worker process (plus a
+tiny guardian process with no model). It holds one SAM network and, when the
+dataset has one, the class predictor. A dataset's detector is one more worker.
+Nothing else starts per request. At most ``runtime.max_workers`` workers
+are loaded at once: by default five per GPU in ``runtime.gpus`` (five when
+workers use one indexed device). A worker with native SAM3 and a CLIP class
+predictor needs roughly 7 GB of GPU memory; this is an estimate from the model
+sizes, not a measurement. Qwen is loaded per user on first use and is much
+larger; count it separately. A request that needs a new worker evicts the
+least recently used idle one; when every loaded worker is busy, the request
+waits in its queue and the canvas says that all assistance workers are in use.
+An idle worker unloads after ``runtime.idle_seconds`` (default 900). A
+returning annotator's worker loads again when the canvas shows an image, because
+showing an image starts a SAM preload.
+
+With ``user_sam.device`` or ``detector_device`` set to plain ``cuda``, each new
+worker is placed on the least loaded GPU of ``runtime.gpus`` (default: every GPU
+the service can see, counted with ``nvidia-smi`` without initialising CUDA in
+the API process). An indexed device such as ``cuda:0`` keeps every worker on
+that GPU::
+
+    "runtime": {"max_workers": 10, "idle_seconds": 900, "gpus": ["cuda:0", "cuda:1"]}
+
+Models load only at these points: a worker's first request (or the first after
+it was unloaded, evicted or crashed), a change of the user's SAM model, the end
+of an administrator's heavy job (workers that were loaded before it are loaded
+again without user action), and the first use of Qwen or a SAM3 recipe chain.
+Opening another dataset, editing class links or changing a dataset's recipes
+changes only settings; the worker applies them in place
+(``reconfigure``) and keeps its SAM weights. A changed classifier loads that
+classifier only. An invalid prompt or a request the worker answers with an
+error leaves the worker loaded.
+
+Interactive requests (SAM prompts, preloads, slot status, the class predictor,
+full and region detection) are cancelled cooperatively: the running computation
+finishes (about a second) and its result is discarded, but the worker and its
+models stay loaded. Long requests (Qwen, recipe chains, windowed detection,
+heavy jobs) are still stopped by killing the worker. A new ``sam_preload`` for a
+slot replaces this user's preload for that slot that is still waiting, so quick
+stepping through images runs at most the preload already in progress and the
+newest one.
+
+The SAM current, next and previous slots share the worker's one network and
+keep only their image features. When the canvas moves to the preloaded next
+image, its preload reuses those features instead of encoding the image again.
+
+A worker that crashes is restarted for the next request; repeated crashes wait
+2, 4, 8 ... up to 60 seconds before the next start, and the canvas says that
+the worker is restarting. A worker found dead while idle is replaced for the
+next request without failing it.
+
 Adapter contract
 ----------------
 
@@ -159,7 +213,8 @@ key pixels by dataset, image and media digest within the private model instance.
 Saving annotations or switching editor tabs does not recompute unchanged pixels.
 Every cache hit still passes the complete session/version/editing authorization
 at admission, dispatch and result; a cached image never authorizes access. The
-current model loads at worker startup; additional slots load as used. Restoring
+model loads once at worker startup; additional slots hold only image features
+over the same network. Restoring
 a worker restores its selected current model; old image features are recomputed.
 The read-only ``sam_state`` operation reports actual actor-private slot names,
 loaded state, image identities and tokens within the requested dataset. It does

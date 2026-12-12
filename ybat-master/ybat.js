@@ -91613,6 +91613,13 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         imageNameFor(id) { return Object.values(images).find((image) => image.annotationRelpath === id)?.name || null; },
         configureTools(catalog, state) {
             window.TatorHosted.setToolsState(state);
+            // After an administrator job the worker is reloaded without image
+            // features: encode the shown image now rather than at the next click.
+            if (this.toolPhase && this.toolPhase !== "available" && state?.phase === "available"
+                && window.TatorHosted.samConfigured && currentImage?.object) {
+                prepareSamForCurrentImage({ immediate: true }).catch(error => console.debug("SAM preload after assistance resumed failed", error));
+            }
+            this.toolPhase = state?.phase;
             applyHostedToolAvailability(catalog, state);
             updateSam3TextButtons();
             updateQwenAgentButtons();

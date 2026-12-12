@@ -129,8 +129,9 @@ is left. **Reopen as Draft** lets an administrator add new work while retaining
 previous outcomes; it never revives old editing access.
 
 **View history** lists, oldest first, who changed the tranche and how: created,
-assigned, images added, removed or moved with their reason, submitted, returned
-and confirmed. Several images handled together appear as one line.
+assigned, images added, removed or moved with their reason, recalled to
+Incoming, submitted, returned and confirmed. Several images handled together
+appear as one line, and a change of annotator is one line.
 
 Read the progress counts
 -------------------------

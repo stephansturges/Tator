@@ -461,7 +461,7 @@
             members_received: `Received ${images(data)} from another tranche`, activated: `Assigned ${images(data)} to ${who(data.annotator_id)}`,
             annotator_changed: `Changed the annotator to ${who(data.annotator_id)} (${images(data)})`, closed: "Closed the tranche", reopened: "Reopened it as a Draft",
             submitted: one(n, data, "submitted for review"), returned: one(n, data, "returned for changes"), approved: one(n, data, "confirmed"),
-            withdrawn: one(n, data, `removed${reason(data)}`), transferred: one(n, data, "handed to another tranche or annotator"), archived: one(n, data, "archived")}[kind]
+            withdrawn: one(n, data, data.reason ? `removed${reason(data)}` : "recalled to Incoming as Not assigned"), transferred: one(n, data, "handed to another tranche or annotator"), archived: one(n, data, "archived")}[kind]
             || `${String(kind).replaceAll("_", " ")}`);
         // Per-image "assigned" rows repeat the Assigned/Added line written with them.
         const perImage = new Set(["submitted", "returned", "approved", "withdrawn", "transferred", "archived"]);
@@ -471,6 +471,8 @@
             for (const event of result.events) {
                 const kind = event.kind || event.action || event.event_type, at = event.created_at || event.at, last = groups.at(-1);
                 if (kind === "assigned") continue;
+                // A change of annotator also ends each image's old membership; its own line already says so.
+                if (kind === "transferred" && event.data?.reason === "Annotator changed") continue;
                 if (last && perImage.has(kind) && last.kind === kind && last.actor === event.actor_id && at - last.at < 5 && (last.data.reason || "") === (event.data?.reason || "")) { last.n++; continue; }
                 groups.push({kind, at, actor: event.actor_id, data: event.data || {}, n: 1});
             }
@@ -507,10 +509,13 @@
         async attachImported(trancheId, entries, importStorageKey) {
             const authority = identity(), tranche = await app.api(`/tranches/${encodeURIComponent(trancheId)}`);
             const rows = [], excluded = [], seen = new Map();
+            // Look the uploaded images up eight at a time instead of one round trip each.
+            const ids = [...new Set(entries.map(entry => entry.image_id))], fetched = new Map(); let next = 0;
+            await Promise.all(Array.from({length: Math.min(8, ids.length)}, async () => { while (next < ids.length) { const id = ids[next++]; fetched.set(id, await app.api(`/images/${encodeURIComponent(id)}`)); } }));
             for (const entry of entries) {
                 if (seen.has(entry.image_id)) { excluded.push(`${entry.name}: same image as ${seen.get(entry.image_id)}`); continue; }
                 seen.set(entry.image_id, entry.name);
-                const image = await app.api(`/images/${encodeURIComponent(entry.image_id)}`);
+                const image = fetched.get(entry.image_id);
                 if (image.state === "unassigned" && !image.tranche_id && !image.archived_at) rows.push(image);
                 else excluded.push(`${entry.name}: ${image.tranche_name ? `already in “${image.tranche_name}”` : image.state === "confirmed" ? "already in the confirmed dataset" : image.archived_at ? "archived" : ({submitted: "waiting for review", assigned: "already assigned", returned: "returned for changes"}[image.state] || image.state)}`);
             }

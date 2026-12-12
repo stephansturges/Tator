@@ -352,7 +352,7 @@
         $("incomingFilterLabel").hidden = state.view !== "incoming";
         $("reviewTrancheLabel").hidden = $("reviewAnnotatorLabel").hidden = state.view !== "submitted";
         if (!isAdmin || state.view !== "submitted") return;
-        $("reviewAnnotator").replaceChildren(new Option("All annotators", ""), ...state.users.map(user => new Option(personLabel(user), user.id)));
+        $("reviewAnnotator").replaceChildren(new Option("All annotators", ""), ...state.users.filter(user => user.role === "annotator" || user.id === state.filters.annotator).map(user => new Option(personLabel(user), user.id)));
         $("reviewAnnotator").value = state.filters.annotator;
         const ticket = state.reviewTrancheTicket = (state.reviewTrancheTicket || 0) + 1, dataset = $("datasetChoice").value;
         if (!dataset) return;
@@ -572,7 +572,7 @@
         await view(state.view, {route});
     }
     async function workspace() {
-        window.dispatchEvent(new Event("tator:hosted-session"));
+        window.dispatchEvent(new Event("tator:hosted-session")); diskCheck();
         const sequence = ++state.workspaceSequence; state.detailFresh = false;
         $("invitePanel").hidden = true; $("logout").hidden = false;
         $("accountName").textContent = `${state.session.user.username} · ${state.session.user.role === "admin" ? "Administrator" : "Annotator"}`; $("logout").title = `Signed in as ${$("accountName").textContent}`;
@@ -837,7 +837,7 @@
             }
             $("classRequestList").append(row);
         }
-        if (!requests.requests.length) $("classRequestList").append(node("p", "No class requests for this dataset."));
+        if (!requests.requests.length) $("classRequestList").append(node("p", "No class requests for this dataset.")); if (requests.older_resolved_hidden) $("classRequestList").append(node("p", "Showing open requests and the 50 most recently resolved; older resolved requests are hidden."));
     }
     // ---- Retire a class: a read-only preview of what changes, one choice, one explicit confirmation.
     async function openRetirement(dataset, item) {
@@ -1148,6 +1148,8 @@
         }).catch(error => { if (!error.stale) notice(error.message, true); }).finally(() => { grid.refreshing = false; });
     }
     document.addEventListener("visibilitychange", refreshIfIdle); window.addEventListener("focus", refreshIfIdle);
+    function diskCheck() { const box = $("diskNotice"); if (state.session?.user.role !== "admin") { box.hidden = true; return; } fetch("/health", { credentials: "same-origin", cache: "no-store" }).then(response => response.json()).then(body => { const disk = body.disk, gb = bytes => (bytes / 1073741824).toFixed(1); box.hidden = !disk || disk.state === "ok"; if (!box.hidden) box.textContent = `The server's disk is nearly full: ${gb(disk.free_bytes)} GB free. Uploads and server jobs are refused below ${gb(disk.reserve_bytes)} GB.`; }).catch(() => {}); }
+    window.addEventListener("focus", diskCheck);
     window.TatorHostedDashboard = { api, action, notice, errorText, refresh: workspace, refreshCounts, dropRouteParams,
         selectDataset: id => id === $("datasetChoice").value ? Promise.resolve() : switchDataset(id, "replace"),
         showView: view, navigate, loadImages, clearSelection, selectImages, get view() { return state.view; }, get users() { return state.users; }, personLabel,

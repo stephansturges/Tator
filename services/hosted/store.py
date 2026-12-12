@@ -2104,7 +2104,8 @@ class HostedStore(TrancheMixin):
             return dict(con.execute("SELECT * FROM hosted_class_requests WHERE id=?", (request_id,)).fetchone())
         return self._command(actor, operation_id, "request_class", dict(dataset_id=dataset_id,name=name,reason=reason), run)
 
-    def list_class_requests(self, actor: Actor, dataset_id: str | None = None) -> list[dict[str, Any]]:
+    def list_class_requests(self, actor: Actor, dataset_id: str | None = None,
+                            resolved_limit: int | None = None) -> list[dict[str, Any]]:
         with self.read_connection() as con:
             self._actor(con, actor)
             where, args = [], []
@@ -2114,6 +2115,11 @@ class HostedStore(TrancheMixin):
             if dataset_id:
                 where.append("dataset_id=?")
                 args.append(dataset_id)
+            if resolved_limit is not None:
+                # Open requests, plus only the most recently resolved ones.
+                scope = " AND ".join(where) or "1=1"
+                where.append(f"(state='pending' OR id IN (SELECT id FROM hosted_class_requests WHERE {scope} AND state!='pending' ORDER BY reviewed_at DESC,id DESC LIMIT ?))")
+                args = [*args, *args, int(resolved_limit)]
             return [dict(row) for row in con.execute("SELECT * FROM hosted_class_requests" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY created_at,id", args)]
 
     def resolve_class_request(self, actor: Actor, request_id: str, approved: bool, operation_id: str,

@@ -575,7 +575,7 @@ keeps the person's unsaved work so it can be retried.
    jobs to finish or cancel some, then submit again.
 
 ``409 installation_changed``
-   Seen: "Reconnect before saving to this installation." Meaning: the page was
-   opened against a different installation (for example before a restore or a
-   new state directory). Do: reload the page and sign in again; unsaved work
-   on the old page belongs to the old installation.
+   Seen: "Reconnect before saving to this installation." Meaning: the page
+   carries the identity of the installation it was opened against, and the
+   server now runs a different one (for example after a restore or a new state
+   directory). Do: copy anything unsaved, reload the page and sign in again.

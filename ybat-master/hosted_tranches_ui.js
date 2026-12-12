@@ -237,7 +237,12 @@
         const ticket = ++sequence, dataset = app.datasetId;
         // A quiet refresh keeps the members and the selection until the new page arrives,
         // so a click that lands while it is on its way still acts on what is shown.
-        if (!append && !quiet) { members = []; selected.clear(); cursor = null; if (current?.id !== id) filter = "all"; }
+        if (!append && !quiet) {
+            members = []; selected.clear(); cursor = null; if (current?.id !== id) filter = "all";
+            // The cards and selection buttons on screen belong to the page being replaced:
+            // take them away, so a quick click cannot act on a list that is no longer loaded.
+            panel.querySelector("#trancheSelection")?.remove(); panel.querySelector(".tranche-members")?.remove();
+        }
         const params = new URLSearchParams({state: filter, limit: "100"}); if (append && cursor) params.set("cursor", cursor);
         let result;
         try { result = await app.api(`/tranches/${encodeURIComponent(id)}/members?${params}`); }

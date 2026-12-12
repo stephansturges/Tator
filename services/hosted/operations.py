@@ -564,8 +564,12 @@ class HostedOperations:
                 fsync_directory(destination.parent)
 
     def export_canonical(self, actor: Actor, dataset_id: str, destination: str | Path,
-                         operation_id: str, snapshot_id: str | None = None) -> dict[str, Any]:
-        """Receipt identifies an immutable export blob; delivery can be retried."""
+                         operation_id: str, snapshot_id: str | None = None, *, materialize: bool = True) -> dict[str, Any]:
+        """Receipt identifies an immutable export blob; delivery can be retried.
+
+        ``materialize=False`` keeps only the stored export: a caller that
+        serves the download from the store needs no second copy on disk.
+        """
         destination = Path(destination).absolute()
         payload = {"dataset_id": dataset_id, "destination": str(destination), "snapshot_id": snapshot_id}
         result = self._existing(actor, operation_id, "export_canonical", payload)
@@ -581,8 +585,14 @@ class HostedOperations:
             with tempfile.TemporaryDirectory(prefix="export-", dir=self.artifacts.staging) as directory:
                 archive = Path(directory) / "dataset.zip"
                 create_canonical_zip(archive, self._export_entries(manifest), artifacts=self.artifacts)
+                # Hash and store the archive before taking the shared lock: for a
+                # large dataset that takes minutes, and uploads must not wait for
+                # it. Only recording the reference needs the lock; if the stored
+                # copy was collected in between, it is stored again there.
+                reference = self.artifacts.put_file(archive)
                 with self.artifacts.exclusive():
-                    reference = self.artifacts.put_file(archive)
+                    if not self.artifacts.contains(reference):
+                        reference = self.artifacts.put_file(archive)
                     def run(con: sqlite3.Connection) -> dict[str, Any]:
                         export_id = _id("export")
                         con.execute("INSERT INTO hosted_exports VALUES (?,?,?,?,?,?)", (export_id, frozen["snapshot_id"], reference.sha256, reference.size_bytes, actor.user_id, self.store.clock()))
@@ -591,7 +601,8 @@ class HostedOperations:
                         return {"export_id": export_id, "snapshot_id": frozen["snapshot_id"], "dataset_id": dataset_id,
                                 "dataset_revision": manifest["revision"], "image_count": len(manifest["images"]), **reference.as_dict()}
                     result = self.store._command(actor, operation_id, "export_canonical", payload, run, admin=True)
-        self._copy_export(actor, ArtifactRef(result["sha256"], result["size_bytes"]), destination)
+        if materialize:
+            self._copy_export(actor, ArtifactRef(result["sha256"], result["size_bytes"]), destination)
         return {**result, "path": str(destination)}
 
     def _export_entries(self, manifest: dict[str, Any]) -> Iterator[ExportEntry]:

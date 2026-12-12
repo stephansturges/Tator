@@ -509,6 +509,10 @@ def restore_encrypted_backup(
             shutil.rmtree(stage)
 
 
+# Image formats whose bytes are already compressed.
+_STORED_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp", ".avif", ".heic", ".jp2", ".gif"})
+
+
 def create_canonical_zip(destination: str | Path, entries: Iterable[ExportEntry], *,
                          artifacts: ArtifactStore) -> Path:
     """Export an already-frozen canonical snapshot; never enumerate live data.
@@ -539,7 +543,13 @@ def create_canonical_zip(destination: str | Path, entries: Iterable[ExportEntry]
                         digest = reference.sha256 if isinstance(reference, ArtifactRef) else validate_digest(reference)
                         with artifacts.exclusive():
                             source = open_regular(artifacts._path(digest))
-                        with source, archive.open(name, "w", force_zip64=True) as target:
+                        # Photographs are compressed already: deflating them again costs
+                        # minutes on a large dataset and saves nothing.
+                        member = zipfile.ZipInfo(name, date_time=time.localtime()[:6])
+                        member.external_attr = 0o600 << 16
+                        member.compress_type = (zipfile.ZIP_STORED if PurePosixPath(name).suffix.lower() in _STORED_SUFFIXES
+                                                else zipfile.ZIP_DEFLATED)
+                        with source, archive.open(member, "w", force_zip64=True) as target:
                             reader = _HashingReader(source)
                             shutil.copyfileobj(reader, target, length=CHUNK_SIZE)
                             size = reference.size_bytes if isinstance(reference, ArtifactRef) else reader.size

@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from .artifacts import ArtifactError
 from .backup import BackupError, create_encrypted_backup
 from .errors import DomainError
 from .operations import HostedOperations
@@ -89,10 +90,9 @@ def install_operations_api(app, store, auth, artifacts, admin, root):
     def export(dataset_id: str, body: Export, identity=Depends(admin)):
         name = hashlib.sha256((identity.user_id + "\0" + body.operation_id).encode()).hexdigest()
         destination = export_dir / (name + ".zip")
-        result = operations.export_canonical(identity, dataset_id, destination, body.operation_id, body.snapshot_id)
-        # The durable content-addressed artifact serves retries. This additional
-        # materialized download is temporary and is not a second dataset source.
-        destination.unlink(missing_ok=True)
+        # The durable content-addressed artifact serves the download and its
+        # retries, so no second copy of the archive is written.
+        result = operations.export_canonical(identity, dataset_id, destination, body.operation_id, body.snapshot_id, materialize=False)
         return {key: value for key, value in result.items() if key != "path"} | {
             "download_url": f"/api/hosted/exports/{result['export_id']}",
             "filename": operations.export_download_name(identity, result["export_id"])}
@@ -102,11 +102,26 @@ def install_operations_api(app, store, auth, artifacts, admin, root):
         reference = operations.export_reference(identity, export_id)
         # Named after the dataset, its revision and the export date.
         filename = operations.export_download_name(identity, export_id)
+        if not artifacts.contains(reference):
+            raise DomainError("export_file_unavailable", 503, "This export's stored file cannot be read on the server. Prepare the export again.")
         def chunks():
-            with artifacts.open(reference) as stream:
+            # Send while checking, instead of reading the whole archive once
+            # before the first byte. The last piece is held back until the
+            # hash matches, so a damaged archive ends as a failed download,
+            # never as a complete-looking file.
+            digest, held = hashlib.sha256(), b""
+            with artifacts.open(reference, verify=False) as stream:
                 while chunk := stream.read(1024 * 1024):
-                    yield chunk
-        return StreamingResponse(chunks(), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+                    digest.update(chunk)
+                    if held:
+                        yield held
+                    held = chunk
+            if digest.hexdigest() != reference.sha256:
+                raise ArtifactError("Artifact hash or size mismatch.")
+            if held:
+                yield held
+        return StreamingResponse(chunks(), media_type="application/zip", headers={
+            "Content-Disposition": f'attachment; filename="{filename}"', "Content-Length": str(reference.size_bytes)})
 
     @router.post("/images/{image_id}/archive")
     def archive_image(image_id: str, body: ImageArchive, identity=Depends(admin)):

@@ -26,7 +26,7 @@ from typing import BinaryIO, Callable, Iterable, Mapping
 
 from .artifacts import (
     CHUNK_SIZE, ArtifactError, ArtifactRef, ArtifactStore, fsync_directory,
-    hash_stream, open_regular,
+    hash_stream, open_regular, validate_digest,
 )
 
 FORMAT = "tator-hosted-recovery"
@@ -210,13 +210,54 @@ def _output_stage(destination: str | Path) -> tuple[Path, Path, int]:
     return destination, Path(name), fd
 
 
-def _tar_file(archive: tarfile.TarFile, name: str, source: Path, size: int) -> None:
+class _HashingReader:
+    """Read a pinned blob once, hashing what the archive actually receives."""
+
+    def __init__(self, stream: BinaryIO):
+        self.stream, self.digest, self.size = stream, hashlib.sha256(), 0
+
+    def read(self, size: int = -1) -> bytes:
+        chunk = self.stream.read(size)
+        self.digest.update(chunk)
+        self.size += len(chunk)
+        return chunk
+
+    def check(self, expected: ArtifactRef) -> None:
+        if self.stream.read(1) or self.size != expected.size_bytes or self.digest.hexdigest() != expected.sha256:
+            raise BackupError("Artifact hash or size mismatch while writing the archive.")
+
+
+def _tar_file(archive: tarfile.TarFile, name: str, source: Path, size: int,
+              expected: ArtifactRef | None = None) -> None:
     info = tarfile.TarInfo(safe_archive_path(name))
     info.size = size
     info.mode = 0o600
     info.mtime = 0
     with open_regular(source) as stream:
-        archive.addfile(info, stream)
+        if expected is None:
+            archive.addfile(info, stream)
+            return
+        reader = _HashingReader(stream)
+        archive.addfile(info, reader)
+        reader.check(expected)
+
+
+def _link_pin(artifacts: ArtifactStore, reference: ArtifactRef | str, pins: Path) -> ArtifactRef:
+    """Hard-link one stored blob into private pins without reading it.
+
+    Runs under artifacts.exclusive(): O(1) per blob, so writers that need the
+    lock wait for the capture only, not for gigabytes of hashing. The bytes
+    are verified once, outside the lock, while the archive is written; blobs
+    are immutable (0400) and a pin keeps the inode after GC removes the store
+    entry.
+    """
+    digest = reference.sha256 if isinstance(reference, ArtifactRef) else reference
+    target = pins / digest
+    os.link(artifacts._path(digest), target, follow_symlinks=False)
+    size = target.lstat().st_size
+    if isinstance(reference, ArtifactRef) and size != reference.size_bytes:
+        raise ArtifactError("Artifact hash or size mismatch.")
+    return ArtifactRef(digest, size)
 
 
 def create_encrypted_backup(
@@ -234,6 +275,12 @@ def create_encrypted_backup(
     ``references`` MUST enumerate from the supplied captured connection, never
     the live DB. Include registered custom weights/configuration as well as media.
     Writers that introduce/remove references and GC must use artifacts.exclusive.
+
+    The artifact lock covers only the database copy, the reference enumeration
+    and O(1) hard-link pins. The integrity check, hashing and archive writing
+    run after it is released, so uploads and approvals wait seconds rather than
+    the whole backup. SQLite writers never wait: in WAL mode the one-step copy
+    is an ordinary reader.
     """
     age = age or AgeTool()
     age.check_available()  # Fail before creating any plaintext capture.
@@ -244,27 +291,33 @@ def create_encrypted_backup(
         pins = capture_root / "pins"
         pins.mkdir(mode=0o700)
         snapshot = capture_root / "database.sqlite3"
+        pinned: dict[str, ArtifactRef] = {}
         with artifacts.exclusive():
             source_path = Path(database_path).absolute()
             if source_path.is_symlink() or not source_path.is_file():
                 raise BackupError("Backup source must be an existing regular SQLite database.")
             with contextlib.closing(sqlite3.connect(source_path.as_uri() + "?mode=ro", uri=True)) as source:
                 with contextlib.closing(sqlite3.connect(snapshot)) as captured:
-                    source.backup(captured, pages=256)
+                    # One step reads one consistent snapshot. A stepped copy
+                    # restarts whenever another connection commits, which on a
+                    # busy server can keep it (and this lock) going for ever.
+                    source.backup(captured, pages=-1)
                     captured.commit()
-                    _integrity(captured)
                     captured.row_factory = sqlite3.Row
-                    pinned: dict[str, ArtifactRef] = {}
                     for value in references(captured):
                         reference = _reference(value)
-                        ref = artifacts.pin(reference, pins)
-                        previous = pinned.get(ref.sha256)
-                        if previous is not None and previous != ref:
-                            raise BackupError("Conflicting artifact reference sizes.")
-                        pinned[ref.sha256] = ref
-            with open_regular(snapshot) as handle:
-                os.fsync(handle.fileno())
-            fsync_directory(capture_root)
+                        digest = reference.sha256 if isinstance(reference, ArtifactRef) else validate_digest(reference)
+                        previous = pinned.get(digest)
+                        if previous is not None:
+                            if isinstance(reference, ArtifactRef) and reference != previous:
+                                raise BackupError("Conflicting artifact reference sizes.")
+                            continue
+                        pinned[digest] = _link_pin(artifacts, reference, pins)
+        with contextlib.closing(sqlite3.connect(snapshot)) as captured:
+            _integrity(captured)
+        with open_regular(snapshot) as handle:
+            os.fsync(handle.fileno())
+        fsync_directory(capture_root)
         database = _file_ref(snapshot)
         manifest = {
             "format": FORMAT, "version": FORMAT_VERSION, "created_at": time.time(),
@@ -287,7 +340,7 @@ def create_encrypted_backup(
                 archive.addfile(info, io.BytesIO(manifest_bytes))
                 _tar_file(archive, "database.sqlite3", snapshot, database.size_bytes)
                 for ref in pinned.values():
-                    _tar_file(archive, f"artifacts/{ref.sha256}", pins / ref.sha256, ref.size_bytes)
+                    _tar_file(archive, f"artifacts/{ref.sha256}", pins / ref.sha256, ref.size_bytes, ref)
 
         with os.fdopen(fd, "wb") as output:
             fd = -1
@@ -467,7 +520,10 @@ def create_canonical_zip(destination: str | Path, entries: Iterable[ExportEntry]
     names: set[str] = set()
     try:
         with os.fdopen(fd, "wb") as output:
-            with artifacts.exclusive(), zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
+            # The artifact lock is taken per member, only to open the blob; an
+            # open descriptor keeps its bytes even if GC removes the store
+            # entry. Compressing a whole dataset never blocks uploads.
+            with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
                 for entry in entries:
                     name = safe_archive_path(entry.path)
                     if name in names or (entry.artifact is None) == (entry.data is None):
@@ -479,8 +535,16 @@ def create_canonical_zip(destination: str | Path, entries: Iterable[ExportEntry]
                         archive.writestr(name, entry.data)
                     else:
                         assert entry.artifact is not None
-                        with artifacts.open(entry.artifact) as source, archive.open(name, "w", force_zip64=True) as target:
-                            shutil.copyfileobj(source, target, length=CHUNK_SIZE)
+                        reference = entry.artifact
+                        digest = reference.sha256 if isinstance(reference, ArtifactRef) else validate_digest(reference)
+                        with artifacts.exclusive():
+                            source = open_regular(artifacts._path(digest))
+                        with source, archive.open(name, "w", force_zip64=True) as target:
+                            reader = _HashingReader(source)
+                            shutil.copyfileobj(reader, target, length=CHUNK_SIZE)
+                            size = reference.size_bytes if isinstance(reference, ArtifactRef) else reader.size
+                            if reader.size != size or reader.digest.hexdigest() != digest:
+                                raise ArtifactError("Artifact hash or size mismatch.")
             output.flush()
             os.fsync(output.fileno())
         _publish_file(stage, destination)

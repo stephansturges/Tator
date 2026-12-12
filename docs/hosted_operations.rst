@@ -41,9 +41,13 @@ Encrypted full recovery backup
 ``create_encrypted_backup`` uses SQLite's backup operation, then enumerates
 immutable references from that captured database. Both steps and creation of
 hard-link pins occur while holding the artifact reference/GC lock. The lock is
-released before encryption. Removing a subsequently unreferenced store entry
-cannot remove a pinned backup input. Temporary pins are released after success
-or failure.
+released before the integrity check, hashing and encryption, so uploads and
+approvals wait only for the capture (seconds), not for the whole archive. The
+database is copied in one step: one read snapshot, which in WAL mode never
+blocks saves. Every pinned file is hashed once while the archive is written; a
+mismatch fails the backup and nothing is published. Removing a subsequently
+unreferenced store entry cannot remove a pinned backup input. Temporary pins
+are released after success or failure.
 
 The archive contains a versioned manifest, the consistent SQLite database and
 the exact referenced artifacts. File I/O and tar encryption are streamed. The
@@ -115,6 +119,57 @@ a restore drill. Back up the service unit, environment, external model/pricing
 JSON and proxy configuration separately; record how to reinstall the matching
 code and dependencies. Keep secrets in protected storage. A successful download
 alone does not prove recoverability: test decryption and continued work.
+
+Scheduled backups
+-----------------
+
+``deployment/hosted/`` has a daily systemd timer for the backup CLI:
+``tator-hosted-backup.service`` (system installation),
+``tator-hosted-backup-user.service`` (user installation; install it under the
+name ``tator-hosted-backup.service``), ``tator-hosted-backup.timer`` and
+``backup.env.example``. The service runs beside the live server, as the same
+user, at low CPU and disk priority, and does not stop anything. Annotators keep
+working: saves never wait, and uploads and approvals wait only for the short
+capture (the database copy plus one hard link per referenced file).
+
+1. Create a private archive directory, preferably on another disk than the
+   state directory, owned by the service user::
+
+       sudo install -d -o tator -g tator -m 0700 /var/backups/tator
+
+2. Copy ``backup.env.example`` to ``/etc/tator/backup.env`` (``root:tator``,
+   ``0640``) and set the public ``age1...`` recipient, the directory and the
+   number of archives to keep. The private identity stays off the server.
+3. Install and start the timer, then run one backup by hand and read its
+   result::
+
+       sudo install -m 0644 deployment/hosted/tator-hosted-backup.service deployment/hosted/tator-hosted-backup.timer /etc/systemd/system/
+       sudo systemctl daemon-reload
+       sudo systemctl enable --now tator-hosted-backup.timer
+       sudo systemctl start tator-hosted-backup.service
+       journalctl -u tator-hosted-backup.service -n 5
+       systemctl list-timers tator-hosted-backup.timer
+
+   For a user installation use ``~/.config/systemd/user``,
+   ``~/.config/tator/backup.env`` and ``systemctl --user``; keep lingering
+   enabled so the timer runs while nobody is signed in.
+
+Each run writes ``tator-hosted-<UTC time>.age`` with ``--output-dir`` and,
+with ``--keep N``, then removes older ``tator-hosted-*.age`` files in that
+directory so the newest N remain. It removes nothing else, and nothing at all
+when the backup failed. A failed run leaves the unit failed in
+``systemctl --failed``; watch for it. ``Persistent=true`` runs a missed backup
+at the next boot.
+
+Room needed: the capture stages a copy of the database under
+``artifacts/.staging`` on the state disk, and the archive is about the size of
+the database plus the referenced artifacts. A crash during a backup can leave
+a ``backup-*`` directory in ``artifacts/.staging``; it holds only a database
+copy and hard links and may be deleted when no backup is running.
+
+The archive directory is not off-site. Copy archives to separate storage on
+your own schedule, and restore one into an empty directory now and then (see
+below) to prove that they work.
 
 Restore into an empty destination
 ---------------------------------

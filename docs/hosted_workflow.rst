@@ -5,6 +5,7 @@ Use this guide to create a hosted dataset, share annotation work, review it and
 export the approved result. Images and saved annotation versions live on the
 server. Users sign in to the same installation; they do not exchange working
 folders. Existing source files are copied into immutable storage, never edited.
+For a one-screen start, see :doc:`hosted_quickstart`.
 
 .. contents:: On this page
    :local:
@@ -394,7 +395,8 @@ already has polygons opens in polygon mode. To change the class of an existing
 box, click it, then pick the class in the list or press its class key. The
 first ten classes have number keys by default (1-9, then 0), shown beside each
 name in the class list and in the help sheet; a number another shortcut already
-uses (1 runs SAM3 similarity) is left to that shortcut, and keys set in
+uses (1 runs SAM3 similarity) is left to that shortcut, so out of the box the
+first class has no key and the second to tenth use 2-9 and 0. Keys set in
 **Customize keyboard shortcuts** take precedence. Without a selected box, the
 class applies to the next box. Space and → open the next image
 and ← the previous one, only when focus is not on a button, checkbox, link,
@@ -557,7 +559,8 @@ takes work from another person: when someone else is editing, the canvas names
 them when it can (otherwise "someone else") and stays view-only. The tab that
 was taken over says the image continued in another tab of yours; edits made
 there afterwards stay in that tab only. If the editing reservation expires
-while you are signed in, use **Reconnect editing**. When the session ends, the
+while you are signed in, use **Reconnect editing**. A session lasts 12 hours
+from sign-in; activity does not extend it. When the session ends, the
 canvas offers **Sign in again**: it keeps the unsent draft in this tab, opens the
 sign-in page without a leave-page warning and, after you sign in, opens the same
 image again, where the draft is recovered (described below).

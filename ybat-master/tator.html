@@ -166,7 +166,7 @@
                                 </select>
                             </div>
                             <div class="training-field" id="sam3RuntimeField">
-                                <label for="sam3Runtime">SAM 3 runtime<span class="help-icon" title="Choose the checkpoint precision used for interactive point and box masks. Each runtime has an independent embedding cache, so changing this safely preloads the current image again.">?</span></label>
+                                <label for="sam3Runtime">SAM 3 runtime<span class="help-icon" title="Checkpoint precision used for interactive point and box masks. Changing it cancels SAM jobs in progress and, if Preload SAM is on, prepares the current image again.">?</span></label>
                                 <select id="sam3Runtime" name="sam3Runtime" title="BF16 was both fastest and strongest overall on the local 12-object Torch-agreement benchmark.">
                                     <option value="auto" selected>Automatic - BF16 MLX if available</option>
                                     <option value="mlx-bf16">MLX BF16 - Recommended</option>
@@ -180,7 +180,7 @@
                                 <div id="sam3RuntimeHelp" class="training-help">Recommended: BF16 MLX. It was faster than every quantized variant locally. Quantized choices primarily save memory and disk, not time.</div>
                             </div>
                             <div class="training-field training-field--inline">
-                                <label for="samPreload" title="Compute the image embedding while the image loads so the first annotation click is immediate.">Preload SAM</label>
+                                <label for="samPreload" title="When an image opens, compute its SAM embedding in advance so the first SAM click does not wait for it.">Preload SAM</label>
                                 <input type="checkbox" id="samPreload" name="samPreload" checked />
                             </div>
                             <div class="training-field training-field--inline">

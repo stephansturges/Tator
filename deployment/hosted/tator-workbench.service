@@ -2,6 +2,8 @@
 Description=Tator admin workbench (full legacy tools behind the hosted service)
 After=network-online.target
 Wants=network-online.target
+# Keep retrying after a crash (no start-rate limit): journalctl -t tator-workbench.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -13,6 +15,7 @@ Group=tator
 WorkingDirectory=/var/lib/tator-workbench
 Environment=PYTHONPATH=/opt/tator
 Environment=PYTHONUNBUFFERED=1
+SyslogIdentifier=tator-workbench
 Environment=DATASET_ROOT=/var/lib/tator-workbench/uploads/datasets
 Environment=DATASET_LINK_ROOTS=/var/lib/tator-workbench
 Environment=HF_HOME=/var/lib/tator-workbench/model-cache/huggingface

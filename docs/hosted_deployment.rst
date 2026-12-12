@@ -293,6 +293,75 @@ reconciliation.
 Archive through the workspace and reclaim only eligible unused objects through
 its retention checks; never delete source directories to make room for cutover.
 
+Redeploy
+--------
+
+For a server laid out as ``<base>/releases/<name>`` with a ``current`` symlink
+that the units start from, two scripts redeploy a commit from the operator's
+machine. Build the release from tracked files only; the same commit always gives
+the same tarball and a ``sha256sum -c`` manifest beside it::
+
+    deployment/hosted/build_release.sh <commit> ~/tator-releases
+
+Copy `deploy.env.example <../deployment/hosted/deploy.env.example>`_ outside the
+repository and fill in the server, its directories, the units, the health-check
+hostname, required model files and untracked directories copied into each
+release (the SAM3 runtime under ``sam3/``). Then::
+
+    deployment/hosted/deploy.sh --env my-deploy.env --dry-run ~/tator-releases/release-<name>.tar.gz
+    deployment/hosted/deploy.sh --env my-deploy.env ~/tator-releases/release-<name>.tar.gz
+
+``--dry-run`` only reads: disk space for the release and the database backup,
+model files, units, SQLite version of the service interpreter, and whether the
+release is already present and identical. A deploy then uploads the tarball,
+takes an online database backup with the SQLite backup API and checks its
+integrity, unpacks beside the live releases and checks every file against the
+manifest, imports the release once, switches ``current`` with one atomic rename,
+restarts the units in the listed order and checks ``/health``, the workspace page
+at ``/``, ``/workbench`` (303 when signed out) and the workbench socket. Any
+failed check stops the deploy before the switch; failed health checks after the
+switch put ``current`` back and restart the previous release. The last lines
+print the rollback command (``--rollback <previous>``). ``--no-restart`` switches
+without touching the units; ``--restart`` later starts them in order and waits
+for the same checks, without changing the release. ``--verify`` only checks.
+
+The units keep retrying after a crash (``StartLimitIntervalSec=0``) and log with
+the identifiers ``tator-hosted`` and ``tator-workbench`` (``journalctl -t
+tator-hosted``). Journal size is set host-wide in ``journald.conf``.
+
+Apply a pruned selection
+------------------------
+
+A selection computed elsewhere (for example a pruning run with its train, val
+and test lists) is applied with an operator command that matches images by file
+name. The manifest is JSON::
+
+    {"format": "tator-selection-v1", "name": "pruned-2026",
+     "keep":   [{"name": "a.jpg", "split": "train"}, {"name": "b.jpg", "split": "val"}],
+     "remove": [{"name": "c.jpg", "reason": "duplicate of a.jpg"}]}
+
+Run it on the server with the service interpreter. Without ``--apply`` it only
+reads the database and reports matched, missing and ambiguous names, images
+already archived, open in an editor or not confirmed, images not in the
+manifest, capture groups that the new splits would separate, and the split
+counts before and after::
+
+    python -m tools.hosted_apply_selection --state-dir STATE --dataset DATASET_ID --manifest selection.json
+    python -m tools.hosted_apply_selection --state-dir STATE --dataset DATASET_ID --manifest selection.json \
+      --apply --admin ADMIN_USERNAME --backup-dir BACKUPS --report applied.json
+
+``--apply`` takes a database backup first (or accepts ``--backup-file``), then
+archives each removed confirmed image and sets the kept images' splits through
+the store's own archive and split operations, so history events and receipts
+are written as for the web interface. It refuses names that match several
+images (``--ambiguous skip|all`` resolves them, ``--match exact|stem`` changes
+the comparison), missing names (``--allow-missing``), open editors and split
+capture groups. Running it again changes nothing already in place. It is safe
+with the service running or stopped. Archived images can be restored one by one
+from **Export & recovery**, or all together with
+``--undo applied.json --admin ADMIN_USERNAME --backup-dir BACKUPS``, which also
+puts back the previous splits of images nobody changed since.
+
 Paid providers
 --------------
 

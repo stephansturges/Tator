@@ -87,7 +87,7 @@
         if (datasetId) {
             const dataset = await dashboard.api(`/datasets/${datasetId}`);
             if (!current(ticket) || datasetId !== dashboard.datasetId) return;
-            datasetPanel.append(node("h3", dataset.name), node("p", "A dataset export contains confirmed images, labels and captions. Incoming work is excluded."));
+            datasetPanel.append(node("h3", dataset.name), node("p", "A dataset export contains confirmed images, labels and captions. Incoming work is excluded. The server keeps a prepared export for 14 days; after that, prepare it again."));
             action(datasetPanel, "Export confirmed dataset", async () => {
                 dashboard.notice("Preparing the confirmed dataset export…");
                 const result = await dashboard.api(`/datasets/${datasetId}/export`, { method: "POST", body: { operation_id: uid() } });
@@ -105,7 +105,7 @@
                 dialog.close(); await dashboard.refresh(); dashboard.notice("Dataset archived. You can restore it from Export & recovery.");
             });
         }
-        backups.append(node("h3", "Full server recovery backup"), node("p", "This encrypted backup includes accounts, assignments, drafts, confirmed data and registered model files. Keep the private decryption key separately on your computer. A dataset export cannot restore the server."));
+        backups.append(node("h3", "Full server recovery backup"), node("p", "This encrypted backup includes accounts, assignments, drafts, confirmed data and registered model files. Keep the private decryption key separately on your computer. A dataset export cannot restore the server. The server keeps the backup file for 7 days; download it before then."));
         const label = node("label", "Public age encryption recipient"), recipient = node("input"); recipient.placeholder = "age1…"; recipient.autocomplete = "off"; label.append(recipient); backups.append(label);
         action(backups, "Create encrypted recovery backup", async () => {
             if (!/^age1[0-9a-z]{58}$/.test(recipient.value.trim())) throw new Error("Enter the public age recipient from your recovery key. Do not enter its private key.");

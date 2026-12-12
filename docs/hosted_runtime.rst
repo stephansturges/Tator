@@ -935,7 +935,8 @@ lists::
 
 The `model example <../deployment/hosted/models.example.json>`_ holds this task
 together with ``dqe`` and ``pruning`` tasks for the thorough recipe (DINOv3,
-C-RADIO and SAM3). Replace every ``sha256`` and ``size_bytes`` with the real
+C-RADIO and SAM3), a ``clip_training`` task (Train class predictor) with its
+CLIP backbone as a ``clip`` cache input, and a ``yolo_training`` task. Replace every ``sha256`` and ``size_bytes`` with the real
 values (``sha256sum`` and ``stat -c %s``). A directory named in
 ``model_environment`` must contain exactly the listed files: list every file of
 the C-RADIO package, including its Python sources, not only the three the

@@ -5,6 +5,7 @@ Use this guide to create a hosted dataset, share annotation work, review it and
 export the approved result. Images and saved annotation versions live on the
 server. Users sign in to the same installation; they do not exchange working
 folders. Existing source files are copied into immutable storage, never edited.
+For a one-screen start, see :doc:`hosted_quickstart`.
 
 .. contents:: On this page
    :local:

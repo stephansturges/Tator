@@ -137,6 +137,102 @@ Deployment
   <hosted_deployment.rst>`_.
 * A daily backup timer is included.
 
+Second pass
+~~~~~~~~~~~
+
+Later the same day the first pass was gone over again: separate reviewers
+read its changes, the open measurements were taken, and every help text was
+compared with the code it describes.
+
+Corrected:
+
+* **Help texts.** About eighty tooltips and help lines in the hosted dialogs,
+  the labeling panel, the Data Quality Explorer, the pruning and ingestion
+  tabs and the training tabs were corrected or added. Among them: the
+  detection-recipe overlap help had the merge direction backwards; the Data
+  Quality Explorer named a 256-D SAM3 descriptor and a 2,432-D compact recipe
+  where the code produces 768-D and 2,944-D; **Maximum plotted objects**
+  limits the whole analysis and is now called **Maximum analyzed objects**;
+  the RF-DETR resolution help gives the right multiple for each variant and
+  library version; the dilate-crop fallback in Settings says that the server
+  does not use it. They were checked by reading the code, not in a browser.
+* **RF-DETR.** An installed RF-DETR detector failed to load when the inference
+  device was given with an index, such as ``cuda:1``: the library accepts only
+  ``cuda``. The index is selected separately and the plain name is passed.
+* **Selection tool.** An interruption that is not a server refusal (Ctrl-C, a
+  locked database) left the tool's own reservation on one image, and the next
+  run was refused until it expired; it is released now. A run that stopped
+  partway can be undone from its own unfinished report. A backup that cannot
+  be written leaves no partial file behind.
+* **Workbench.** Leaving through **← Admin workspace** after a failed save
+  asks first instead of dropping the last edits.
+* **Canvas.** The state line names the annotator who holds the image instead
+  of the person looking at it. Closed dialogs are out of the Tab order. The
+  page lets go of the annotations of saved images two steps behind and reads
+  them again when one is reopened, so a long sitting no longer grows with
+  every image.
+* **Admin workspace.** Administrators see one line when the disk is nearly
+  full. The review filter lists annotators only. A tool clicked before the
+  session has loaded opens once it has. **Classes & requests** shows the open
+  requests and the fifty most recently resolved ones.
+* **Memory.** A failed thumbnail render no longer leaves its lock behind, and
+  only the 200 most recent failed or cancelled server-job admissions are kept.
+* **Exports.** The prepared archive is moved into the store instead of being
+  written a second time.
+* **Incoming diversity** refuses a confirmed set that is not a table of rows
+  instead of scoring every candidate as new.
+* **Look.** The progress bar animates only while it is shown; the encoder
+  guide and the loading and task-queue notices follow the theme.
+* **Documentation.** New: a `quick start <hosted_quickstart.rst>`_ for the
+  first day of an administrator and the first hour of an annotator, and a
+  `configuration reference <hosted_configuration.rst>`_ with every setting
+  and its default. The operations guide has a troubleshooting section for the
+  server's refusals, the assistance guide says when models load, and the
+  example model configuration holds class predictor and YOLO training tasks.
+
+Measured, with nothing to change:
+
+* A worker's memory stays level. With real SAM1 on an Apple GPU over 120
+  different images (preload, a box and a point on each) the worker held
+  1.6 GB at image 10 and 0.8 GB at images 60 and 120 (the operating system
+  took memory back in between), growing by about 0.2 MB per image at the
+  end; the GPU memory in use stayed at 2.5 GB throughout.
+* The rewritten Incoming diversity code selects the same images as the
+  previous release on 300 random scene cases and 648 random object-aware
+  cases, and as a brute-force reference on 50.
+* Cache identities are the same under six different hash seeds.
+* RF-DETR's training and inference calls match version 1.3.0 of its library
+  when read against that version's source. No RF-DETR run was made.
+* A reading of the first pass for security problems found none; the sign-in
+  return address was tried with nine redirect forms and stays on the site.
+* The Data Quality Explorer's map step does not hang. Timed outside the
+  application with the same settings and import order: the map library took
+  20 s to load, the first map of 288 objects 15 s and a map of 3,000 objects
+  with 2,944-D descriptors 23 s. The library compiles itself on first use.
+  In the first pass the step was tried only inside the workbench on a heavily
+  loaded machine, where it did not finish in ten minutes; that walk was not
+  repeated.
+* A three-minute server run of mixed requests on 600 images showed no growth
+  in the server's own code. It was a light run: about 430 requests, and the
+  thumbnail and tool-status requests had to be left out of it.
+
+Tried and left out:
+
+* Keeping each class's rows in memory during a pruning plan gave identical
+  plans on 25 random cases but was slower, so it was taken out again. The
+  first plan of a large dataset stays slow.
+* Running SAM and Auto Class clicks without saving the image first. The
+  change pauses autosave while a tool runs; it passed the real-SAM check and
+  the tool tests, but not with unsaved edits on the canvas, which is the one
+  case it changes, and what a long wait for a worker means for unsaved edits
+  was not tried.
+* Skipping the hash of installed models at start when their files are
+  unchanged: the hash is taken a second time elsewhere, so a start got only a
+  quarter faster, and the refusal of a changed file was not exercised.
+* A time limit on the Data Quality Explorer's map step with a fall back to
+  PCA: its limit of five minutes would cut real maps short on a large
+  dataset, and the step turned out not to hang (see above).
+
 Updating
 ~~~~~~~~
 
@@ -154,22 +250,27 @@ Updating
 Automated checks run
 ~~~~~~~~~~~~~~~~~~~~
 
-* Hosted test suite: 450 passed, 1 skipped on Python 3.11. Under Python 3.10
-  with the server's library versions the same suite passes apart from timing
-  races in two tests, which were found there and fixed in the tests.
+On the final commit, after the second pass:
+
+* Hosted test suite: 451 passed, 1 skipped on Python 3.11, and the same under
+  Python 3.10 with the server's library versions.
 * Hosted browser tests: 51 passed.
-* An independent review of the canvas, the server internals and the deploy
-  tooling; what it found is fixed in this release.
-* The legacy suites ``test_labeling_panel_layout_contract`` and
-  ``test_dataset_linked_annotation_flows`` pass again (152 and 156); their
-  failures were outdated tests, apart from the workbench delete fixed here.
+* The legacy suites ``test_labeling_panel_layout_contract`` (152),
+  ``test_dataset_linked_annotation_flows`` (156) and ``test_data_ingestion``
+  (91) pass. After the first pass one colour check of the first of these was
+  failing, left behind by the new look; it and two checks that today's help
+  texts had broken are corrected.
+* Two independent reviews, one after each pass, of the canvas, the server
+  internals, the deploy tooling and the selection tool; what they found is
+  fixed in this release.
 
 Known limits
 ~~~~~~~~~~~~
 
 * Workers are still one per person. Twenty active people on two GPUs means
   about ten loaded workers and a reload after each eviction.
-* Every assistance click saves the image first.
+* An assistance click made within two seconds of an edit saves the image
+  first, which adds one request to that click.
 * Class 1 has no default key.
 * Preparing the export of a large dataset takes several minutes in one
   request.
@@ -177,11 +278,28 @@ Known limits
   images in a small run); later plans are fast.
 * Auto Class always proposes a dataset class, also on empty ground.
 * Below 1100 pixels wide the panel still covers part of the image.
-* The admin workspace has no low-disk banner; ``/health`` has the data.
-* RF-DETR training and installing its result remain unverified.
-* In the workbench walk on the development Mac the Data Quality Explorer's
-  map step did not finish, so a workbench pruning run was not completed there;
-  this was not checked on Linux.
+* RF-DETR training and installing its result remain unverified. Its calls
+  were read against library version 1.3.0; ``requirements.txt`` asks for
+  1.8.1 or later, so check which version the server has.
+* The first use of the Data Quality Explorer's map after a start takes about
+  40 s longer than later ones (the map library compiles itself), and much
+  longer on a busy machine. The workbench walk of the first pass did not get
+  past this step, so its pruning run was not completed; neither has been
+  repeated in the application or tried on Linux.
+* In the one small real training run of the class predictor, one of three
+  classes was never recognised on held-out boxes. Class order, crop
+  preparation and class weighting were read and are consistent between
+  training and use; the experiment that would name the cause did not finish.
+* Several people working at once at full size (three annotators on the
+  keyboard, a tab going offline, two tabs on one image, a class retired under
+  an open image) were covered only by the existing browser tests, not by a
+  scripted run on a large dataset.
+* Small inconsistencies found and left as they are: a map neighbor count of 0
+  draws with 50 while the run summary reports all objects; the polygon detail
+  slider works in opposite directions for one box and for a batch; a few
+  status lines in the caption, paid batch and Data Quality dialogs show
+  internal words; the look still has about 45 fixed blue values in the legacy
+  pages.
 
 2026-11-15: class retirement
 ----------------------------

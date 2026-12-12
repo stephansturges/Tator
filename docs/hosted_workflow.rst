@@ -113,8 +113,9 @@ datasets where they have finished every assignment. That progress list does not
 grant access to the submitted pixels or annotations.
 
 While annotating, save and review controls sit in a floating panel at the bottom
-right. On screens at least 1360 pixels wide the image is laid out beside the
-expanded panel, never under it. Use the minus button to minimize the panel to a
+right. On screens at least 1100 pixels wide the image is laid out beside the
+expanded panel, never under it; on narrower tablets the panel floats over the
+image until it is minimized. Use the minus button to minimize the panel to a
 small pill that shows the save status; the choice is kept for the rest of the
 browser tab, including after **Submit & next**. The canvas page fits the window
 under the administrator navigation. Annotation needs a screen at least 768
@@ -358,8 +359,12 @@ from the canvas with a short note, so what you see is what is saved. Repeated
 polygon corners are merged; a polygon needs three distinct corners around an
 area. **Draw polygons (P)** switches to polygon drawing, and an image that
 already has polygons opens in polygon mode. To change the class of an existing
-box, click it, then pick the class in the list or press its class key. Without a
-selected box, the class applies to the next box. Space and → open the next image
+box, click it, then pick the class in the list or press its class key. The
+first ten classes have number keys by default (1-9, then 0), shown beside each
+name in the class list and in the help sheet; a number another shortcut already
+uses (1 runs SAM3 similarity) is left to that shortcut, and keys set in
+**Customize keyboard shortcuts** take precedence. Without a selected box, the
+class applies to the next box. Space and → open the next image
 and ← the previous one, only when focus is not on a button, checkbox, link,
 menu, the annotation panel or a dialog. In the hosted canvas Tab is not an
 image key: it moves between buttons and fields, so every control can be reached
@@ -380,6 +385,13 @@ hosted canvas (⌘ on a Mac instead of Ctrl):
   (administrators). It follows the same checks as the button, so the image must
   be ticked **Annotations checked** or **No objects to label** first.
 * Ctrl+0 fits the image to the canvas again.
+* C (no modifier) ticks or clears **Annotations checked**, so C then Ctrl+Enter
+  finishes an image without the mouse.
+
+Reloading the page with unsaved edits restores them at once and saves them when
+the saved version is unchanged and no other tab of yours holds the image; a
+draft that involves a sent command, or another open tab, keeps the explicit
+**Recover my draft** step.
 
 The mouse wheel zooms by how far it turns, about a quarter per notch, so a
 12-megapixel image reaches its smallest objects in a few notches; Shift + wheel

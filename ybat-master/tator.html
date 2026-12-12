@@ -97,7 +97,7 @@
                             <select name="imageList" data-testid="input.labeling.image_list" id="imageList" size="10" multiple></select>
                             <div id="imageInformation"></div>
                             <div class="training-field training-field--inline annotation-diversity-control">
-                                <label for="showAnnotationDiversityMetric">Show annotation class-balance score<span class="help-icon" title="Client-side annotation heuristic only: compares this image's bboxes to class counts in the currently loaded labels. It does not use pixels, embeddings, Data Quality Explorer analysis, Data Ingestion, or a reference profile.">?</span></label>
+                                <label for="showAnnotationDiversityMetric">Show annotation class-balance score<span class="help-icon" title="Browser-side count heuristic, 0-100. 75% rarity: each class on this image adds log(1+boxes here) weighted by 1/sqrt(1+boxes of that class on other loaded images). 25% variety: distinct classes here divided by the smaller of class count and box count. Classes listed after the score have no boxes elsewhere or are at or below the median class count. Uses only label counts, never pixels or embeddings.">?</span></label>
                                 <input type="checkbox" id="showAnnotationDiversityMetric" />
                             </div>
                             <div id="annotationDiversityMetric" class="annotation-diversity-metric" data-testid="status.annotation.diversity_metric" hidden></div>
@@ -200,7 +200,7 @@
                                 <div class="training-help">Used for region, full-image, and windowed detection runs.</div>
                             </div>
                             <div class="training-field">
-                                <label for="yoloRegionConf">Detector conf<span class="help-icon" title="Runs the selected detector. Lower = more detections, higher = stricter.">?</span></label>
+                                <label for="yoloRegionConf">Detector conf<span class="help-icon" title="Minimum confidence a detection needs to be kept (YOLO conf, RF-DETR threshold). Default 0.25. Lower gives more detections; higher is stricter.">?</span></label>
                                 <input type="number" id="yoloRegionConf" value="0.25" min="0" max="1" step="0.01" />
                                 <div class="training-help">Used for region, full-image, and windowed detection.</div>
                             </div>
@@ -2228,7 +2228,7 @@
                                             </select>
                                         </div>
                                         <div>
-                                            <label for="qwenAgentIou">Dedupe IoU<span class="help-icon" title="IoU threshold used to merge overlapping detections within the same class. Higher merges more aggressively; lower preserves more overlaps.">?</span></label>
+                                            <label for="qwenAgentIou">Dedupe IoU<span class="help-icon" title="Two detections of the same class merge when their IoU is at or above this value. Lower merges more aggressively; higher keeps more overlapping boxes. Default 0.75.">?</span></label>
                                             <input type="number" id="qwenAgentIou" min="0" max="1" step="0.05" value="0.75" />
                                         </div>
                                         <div>

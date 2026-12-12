@@ -97,7 +97,7 @@
                             <select name="imageList" data-testid="input.labeling.image_list" id="imageList" size="10" multiple></select>
                             <div id="imageInformation"></div>
                             <div class="training-field training-field--inline annotation-diversity-control">
-                                <label for="showAnnotationDiversityMetric">Show annotation class-balance score<span class="help-icon" title="Client-side annotation heuristic only: compares this image's bboxes to class counts in the currently loaded labels. It does not use pixels, embeddings, Data Quality Explorer analysis, Data Ingestion, or a reference profile.">?</span></label>
+                                <label for="showAnnotationDiversityMetric">Show annotation class-balance score<span class="help-icon" title="Browser-side count heuristic, 0-100. 75% rarity: each class on this image adds log(1+boxes here) weighted by 1/sqrt(1+boxes of that class on other loaded images). 25% variety: distinct classes here divided by the smaller of class count and box count. Classes listed after the score have no boxes elsewhere or are at or below the median class count. Uses only label counts, never pixels or embeddings.">?</span></label>
                                 <input type="checkbox" id="showAnnotationDiversityMetric" />
                             </div>
                             <div id="annotationDiversityMetric" class="annotation-diversity-metric" data-testid="status.annotation.diversity_metric" hidden></div>

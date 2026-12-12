@@ -664,13 +664,24 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
     def image_record(image_id: str, include_review: bool = False, identity: Actor = Depends(actor)):
         return store.image(identity, image_id, include_review=include_review)
 
+    def image_file_unavailable() -> DomainError:
+        return DomainError("image_file_unavailable", 503,
+            "This image's stored file cannot be read on the server. Tell an administrator; nothing was changed.")
+
     @app.get("/api/hosted/images/{image_id}/media")
     def media(image_id: str, identity: Actor = Depends(actor)):
         # Authorize by membership before resolving a content digest. Never expose
         # the artifact directory through a static-file mount.
         record = {"media_hash": store.image_media_hash(identity, image_id)}
-        view = media_store.resolve(record["media_hash"])
+        try:
+            view = media_store.resolve(record["media_hash"])
+        except OSError as error:
+            raise image_file_unavailable() from error
         reference = media_store.reference(view)
+        # Answer with a sentence before any byte is sent, not with a reply
+        # that breaks off, when the stored file is gone.
+        if not artifacts.contains(reference):
+            raise image_file_unavailable()
         def chunks():
             with artifacts.open(reference) as source:
                 while chunk := source.read(1024 * 1024):
@@ -692,7 +703,11 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         request.state.private_cacheable_response = True
         if tag in request.headers.get("if-none-match", ""):
             return Response(status_code=304, headers=headers)
-        return FileResponse(thumbnails.get(record["media_hash"], size), media_type="image/jpeg", headers=headers)
+        try:
+            path = thumbnails.get(record["media_hash"], size)
+        except OSError as error:
+            raise image_file_unavailable() from error
+        return FileResponse(path, media_type="image/jpeg", headers=headers)
 
     @app.get("/api/hosted/images/{image_id}/original")
     def original_media(image_id: str, identity: Actor = Depends(actor)):

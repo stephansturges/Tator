@@ -14,6 +14,22 @@ the image, ownership generation, annotation version, editor lease, session and
 installation before admission and again before delivering a result. Human
 annotation changes still pass through the ordinary versioned save operation.
 
+When models load
+----------------
+
+Each person who uses assistance gets one private worker. It holds one SAM
+network and, when the dataset has one, the class predictor; a dataset's
+detector is one more worker. When a SAM model is configured, showing an image
+in the canvas starts a SAM preload, so the worker loads when the first image is shown, not at the first
+box. By default at most five workers per GPU are loaded at once
+(``runtime.max_workers``). A request that needs a new worker makes room by
+unloading the least recently used idle one; when every loaded worker is busy,
+the request waits in its queue until one is free.
+An idle worker unloads after 15 minutes (``runtime.idle_seconds``) and loads
+again when its owner next shows an image. Qwen loads in the same worker on
+first use. See `Hosted inference runtime <hosted_runtime.rst>`_ for these
+settings.
+
 Private trained classifier
 --------------------------
 

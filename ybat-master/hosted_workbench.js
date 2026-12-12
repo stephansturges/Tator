@@ -14,6 +14,15 @@
     const back = el("a", {textContent: "← Admin workspace"});
     const syncBack = () => { back.href = barDataset ? `/?${new URLSearchParams({dataset: barDataset})}` : "/"; };
     syncBack();
+    // Label edits autosave every second and a half; leaving through the bar saves
+    // the last ones first (for at most five seconds), so switching datasets keeps them.
+    back.addEventListener("click", async (event) => {
+        const save = window.TatorLegacyWorkbench?.saveNow;
+        if (!save || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        await Promise.race([Promise.resolve().then(save).catch(() => false), new Promise((resolve) => setTimeout(resolve, 5000))]);
+        location.assign(back.href);
+    });
     const dataButton = el("button", {type: "button", id: "hostedWorkbenchDataButton", textContent: "Hosted data"});
     const note = el("span", {id: "hostedWorkbenchNote", textContent: "Full Tator tools on this server. Edits stay in the workbench until you apply them to a hosted dataset."});
     const copyInfo = el("span", {id: "hostedWorkbenchCopy"}); copyInfo.setAttribute("role", "status");
@@ -23,6 +32,13 @@
     document.body.classList.add("hosted-workbench");
     const fitBar = () => document.documentElement.style.setProperty("--hosted-wb-bar", `${bar.offsetHeight}px`);
     fitBar(); if (window.ResizeObserver) new ResizeObserver(fitBar).observe(bar);
+
+    // The legacy page's .modal overlays are only made transparent when closed;
+    // keep closed ones inert so the Tab key never stops on their hidden buttons.
+    for (const modal of document.querySelectorAll(".modal")) {
+        const sync = () => { modal.inert = !modal.classList.contains("visible"); };
+        sync(); new MutationObserver(sync).observe(modal, {attributes: true, attributeFilter: ["class"]});
+    }
 
     // Keep the active tab in the address so a reload returns to it.
     document.addEventListener("click", (event) => {
@@ -105,6 +121,8 @@
         el("div", {className: "hosted-wb-actions"}, close));
     document.body.append(dialog);
     close.addEventListener("click", () => dialog.close());
+    // The legacy page's keyboard shortcuts can swallow Escape; close the dialog anyway.
+    dialog.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.stopPropagation(); dialog.close(); } });
     dataButton.addEventListener("click", () => { dialog.showModal(); review.hidden = true; loadDatasets().catch(showError(copyStatus)); });
 
     // The picker only chooses what the dialog lists; the bar and its link keep
@@ -455,8 +473,18 @@
         "promptHelperDatasetSelect", "datasetGlossaryDataset", "segBuilderDatasetSelect"];
     const pickedHere = new Set();
     let fallbackDataset = "";
+    // Copies replaced by a newer copy of the same hosted dataset are left out of
+    // these lists, unless open or chosen; Dataset Management still lists them.
+    const olderCopies = new Set(Array.isArray(boot.older_copies) ? boot.older_copies : []);
+    function hideOlderCopies(select, keep) {
+        for (const option of select.options) {
+            const hide = olderCopies.has(option.value) && option.value !== keep && option.value !== select.value;
+            if (option.hidden !== hide) option.hidden = hide;
+        }
+    }
     function syncPickers() {
         const open = window.TatorLegacyWorkbench?.openedDataset?.() || "";
+        for (const id of PICKERS) { const select = document.getElementById(id); if (select) hideOlderCopies(select, open); }
         const target = open && !["transient", "review"].includes(open) ? open : fallbackDataset;
         if (!target) return;
         for (const id of PICKERS) {
@@ -469,6 +497,10 @@
     function followPickers(datasetId) {
         if (fallbackDataset === datasetId) return;
         fallbackDataset = datasetId;
+        watchPickers();
+    }
+    if (olderCopies.size) pageLoaded.then(watchPickers);
+    function watchPickers() {
         for (const id of PICKERS) {
             const select = document.getElementById(id);
             if (!select || select.dataset.hostedFollow) continue;

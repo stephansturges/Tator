@@ -159,7 +159,10 @@ it does not silently retrain or replace its weights.
 
 Descriptor cache keys bind source pixels, crop geometry where applicable,
 encoder/preprocessing identity, SALAD weights and numerical implementation.
-Fitted size corrections are reused only with their recorded identity. Native
+The numerical implementation is identified by a digest of its compiled code
+that is the same in every process and after a restart, so descriptor caches,
+crop-head reuse and SALAD profile reuse survive restarts. Caches written by
+earlier versions were keyed differently and are computed again once. Fitted size corrections are reused only with their recorded identity. Native
 size/occupancy checks remain separate from correcting embedding size bias.
 
 The optional C-RADIO SALAD RMS input policy scales each patch before the learned

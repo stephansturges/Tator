@@ -15,6 +15,8 @@ from pathlib import Path, PurePosixPath
 import re
 import sqlite3
 import stat
+import threading
+import time
 from typing import Any
 
 from .artifacts import ArtifactStore, open_regular
@@ -471,6 +473,15 @@ def run_report(plan: dict, run_id: str, mode: str, created_at: float) -> dict:
 
 # Plan-derived counts of finished runs never change; read each plan once.
 _PLAN_COUNTS: dict[str, dict] = {}
+# One reader at a time. The plan of a large import is tens of megabytes, so a
+# request that arrives while the start-up warm-up reads it waits for that
+# result instead of reading the plan a second time.
+_PLAN_LOCK = threading.Lock()
+# What a finished run left in its dataset (images, approvals, conflicts). Only
+# a later baseline confirmation by an operator changes these, so they are
+# counted at most once a minute per database and run.
+_RUN_COUNTS: dict[tuple[str, str], tuple[float, tuple]] = {}
+_RUN_COUNTS_SECONDS = 60.0
 
 
 def _plan_counts(con, run_id: str) -> dict:
@@ -502,6 +513,43 @@ def _confirmed_by_run(con, actor_id: str, run_id: str) -> int:
                        "AND substr(operation_id,-8)='-approve'", (actor_id, run_id + "-", run_id + ".")).fetchone()[0]
 
 
+def _finished_plan_counts(con, run_id: str, complete: bool) -> dict:
+    counts = _PLAN_COUNTS.get(run_id)
+    if counts is None:
+        with _PLAN_LOCK:
+            counts = _PLAN_COUNTS.get(run_id)
+            if counts is None:
+                counts = _plan_counts(con, run_id)
+                if complete:
+                    _PLAN_COUNTS[run_id] = counts
+    return counts
+
+
+def warm_import_reports(store: HostedStore) -> threading.Thread:
+    """Read the plans of finished imports once, away from any request.
+
+    Deriving the counts of a large import takes seconds. Without this the first
+    administrator to open such a dataset after a restart waits for it.
+    """
+    def work() -> None:
+        try:
+            with store.read_connection() as con:
+                if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hosted_migration_runs'").fetchone():
+                    return
+                runs = [row[0] for row in con.execute("SELECT id FROM hosted_migration_runs WHERE state='complete'")]
+            for run_id in runs:
+                # One short-lived snapshot per plan, so no reader stays open
+                # across all of them.
+                with store.read_connection() as con:
+                    _finished_plan_counts(con, run_id, True)
+        except (sqlite3.Error, OSError):
+            return  # a request derives the counts itself
+
+    thread = threading.Thread(target=work, name="tator-import-report-warmup", daemon=True)
+    thread.start()
+    return thread
+
+
 def import_reports(store: HostedStore, dataset: dict) -> list[dict]:
     """Import reports for one dataset, newest first; read-only.
 
@@ -509,7 +557,8 @@ def import_reports(store: HostedStore, dataset: dict) -> list[dict]:
     settings. For older imports the report is derived from the run, item,
     receipt and conflict records; counts an older plan did not record are null.
     ``confirmed`` always counts approvals made under the run's own operation
-    IDs, so a later baseline confirmation step is included.
+    IDs, so a later baseline confirmation step is included. For a finished run
+    these counts are read again at most once a minute.
     """
     settings = dataset.get("settings") or {}
     reports = {item["run_id"]: dict(item) for item in settings.get("import_reports", [])
@@ -522,19 +571,28 @@ def import_reports(store: HostedStore, dataset: dict) -> list[dict]:
         for run in runs:
             report = reports.get(run["id"])
             try:
-                images = con.execute("SELECT COUNT(*) FROM hosted_migration_items WHERE run_id=?", (run["id"],)).fetchone()[0]
-                confirmed = _confirmed_by_run(con, run["actor_id"], run["id"])
-                if report is None:
-                    counts = _PLAN_COUNTS.get(run["id"]) or _plan_counts(con, run["id"])
-                    if run["state"] == "complete":
-                        _PLAN_COUNTS[run["id"]] = counts
-                    start = con.execute("SELECT created_at FROM hosted_receipts WHERE actor_id=? AND operation_id=?",
-                                        (run["actor_id"], run["id"] + "-start")).fetchone()
-                    conflicts = con.execute(
-                        "SELECT COUNT(*) FROM hosted_import_conflicts c JOIN hosted_images i ON i.id=c.image_id "
-                        "WHERE i.dataset_id=? AND json_extract(c.annotations_json,'$.migration.run_id')=?",
-                        (dataset["id"], run["id"])).fetchone()[0]
-                    report = {"run_id": run["id"], "source": counts["source"], "created_at": start[0] if start else None,
+                complete, derived = run["state"] == "complete", report is None
+                key = (str(store.path), run["id"])
+                cached = _RUN_COUNTS.get(key) if complete else None
+                if cached and cached[0] > time.monotonic() and (cached[1][4] or not derived):
+                    images, confirmed, conflicts, started, _derived = cached[1]
+                else:
+                    images = con.execute("SELECT COUNT(*) FROM hosted_migration_items WHERE run_id=?", (run["id"],)).fetchone()[0]
+                    confirmed = _confirmed_by_run(con, run["actor_id"], run["id"])
+                    conflicts = started = None
+                    if derived:
+                        start = con.execute("SELECT created_at FROM hosted_receipts WHERE actor_id=? AND operation_id=?",
+                                            (run["actor_id"], run["id"] + "-start")).fetchone()
+                        started = start[0] if start else None
+                        conflicts = con.execute(
+                            "SELECT COUNT(*) FROM hosted_import_conflicts c JOIN hosted_images i ON i.id=c.image_id "
+                            "WHERE i.dataset_id=? AND json_extract(c.annotations_json,'$.migration.run_id')=?",
+                            (dataset["id"], run["id"])).fetchone()[0]
+                    if complete:
+                        _RUN_COUNTS[key] = (time.monotonic() + _RUN_COUNTS_SECONDS, (images, confirmed, conflicts, started, derived))
+                if derived:
+                    counts = _finished_plan_counts(con, run["id"], complete)
+                    report = {"run_id": run["id"], "source": counts["source"], "created_at": started,
                               "format": counts["format"], "mode": run["mode"], "derived": True,
                               "without_label_file": counts["without_label_file"], "clipped_rows": counts["clipped_rows"],
                               "dropped_rows": counts["dropped_rows"], "duplicate_rows": counts["duplicate_rows"],

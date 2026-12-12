@@ -42,7 +42,7 @@ from services.hosted.workbench import PREFIX as WORKBENCH_PREFIX, UPLOAD_LIMIT a
 from services.hosted.types import Actor, MutationContext
 from services.hosted.preconditions import ImagePrecondition, precondition_payload
 from services.hosted.media import HostedMedia, inspect_media
-from services.hosted.migration import import_reports
+from services.hosted.migration import import_reports, warm_import_reports
 from services.hosted.thumbnails import DEFAULT_THUMBNAIL_SIZE, THUMBNAIL_SIZES, Thumbnails
 from services.hosted.static_assets import PublicStaticAssets
 
@@ -430,6 +430,10 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         # provenance, so only administrators see them.
         record["import_reports"] = import_reports(store, record) if identity.role == "admin" else []
         return record
+
+    # A dataset imported before reports were stored derives its report from the
+    # stored plan. Read those plans now, not inside the first request.
+    warm_import_reports(store)
 
     @app.post("/api/hosted/datasets/{dataset_id}/guidance")
     def dataset_guidance(dataset_id: str, body: DatasetGuidance, identity: Actor = Depends(admin)):

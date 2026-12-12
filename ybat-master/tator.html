@@ -97,7 +97,7 @@
                             <select name="imageList" data-testid="input.labeling.image_list" id="imageList" size="10" multiple></select>
                             <div id="imageInformation"></div>
                             <div class="training-field training-field--inline annotation-diversity-control">
-                                <label for="showAnnotationDiversityMetric">Show annotation class-balance score<span class="help-icon" title="Browser-side count heuristic, 0-100. 75% rarity: each class on this image adds log(1+boxes here) weighted by 1/sqrt(1+boxes of that class on other loaded images). 25% variety: distinct classes here divided by the smaller of class count and box count. Classes listed after the score have no boxes elsewhere or are at or below the median class count. Uses only label counts, never pixels or embeddings.">?</span></label>
+                                <label for="showAnnotationDiversityMetric">Show annotation class-balance score<span class="help-icon" title="Browser-side count heuristic, 0-100. 75% rarity: each class on this image adds log(1+boxes here) weighted by 1/sqrt(1+boxes of that class on other loaded images). 25% variety: distinct classes here divided by the smaller of class count and box count. Classes listed after the score have no boxes elsewhere or are at or below the median class count. It counts labels only: it does not use pixels, embeddings, Data Quality Explorer analysis, Data Ingestion, or a reference profile.">?</span></label>
                                 <input type="checkbox" id="showAnnotationDiversityMetric" />
                             </div>
                             <div id="annotationDiversityMetric" class="annotation-diversity-metric" data-testid="status.annotation.diversity_metric" hidden></div>
@@ -1076,12 +1076,12 @@
                                     </div>
                                     <div class="sam3-text-grid">
                                         <div class="sam3-text-field">
-                                            <label for="sam3Threshold" title="Detections scoring below this are dropped, 0 to 1 (default 0.5). Higher keeps fewer, surer results.">Score threshold</label>
-                                            <input type="number" id="sam3Threshold" step="0.05" min="0" max="1" value="0.5" />
+                                            <label for="sam3Threshold">Score threshold</label>
+                                            <input type="number" id="sam3Threshold" step="0.05" min="0" max="1" value="0.5" title="Detections scoring below this are dropped, 0 to 1 (default 0.5). Higher keeps fewer, surer results." />
                                         </div>
                                         <div class="sam3-text-field">
-                                            <label for="sam3MaskThreshold" title="Pixel probability cut-off that turns each predicted mask into a shape, 0 to 1 (default 0.5). Higher gives tighter masks.">Mask threshold</label>
-                                            <input type="number" id="sam3MaskThreshold" step="0.05" min="0" max="1" value="0.5" />
+                                            <label for="sam3MaskThreshold">Mask threshold</label>
+                                            <input type="number" id="sam3MaskThreshold" step="0.05" min="0" max="1" value="0.5" title="Pixel probability cut-off that turns each predicted mask into a shape, 0 to 1 (default 0.5). Higher gives tighter masks." />
                                         </div>
                                         <div class="sam3-text-field">
                                             <label for="sam3MaxResults">Max results<span class="help-icon" title="Full-image mode returns at most this many detections. Windowed mode searches each tile broadly, fuses duplicates, then applies this as the final full-image cap.">?</span></label>

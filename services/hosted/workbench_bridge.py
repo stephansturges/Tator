@@ -405,6 +405,40 @@ class WorkbenchBridge:
             return None
         return next((entry for entry in listed if isinstance(entry, dict) and entry.get("id") == legacy_id), None) if isinstance(listed, list) else None
 
+    @staticmethod
+    def _await_inventory(client, timeout=60.0):
+        """Let the workbench library finish re-reading its storage after a registration.
+
+        Until it has, opening the new copy answers 409 library_inventory_not_ready
+        and the page retries; reading the summary starts that refresh. A slow
+        refresh only delays the copy; the page still retries on its own.
+        """
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                summary = client.get("/storage/library/summary").json()
+            except (httpx.HTTPError, ValueError):
+                return
+            if not isinstance(summary, dict) or not summary.get("inventory_pending"):
+                return
+            time.sleep(0.5)
+
+    def superseded_copy_ids(self) -> list[str]:
+        """Workbench dataset IDs of copies that have a newer copy of the same hosted dataset.
+
+        The workbench page hides these in its dataset lists; they stay in Dataset
+        Management (to delete) and under Hosted data (to review their edits).
+        """
+        with self.store.read_connection() as con:
+            rows = con.execute("SELECT * FROM hosted_workbench_bridges ORDER BY dataset_id, created_at DESC").fetchall()
+        newest, older = set(), []
+        for row in rows:
+            if row["dataset_id"] in newest:
+                older.append(row["legacy_dataset_id"])
+            elif self._present(row):
+                newest.add(row["dataset_id"])
+        return older
+
     def _export(self, job, actor, dataset_id):
         bridge_id = "wb_" + uuid.uuid4().hex[:16]
         snapshot = self.store.create_snapshot(actor, dataset_id, "workbench-" + bridge_id, "Admin workbench copy")
@@ -477,6 +511,8 @@ class WorkbenchBridge:
                     entry = self._registered(client, legacy_id)
                     if entry is None:
                         time.sleep(5)
+                if entry is not None:
+                    self._await_inventory(client)
         except httpx.HTTPError:
             entry = None
         registry = entry.get("registry_root") if entry else None

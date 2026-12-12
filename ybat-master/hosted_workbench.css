@@ -57,3 +57,10 @@ html.theme-pipboy .hosted-wb-status[data-tone=ok]{color:var(--pip-green-strong)}
 /* Datasets tab: the details under each dataset wrap below its buttons instead of running off the card. */
 body.hosted-workbench #tabDatasets .training-history-item{flex-wrap:wrap}
 body.hosted-workbench #tabDatasets .training-history-item > .training-help{flex:1 1 100%;min-width:0;overflow-wrap:anywhere}
+/* Datasets tab: a dataset's action buttons wrap inside its card at 1280 px instead of running off it. */
+body.hosted-workbench #tabDatasets :is(.training-history-row,.training-history-actions){flex-wrap:wrap;min-width:0}
+/* Dark theme: the caption alternates box kept its light background (legacy dark palette, as on the hosted canvas). */
+html.theme-dark body.hosted-workbench .qwen-caption-alternates{background:#20262a;border-color:#3a444b;color:#dce5df}
+html.theme-dark body.hosted-workbench .qwen-caption-alternates__item{background:#242b30;border-color:#3a444b;color:#dce5df}
+html.theme-dark body.hosted-workbench .qwen-caption-alternates__item.is-selected{background:#1d3149;border-color:#2f7dd3}
+html.theme-dark body.hosted-workbench .qwen-caption-alternates :is(.qwen-caption-alternates__meta,.training-help){color:#aab6ae}

@@ -121,6 +121,18 @@ def main() -> int:
             message = read_message(sys.stdin.buffer)
             if message.get("command") == "close":
                 return 0
+            if message.get("command") == "reconfigure":
+                # Settings that need no new weights change in place; anything
+                # else is refused and the supervisor starts a fresh worker.
+                reconfigure = getattr(adapter, "reconfigure", None)
+                try:
+                    applied = bool(callable(reconfigure) and reconfigure(message["config"]))
+                except Exception:
+                    import traceback
+                    traceback.print_exc(file=sys.stderr)
+                    applied = False
+                protocol.write(encode_message({"id": message["id"], "ok": True, "applied": applied}))
+                continue
             if message.get("command") != "execute":
                 raise ValueError("worker_command_invalid")
             try:

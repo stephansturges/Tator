@@ -128,15 +128,31 @@ def _stabilize_bbox_mask(mask, box):
     return result
 
 
+# Image-dependent attributes of SAM1 ``SamPredictor`` and the native SAM3
+# interactive predictor. Swapping them lets one network serve several slots.
+_PREDICTOR_IMAGE_STATE = ("features", "interm_features", "original_size", "input_size", "is_image_set",
+                          "_features", "_orig_hw", "_is_image_set", "_is_batch")
+
+
 class UserToolAdapter:
+    _shared = None  # (predictor, network) shared by every non-MLX slot
+    _active_slot = None  # slot whose features the shared predictor holds
+
     def __init__(self, *, config, device):
         self.config, self.device = config, device
         self.capacity = config["capacity"]
         self.slots = OrderedDict()
+        self._shared = None
+        self._active_slot = None
         # Without an installed SAM model the worker still hosts the class
         # predictor and Qwen; SAM operations then fail with a clear code.
         if config["model"] is not None:
-            self.slots["current"] = {"backend": _build_sam(config["model"], device), "key": None}
+            backend = _build_sam(config["model"], device)
+            if config["model"].get("backend") != "mlx":
+                # One network per worker. The previous/next slots keep only
+                # their image features (a few MiB), never another weight copy.
+                self._shared = backend
+            self.slots["current"] = {"name": "current", "backend": backend, "key": None, "state": None}
         self.classifier = None
         self.sam3_prompts = None
         self.qwen = None
@@ -182,9 +198,50 @@ class UserToolAdapter:
                     model_path=current.model_path, runtime_notice=current.runtime_notice)
                 backend = (predictor, current.model)
             else:
-                backend = _build_sam(self.config["model"], self.device)
-            self.slots[name] = {"backend": backend, "key": None}
+                backend = self._shared
+            self.slots[name] = {"name": name, "backend": backend, "key": None, "state": None}
         return self.slots[name]
+
+    def reconfigure(self, config):
+        """Keep the loaded SAM network when only dataset-level settings change.
+
+        Opening another dataset or editing class links changes the classifier
+        bindings, Qwen guidance or SAM3 recipes; none needs new SAM weights.
+        """
+        if any(config.get(key) != self.config.get(key) for key in ("actor_id", "media_root", "model", "capacity")):
+            return False
+        if config.get("classifier") != self.config.get("classifier"):
+            if self.classifier is not None:
+                self.classifier.close()
+                self.classifier = None
+            if config.get("classifier"):
+                from services.hosted.assistance_adapters import ClassifierRuntime
+                self.classifier = ClassifierRuntime(config["classifier"], self.device)
+        if config.get("qwen") != self.config.get("qwen") and self.qwen is not None:
+            self.qwen.close()
+            self.qwen = None  # Created again on first use with the new settings.
+        if config.get("sam3_recipes") != self.config.get("sam3_recipes") and self.sam3_chain is not None:
+            self.sam3_chain.close()
+            self.sam3_chain = None
+        self.config = config
+        return True
+
+    def _set_image(self, slot, array, key):
+        predictor = slot["backend"][0]
+        predictor.set_image(array)
+        slot["key"] = key
+        if slot["backend"] is self._shared:
+            slot["state"] = {name: getattr(predictor, name) for name in _PREDICTOR_IMAGE_STATE if hasattr(predictor, name)}
+            self._active_slot = slot["name"]
+            # Another slot never keeps a reference to these features.
+
+    def _use(self, slot):
+        """Point the shared predictor at this slot's cached image features."""
+        if slot["backend"] is self._shared and self._active_slot != slot["name"] and slot["state"]:
+            for name, value in slot["state"].items():
+                setattr(slot["backend"][0], name, value)
+            self._active_slot = slot["name"]
+        return slot["backend"][0]
 
     def execute(self, operation, payload, context):
         model = self.config["model"] or {}
@@ -238,6 +295,13 @@ class UserToolAdapter:
                 if self.sam3_chain is None:
                     from services.hosted.sam3_chain import Sam3ChainRuntime
                     self.sam3_chain = Sam3ChainRuntime(self.config["sam3_recipes"], self.device)
+                    sam = self.config["model"] or {}
+                    if self._shared is not None and sam.get("kind") == "sam3":
+                        # A recipe built on the user's own SAM3 model uses the
+                        # network already loaded here instead of a second copy.
+                        from services.hosted.assistance_adapters import Sam3PromptRuntime
+                        identity = hashlib.sha256(json.dumps(sam, sort_keys=True).encode()).hexdigest()
+                        self.sam3_chain.sams[identity] = (self._shared[0], self._shared[1], Sam3PromptRuntime(self._shared[1], self.device))
                 result = self.sam3_chain.execute(image, payload, context)
                 result["image_token"] = token
                 return result
@@ -251,9 +315,8 @@ class UserToolAdapter:
                         # differs from a navigation preload, so reset the cache
                         # identity instead of claiming it remains the full frame.
                         current = self._slot("current")
-                        current["backend"][0].set_image(np.ascontiguousarray(source))
-                        current["key"] = None
-                        return current["backend"][0].predict(**options)
+                        self._set_image(current, np.ascontiguousarray(source), None)
+                        return self._use(current).predict(**options)
                     self.qwen = QwenRuntime(self.config["qwen"], self.config["qwen"]["device"], sam_predict=sam_predict)
                 request_payload = dict(payload)
                 if operation == "qwen_caption_case":
@@ -295,9 +358,14 @@ class UserToolAdapter:
                 return {**self._classify(image, bbox), "bbox": _xyxy_to_yolo_norm_list(image.width, image.height, *bbox),
                         "uuid": payload.get("uuid"), "image_token": token}
             if operation == "sam_preload":
-                if slot["key"] != key:
-                    slot["backend"][0].set_image(np.ascontiguousarray(image))
-                    slot["key"] = key
+                cached = next((other for other in self.slots.values() if other["key"] == key and other["state"]), None)
+                if slot["key"] != key and cached is not None and slot["backend"] is self._shared:
+                    # Stepping to the preloaded next image: reuse its features.
+                    slot["state"], slot["key"] = cached["state"], key
+                    if self._active_slot == slot["name"]:
+                        self._active_slot = None
+                elif slot["key"] != key:
+                    self._set_image(slot, np.ascontiguousarray(image), key)
                 return {"status": "ready", "token": token, "image_token": token, "width": image.width, "height": image.height,
                         "backend": self.config["model"]["kind"], "device": self.device}
             options = {"multimask_output": False}
@@ -319,11 +387,9 @@ class UserToolAdapter:
             # Every request revalidates bytes; cache lookup never authorizes
             # access. Invalid prompts cannot displace an active cached image.
             slot = next((slot for slot in self.slots.values() if slot["key"] == key), self._slot("current"))
-            predictor = slot["backend"][0]
             if slot["key"] != key:
-                predictor.set_image(np.ascontiguousarray(image))
-                slot["key"] = key
-            masks, _, _ = predictor.predict(**options)
+                self._set_image(slot, np.ascontiguousarray(image), key)
+            masks, _, _ = self._use(slot).predict(**options)
             mask = (np.asarray(masks[0]) > 0).astype(np.uint8)
             if mask.shape != (image.height, image.width):
                 raise ValueError("hosted_sam_mask_shape_invalid")
@@ -356,6 +422,7 @@ class UserToolAdapter:
             self.sam3_prompts.close()
             self.sam3_prompts = None
         self.slots.clear()
+        self._shared = self._active_slot = None
         if self.classifier is not None:
             self.classifier.close()
             self.classifier = None
@@ -471,6 +538,22 @@ class DatasetPipelineAdapter:
     def __init__(self, *, config, device):
         self.config, self.device = config, device
         self.detector = self.edr = None
+
+    def reconfigure(self, config):
+        """A class-link or label edit keeps the loaded detector weights."""
+        if config.get("dataset_id") != self.config.get("dataset_id"):
+            return False
+        if self.detector is not None:
+            if (config.get("detector") or {}).get("model") != self.config["detector"]["model"]:
+                self.detector.close()
+                self.detector = None
+            else:
+                self.detector.config = config["detector"]
+        if config.get("edr") != self.config.get("edr") and self.edr is not None:
+            self.edr.close()
+            self.edr = None
+        self.config = config
+        return True
 
     def execute(self, operation, payload, context):
         if context["dataset_id"] != self.config["dataset_id"]:

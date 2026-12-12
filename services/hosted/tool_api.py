@@ -1,7 +1,8 @@
 """Authenticated hosted assistance boundary and trusted model selection."""
 from __future__ import annotations
 
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
+import copy
 from dataclasses import asdict, replace
 import hashlib
 import json
@@ -40,6 +41,26 @@ EDR_OPERATIONS = {"edr_prepass"}
 QWEN_OPERATIONS = {"qwen_infer", "qwen_caption", "qwen_caption_preview", "qwen_caption_case"}
 # Operations that never call SAM; they must not depend on the user's SAM choice.
 NON_SAM_OPERATIONS = QWEN_OPERATIONS | {"classify_bbox"}
+# Short requests whose cancellation discards the result but keeps the worker.
+INTERACTIVE_OPERATIONS = SAM_OPERATIONS | {"detect_full", "detect_region"}
+
+
+def _visible_gpus():
+    """GPU devices for an unindexed ``cuda`` setting, without touching CUDA here."""
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if visible is not None:
+        count = len([item for item in visible.split(",") if item.strip()])
+    else:
+        try:
+            import subprocess
+            listing = subprocess.run(["nvidia-smi", "--query-gpu=index", "--format=csv,noheader"],
+                                     capture_output=True, text=True, timeout=10, check=True).stdout
+            count = len([line for line in listing.splitlines() if line.strip()])
+        except (OSError, subprocess.SubprocessError):
+            count = 0
+    return tuple(f"cuda:{index}" for index in range(count))
+
+
 NATIVE_ANALYSIS_FACTORY = "services.hosted.native_analysis:NativeAnalysisAdapter"
 # Server-job trainers whose published weights can be installed as a dataset
 # detector, and the files the legacy trainers leave in their run directory.
@@ -218,6 +239,7 @@ class ToolController:
         self._publication_threads = []
         self._reaper_stop = threading.Event()
         self._reaper_thread = None
+        self._call_reads = threading.local()
         with store.transaction() as con:
             con.execute("CREATE TABLE IF NOT EXISTS hosted_tool_models (model_id TEXT PRIMARY KEY, definition_json TEXT NOT NULL, updated_at REAL NOT NULL)")
             con.execute("CREATE TABLE IF NOT EXISTS hosted_tool_preferences (user_id TEXT PRIMARY KEY REFERENCES hosted_users(id), model_id TEXT NOT NULL, revision INTEGER NOT NULL)")
@@ -528,7 +550,33 @@ class ToolController:
                   and model_runtime_capability(row, device)["available"]]
         return [row["model_id"] for row in sorted(models, key=lambda row: (row["kind"] != "sam1", row["model_id"]))]
 
+    @contextmanager
+    def _one_read(self):
+        """Within one status call, read each dataset and SAM choice only once."""
+        if getattr(self._call_reads, "values", None) is not None:
+            yield
+            return
+        self._call_reads.values = {}
+        try:
+            yield
+        finally:
+            self._call_reads.values = None
+
+    def _read_once(self, key, compute):
+        values = getattr(self._call_reads, "values", None)
+        if values is None:
+            return compute()
+        if key not in values:
+            values[key] = compute()
+        return copy.deepcopy(values[key])
+
+    def _dataset_read(self, actor, dataset_id):
+        return self._read_once(("dataset", actor.user_id, dataset_id), lambda: self.store.get_dataset(actor, dataset_id))
+
     def _sam_selection(self, actor):
+        return self._read_once(("sam_selection", actor.user_id), lambda: self._read_sam_selection(actor))
+
+    def _read_sam_selection(self, actor):
         with self.store.read_connection() as con:
             self.store._actor(con, actor)
             selected = con.execute("SELECT model_id,revision FROM hosted_tool_preferences WHERE user_id=?", (actor.user_id,)).fetchone()
@@ -624,7 +672,7 @@ class ToolController:
 
     def _dataset_pipeline_spec(self, actor, dataset_id, operation):
         from services.hosted.config import _native_device
-        dataset = self.store.get_dataset(actor, dataset_id)
+        dataset = self._dataset_read(actor, dataset_id)
         device = _native_device(self.configuration.get("detector_device"))
         # Active classes are numbered 0..n-1, so a class's position indexes this list.
         labelmap = [row["name"] for row in sorted(dataset["classes"], key=lambda row: row["position"]) if not row["retired"]]
@@ -674,7 +722,7 @@ class ToolController:
         if operation in DETECTOR_OPERATIONS | EDR_OPERATIONS:
             return self._dataset_pipeline_spec(actor, dataset_id, operation)
         if operation in SAM_OPERATIONS | QWEN_OPERATIONS | SAM_RECIPE_OPERATIONS:
-            dataset = self.store.get_dataset(actor, dataset_id)
+            dataset = self._dataset_read(actor, dataset_id)
             # Check the model the operation itself needs first, so a missing
             # classifier or Qwen model is reported as such, not as a SAM problem.
             classifier, bindings = self._dataset_model(dataset, "classifier", required=operation in CLASSIFIER_OPERATIONS)
@@ -745,7 +793,8 @@ class ToolController:
     def _ensure_runtime(self):
         with self._lock:
             if self._runtime is None:
-                self._runtime = RuntimeSupervisor(self.root / "runtime", authorize=self.authorize, event_sink=self._event)
+                self._runtime = RuntimeSupervisor(self.root / "runtime", authorize=self.authorize, event_sink=self._event,
+                                                  **self._runtime_options())
                 # Acquiring the supervisor lock establishes that the previous
                 # controller is gone. These are generated hard-link pins only.
                 try:
@@ -779,6 +828,18 @@ class ToolController:
                 for row in recover:
                     self._start_publication(row[0])
             return self._runtime
+
+    def _runtime_options(self):
+        """Worker cap, idle unload and GPU placement from ``runtime`` settings."""
+        policy = self.configuration.get("runtime", {})
+        gpus = policy.get("gpus")
+        if gpus is None and "cuda" in {self.configuration.get("user_sam", {}).get("device"), self.configuration.get("detector_device")}:
+            gpus = _visible_gpus()
+        # About 7 GB per worker with native SAM3 and a CLIP classifier: five
+        # fit on one 48 GB GPU with room for a detector's activations.
+        default = 5 * max(1, len(gpus or ()))
+        return {"max_workers": int(policy.get("max_workers", default)), "idle_seconds": float(policy.get("idle_seconds", 900)),
+                "gpus": tuple(gpus or ())}
 
     def _reap_loop(self):
         while not self._reaper_stop.wait(1):
@@ -973,7 +1034,16 @@ class ToolController:
                 timeout = self.configuration.get("request_timeouts", {}).get(body.operation)
                 if body.operation == "qwen_caption_case":
                     timeout = CaptionSettings(**body.parameters["settings"]).per_image_timeout_seconds
-                request_id = runtime.submit(context, body.operation, payload, owner=owner, timeout=timeout)
+                # Interactive requests finish in about a second: cancelling one
+                # (the user moved to another image) must not kill the loaded
+                # models. A newer preload of the same slot replaces a queued one.
+                supersede = None
+                if body.operation == "sam_preload":
+                    supersede = "sam_preload:" + str(body.parameters.get("slot", "current"))
+                elif body.operation == "sam_state":
+                    supersede = "sam_state"
+                request_id = runtime.submit(context, body.operation, payload, owner=owner, timeout=timeout,
+                                            terminate_on_cancel=body.operation not in INTERACTIVE_OPERATIONS, supersede=supersede)
                 self._pins[request_id] = (directory, actor.user_id)
                 directory = None
                 return runtime.request_status(request_id, actor_id=actor.user_id)
@@ -1126,7 +1196,7 @@ class ToolController:
         sam_models = self._sam_model_ids()
         allowed = set(sam_models)
         allowed.update(self.configuration.get("user_qwen", {}).get("allowed_model_ids", []))
-        dataset = self.store.get_dataset(actor, dataset_id) if dataset_id else None
+        dataset = self._dataset_read(actor, dataset_id) if dataset_id else None
         if dataset:
             allowed.update(value.get("model_id") for key in ("detector", "classifier", "edr") if isinstance(value := dataset["settings"].get(key), dict))
             allowed.update(dataset["settings"].get("sam3_recipes", {}).get("model_ids", []))
@@ -1189,6 +1259,10 @@ class ToolController:
         return result
 
     def state(self, actor, dataset_id=None):
+        with self._one_read():
+            return self._state(actor, dataset_id)
+
+    def _state(self, actor, dataset_id):
         catalog = self.catalog(actor, dataset_id)
         snapshot = self._runtime.snapshot() if self._runtime else {"phase": "available", "owners": []}
         own = next((owner for owner in snapshot["owners"] if owner["owner"] == "user:" + actor.user_id), None)
@@ -1704,7 +1778,8 @@ def install_tool_api(app, store, auth, artifacts, actor_dependency, admin_depend
 
     @router.get("/catalog")
     def catalog(dataset_id: str | None = None, actor=Depends(actor_dependency)):
-        return translate(controller.catalog, actor, dataset_id)
+        with controller._one_read():
+            return translate(controller.catalog, actor, dataset_id)
 
     @router.get("/state")
     def state(dataset_id: str | None = None, actor=Depends(actor_dependency)):

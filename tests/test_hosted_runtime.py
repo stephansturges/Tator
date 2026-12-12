@@ -24,6 +24,12 @@ class FixtureAdapter:
             while not Path(config["start_release"]).exists():
                 time.sleep(0.01)
 
+    def reconfigure(self, config):
+        if not self.config.get("reconfigurable") or not config.get("reconfigurable"):
+            return False
+        self.config = config
+        return True
+
     def execute(self, operation, payload, context):
         self.count += 1
         if operation == "child_hold":
@@ -197,6 +203,35 @@ def test_cancel_crash_idle_unload_and_config_change_recover(supervisor, tmp_path
     held_release.touch()
     assert runtime.wait(held, actor_id="alice")["state"] == "stale"
     assert completed(runtime, runtime.submit(context(), "echo", {}))["config"] == {"revision": 2}
+
+
+def test_interactive_cancel_keeps_models_stale_preloads_drop_and_cap_evicts_idle(supervisor, tmp_path):
+    runtime = supervisor(max_workers=1)
+    runtime.register_user("alice", spec())
+    release, started = tmp_path / "release", tmp_path / "started"
+    active = runtime.submit(context(), "hold", {"started": str(started), "release": str(release)},
+                            terminate_on_cancel=False, supersede="preload")
+    eventually(started.exists)
+    pid = int(started.read_text())
+    stale = runtime.submit(context(), "echo", {}, terminate_on_cancel=False, supersede="preload")
+    latest = runtime.submit(context(), "echo", {}, terminate_on_cancel=False, supersede="preload")
+    assert runtime.wait(stale, actor_id="alice")["error"] == "runtime_superseded"
+    # Leaving the image cancels the running request without killing the worker.
+    runtime.cancel(active, actor_id="alice")
+    release.touch()
+    assert runtime.wait(active, actor_id="alice")["state"] == "cancelled"
+    assert completed(runtime, latest)["pid"] == pid
+    # With one worker allowed, a second user evicts the idle least recent one.
+    runtime.register_user("bob", spec())
+    other = completed(runtime, runtime.submit(context("bob"), "echo", {}), "bob")["pid"]
+    assert other != pid
+    eventually(lambda: [row["pid"] for row in runtime.snapshot()["owners"] if row["owner"] == "user:alice"] == [None])
+    # A settings-only change (class links, another dataset) keeps the loaded worker.
+    runtime.register_user("bob", spec(reconfigurable=True, revision=1))
+    first = completed(runtime, runtime.submit(context("bob"), "echo", {}), "bob")
+    runtime.register_user("bob", spec(reconfigurable=True, revision=2))
+    second = completed(runtime, runtime.submit(context("bob"), "echo", {}), "bob")
+    assert second["pid"] == first["pid"] and second["config"] == {"reconfigurable": True, "revision": 2}
 
 
 @pytest.mark.parametrize("heavy_operation", ["fail", "hold"])

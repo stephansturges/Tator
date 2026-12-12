@@ -88178,6 +88178,12 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                         }
                         image.meta = image.meta || { name: image.name, size: 0 };
                         image.meta.size = Number(blob.size) || 0;
+                        // Hosted preloading may already have decoded these bytes.
+                        const decoded = hostedMode ? blob.tatorDecodedImage : null;
+                        if (decoded?.complete && decoded.naturalWidth > 0) {
+                            finalizeLoadedImage(decoded, null);
+                            return;
+                        }
                         const objectUrl = URL.createObjectURL(blob);
                         const imageObject = new Image();
                         imageObject.onload = () => {

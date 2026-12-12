@@ -39,6 +39,21 @@ selects **Set dataset detector**. Segmentation runs cannot be installed as a
 detector. See `Hosted inference runtime <hosted_runtime.rst>`_ for the files
 used and the refusals.
 
+A completed **Train class predictor** result says how many validation boxes it
+named correctly, and per class how many validation boxes there were, the share
+named correctly (recall) and the share correct when it named that class
+(precision). Validation boxes come from the run's validation images only, so
+no box of a validation image was trained on. The trainer also learns
+"empty ground" from areas sampled away from the boxes (``__bg_*`` classes);
+the result says so, and Auto Class still always proposes a dataset class.
+**Install as class predictor** works like **Install as detector**, and
+**Set as this dataset's class predictor…** opens **Tools & models** with the
+labels linked to the classes it was trained on. Classes with fewer than two
+boxes are left out of the head. Annotators' Auto Class uses it once the
+administrator selects **Set dataset classifier**. The trainer runs on the
+task's device (``cuda:N``, ``mps`` or ``cpu``), and the result names it; an
+``mps`` setting no longer falls back to the CPU silently.
+
 For Incoming diversity analysis, first select unassigned images in **Incoming**
 and attach a whole-image SALAD descriptor in **Analysis presets**. To compare
 the objects in those images as well, the dataset also needs a detector (see

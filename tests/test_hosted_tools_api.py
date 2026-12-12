@@ -456,6 +456,45 @@ def test_trained_detector_installs_published_weights_and_survives_restart(system
         restarted.close()
 
 
+def test_trained_class_predictor_installs_published_head_and_links_its_classes(system):
+    """A Train class predictor result becomes an installed class predictor."""
+    import shutil
+    store, admin, controller = system["store"], system["admin"], system["controller"]
+    dataset_id = system["dataset"]["id"]
+    job = controller.analysis.capture(admin, dataset_id, "clip_training", {}, op())
+    directory = system["root"] / "native-training" / "classifier"
+    outputs = directory / "classifier-output"
+    outputs.mkdir(parents=True)
+    (outputs / "classifier.pkl").write_bytes(b"trained head - never unpickled by the server")
+    (outputs / "classifier.meta.pkl").write_bytes(b"trained recipe - never unpickled by the server")
+    (outputs / "classes.json").write_text(json.dumps({"classes": ["__bg_0", "vehicle"], "background_classes": ["__bg_0"]}))
+    (directory / "result.json").write_text(json.dumps({"snapshot_id": job["snapshot_id"], "dataset_id": dataset_id, "revision": job["dataset_revision"],
+                                                       "engine_result": {"head_classes": ["__bg_0", "vehicle"]}}))
+    entries = [{"relative_path": path.relative_to(directory).as_posix(), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "size_bytes": path.stat().st_size}
+               for path in sorted(directory.rglob("*")) if path.is_file()]
+    receipt = directory / "receipt.json"
+    receipt.write_text(json.dumps({"operation": "clip_training", "state": "complete", "result_path": "result.json", "artifacts": entries}))
+    output = {"operation": "clip_training", "snapshot_id": job["snapshot_id"], "dataset_id": dataset_id, "revision": job["dataset_revision"],
+              "native_directory": str(directory), "receipt_sha256": hashlib.sha256(receipt.read_bytes()).hexdigest(), "receipt_size_bytes": receipt.stat().st_size}
+    controller.analysis.publish_native_result(admin, job["job_id"], output, op(), native_root=directory.parent)
+    head = hashlib.sha256((outputs / "classifier.pkl").read_bytes()).hexdigest()
+    shutil.rmtree(directory)  # Installation must use only the published artifacts.
+
+    url, body = "/api/hosted/tools/models/from-analysis", {"analysis_job_id": job["job_id"], "model_id": "trained-classifier", "operation_id": op()}
+    response = system["admin_client"].post(url, json=body)
+    assert response.status_code == 200, response.text
+    vehicle = system["dataset"]["classes"][0]["id"]
+    assert response.json()["kind"] == "classifier" and response.json()["checkpoint_sha256"] == head
+    assert response.json()["labels"] == ["vehicle"] and response.json()["source"]["dataset_class_ids"] == [vehicle]
+    definition = controller.registry.definition("trained-classifier")
+    assert definition["kind"] == "classifier" and Path(definition["metadata_path"]).is_file()
+    current = store.get_dataset(admin, dataset_id)
+    selected = system["admin_client"].post(f"/api/hosted/tools/datasets/{dataset_id}/classifier",
+        json={"model_id": "trained-classifier", "expected_revision": current["revision"], "class_mapping": {"vehicle": vehicle}, "operation_id": op()})
+    assert selected.status_code == 200, selected.text
+    assert selected.json()["settings"]["classifier"]["model_id"] == "trained-classifier"
+
+
 def test_detector_label_follows_class_retirement(system):
     install(system, "detector")
     store, admin, dataset_id = system["store"], system["admin"], system["dataset"]["id"]

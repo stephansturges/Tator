@@ -431,7 +431,8 @@ def _ensure_rfdetr_inference_runtime_impl(
                 pass
         model_kwargs: Dict[str, Any] = {
             "pretrain_weights": best_path,
-            "device": device_str,
+            # rfdetr 1.3.0 accepts only "cpu", "cuda" or "mps"; a cuda index is selected above.
+            "device": device_str.split(":", 1)[0] if isinstance(device_str, str) and device_str.startswith("cuda:") else device_str,
         }
         if variant_id == "rfdetr-seg-preview" or task == "segment":
             model_kwargs["segmentation_head"] = True

@@ -2587,10 +2587,10 @@
                                 <strong>Data Quality Explorer reference</strong><br />
                                 NN purity is nearest-neighbor same-class agreement. It is a clustering diagnostic, not classifier accuracy. Use it to compare encoders on your dataset before changing defaults.
                             </div>
-                            <div style="margin-top: 6px; color: #475569;">Choose the largest model your GPU can handle if accuracy matters; use smaller models for faster iteration. Results vary by dataset.</div>
+                            <div style="margin-top: 6px; color: #475569;">Larger models encode more slowly and need more GPU memory; whether they classify better depends on your dataset, so compare before switching.</div>
                         </div>
                         <div class="training-field">
-                            <label for="trainEncoderType">Encoder type<span class="help-icon" title="Embedding family for the auto-class predictor. CLIP supports text prompt prefiltering. DINOv3 is the stable image-only default. C-RADIOv4 is an image-only candidate; on Mac it uses local MLX by default when ~/cradio_mlx is available and should be benchmarked against DINOv3 on your dataset before becoming the default.">?</span></label>
+                            <label for="trainEncoderType">Encoder type<span class="help-icon" title="Embedding family for the auto-class predictor. CLIP (the default) supports text prompt prefiltering. DINOv3 is the established image-only choice. C-RADIOv4 is an image-only candidate; on Mac it uses local MLX by default when ~/cradio_mlx is available and should be benchmarked against DINOv3 on your dataset before becoming the default.">?</span></label>
                             <select id="trainEncoderType">
                                 <option value="clip" selected>CLIP (image + text)</option>
                                 <option value="dinov3">DINOv3 (image-only)</option>
@@ -2601,7 +2601,7 @@
                         <div class="training-field" id="clipBackboneRow">
                             <label for="clipBackboneSelect">CLIP Backbone<span class="help-icon" title="CLIP checkpoint for image embeddings and text prompt prefiltering. Larger CLIP models can improve semantic grouping but may be less targeted than DINOv3 for crop-neighborhood separation.">?</span></label>
                             <select id="clipBackboneSelect"></select>
-                            <div class="training-help">Default is the largest backbone (ViT-L/14) for best accuracy. Choose a smaller model for faster training or lower VRAM.</div>
+                            <div class="training-help">Preselects the CLIP model the server has loaded (ViT-L/14, the largest offered, when none is). ViT-B/16 and ViT-B/32 encode faster and need less GPU memory.</div>
                         </div>
                         <div class="training-field" id="dinov3BackboneRow" hidden>
                             <label for="dinov3BackboneSelect">DINOv3 Backbone<span class="help-icon" title="DINOv3 checkpoint for image-only crop embeddings. The default recipe favors LVD-family checkpoints with pooler output and size-bias residualization.">?</span></label>
@@ -2681,7 +2681,7 @@
                             <div>
                                 <label for="trainBatchSize">Batch Size</label>
                                 <input type="number" id="trainBatchSize" value="64" min="1" />
-                                <div class="training-help">Images encoded per CLIP forward pass.</div>
+                                <div class="training-help">Object crops encoded per encoder pass (any encoder). The MLP head also uses it as its mini-batch size (at least 8).</div>
                             </div>
                             <div>
                                 <label for="trainEmbeddingRecipePreset">Embedding preset<span class="help-icon" title="Applies the same recipe family used by Data Quality Explorer. Balanced is the conservative auto-class baseline. Precise mirrors the strongest DINOv3 audit recipe. C-RADIOv4 remains an explicit candidate path; on Mac it uses local MLX when available.">?</span></label>
@@ -2909,7 +2909,7 @@
                                     <option value="balanced">Balanced</option>
                                     <option value="effective" selected>Effective-number (rare class focus)</option>
                                 </select>
-                                <div class="training-help">`balanced` reweights rare classes; `effective` uses the effective-number formula; `none` leaves raw counts.</div>
+                                <div class="training-help">Balanced weights each class by the inverse of its count; Effective-number (the default) uses the effective-number formula with the beta below; None weights every example equally.</div>
                             </div>
                             <div>
                                 <label for="trainEffectiveBeta">Effective beta</label>
@@ -2965,7 +2965,7 @@
                         </div>
                         <div class="training-divider"></div>
                         <div class="training-field">
-                            <label for="trainBgClassCount">Background classes (1–10)<span class="help-icon" title="Adds hidden “background” classes trained on empty crops. These help CLIP reject false positives by learning what “none of the above” looks like. Use 1–3 for quick runs; 6–10 for tougher datasets. We cluster negatives into multiple groups so each class is coherent (better than one overly-general background class).">?</span></label>
+                            <label for="trainBgClassCount">Background classes (1–10)<span class="help-icon" title="Adds hidden “background” classes trained on empty crops. These help the predictor reject false positives by learning what “none of the above” looks like. Use 1–3 for quick runs; 6–10 for tougher datasets. We cluster negatives into multiple groups so each class is coherent (better than one overly-general background class).">?</span></label>
                             <input type="number" id="trainBgClassCount" min="1" max="10" step="1" value="2" />
                             <div class="training-help">
                                 Hidden negative classes sampled from empty areas. More classes give finer “background” coverage, but increase training time.

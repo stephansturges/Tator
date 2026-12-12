@@ -23392,7 +23392,7 @@ async function cancelRfDetrTrainingJobRequest() {
             if (preset === "thorough_quality_v1") {
                 purpose = "Maximum discrimination and queue quality when runtime and RAM are available.";
                 facts = [
-                    ["Compact descriptor", "2,432-D: DINOv3 tight/context 1,536-D + SAM3 mask 256-D + balanced SALAD 640-D."],
+                    ["Compact descriptor", "2,944-D: DINOv3 tight/context 1,536-D + SAM3 mask 768-D (three 256-channel scales) + balanced SALAD 640-D."],
                     ["Compact fusion", "67.5% DINOv3, 22.5% SAM3, and 10% SALAD cosine contribution. Percentages are similarity weights, not shares of dimensions."],
                     ["Second backbone", "C-RADIOv4 summary adds a separate 4,608-D branch. Quality features merge compact/C-RADIO at 75%/25%."],
                     ["Queue scoring", "Local-neighbor/logistic evidence blends at 35%/65%, then late evidence and EL2N blend at 70%/30%."],
@@ -23401,7 +23401,7 @@ async function cancelRfDetrTrainingJobRequest() {
             } else if (preset === "precise_compact_v1") {
                 purpose = "Strong compact separation without the C-RADIO and EL2N passes.";
                 facts = [
-                    ["Descriptor", "2,432-D: DINOv3 tight/context 1,536-D + SAM3 mask 256-D + balanced SALAD 640-D."],
+                    ["Descriptor", "2,944-D: DINOv3 tight/context 1,536-D + SAM3 mask 768-D (three 256-channel scales) + balanced SALAD 640-D."],
                     ["Fusion", "67.5% DINOv3, 22.5% SAM3, and 10% SALAD cosine contribution."],
                     ["Queue scoring", "Local-neighbor/logistic evidence blends at 35%/65%; C-RADIO and EL2N are disabled."],
                     ["Use when", "You want most of the object/mask/token discrimination with lower RAM and runtime."],
@@ -23424,7 +23424,7 @@ async function cancelRfDetrTrainingJobRequest() {
                 const aggregationText = aggregation === "sam3_mask_salad_fusion_v1"
                     ? `DINOv3 + SAM3 mask + ${saladPreset} SALAD (${saladDimensions}); cosine contribution ${(dinoWeight * 100).toFixed(1)}% / ${(samWeight * 100).toFixed(1)}% / ${(saladWeight * 100).toFixed(1)}%.`
                     : aggregation === "sam3_mask_fusion_v1"
-                        ? "DINOv3 + 256-D SAM3 mask descriptor at 75%/25% cosine contribution."
+                        ? "DINOv3 + 768-D SAM3 mask descriptor at 75%/25% cosine contribution."
                         : "Selected backbone descriptor only; width follows the backbone, pooling, and view controls.";
                 facts = [
                     ["Feature pipeline", aggregationText],
@@ -91941,7 +91941,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         const aggregation = byId("classSplitEmbeddingAggregation")?.value || "single";
         const base = primaryDimension();
         const dino = ["cls_patch_concat", "tight_context"].includes(aggregation) ? base * 2 : base;
-        const compact = dino + 128 + 768;
+        const compact = dino + 768 + 640;
         const compactWeight = Math.max(0, Math.min(100, Number(byId("classSplitCompactWeight")?.value || 100)));
         return {
             mode,

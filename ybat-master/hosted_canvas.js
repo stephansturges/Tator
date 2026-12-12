@@ -1192,6 +1192,11 @@
         narrow.append(node("strong", "Annotation needs a larger screen"), node("p", "Open this image on a computer or a tablet at least 768 pixels wide. Your saved work is kept."));
         addButton(narrow, "hostedNarrowBack", "← Back to the workspace", () => $("hostedBack").click());
         document.body.append(panel, dialog, narrow, buildHelp());
+        // Closed legacy .modal overlays are only transparent: keep them inert so Tab never stops on them.
+        for (const modal of document.querySelectorAll(".modal")) {
+            const sync = () => { modal.inert = !modal.classList.contains("visible"); };
+            sync(); new MutationObserver(sync).observe(modal, {attributes: true, attributeFilter: ["class"]});
+        }
         $("canvas")?.setAttribute("aria-label", "Image to annotate. Drag to draw a box in the selected class; click a box to select it.");
         installTouch();
         minimize(startMinimized, false);

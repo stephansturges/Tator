@@ -47,6 +47,9 @@ def test_apply_reapply_and_undo_go_through_the_store(store, tmp_path, capsys):
             "--backup-file", str(backup[0])]
     assert tool.main(undo) == 0
     assert _splits(store, ds) == {name + ".png": "train" for name in ("a", "b", "c", "d", "incoming")}
+    # Applying again after an undo archives again (no stale receipt replay).
+    assert tool.main(apply + ["--report", str(tmp_path / "reapplied.json")]) == 0
+    assert "d.png" not in _splits(store, ds) and _splits(store, ds)["a.png"] == "test"
     capsys.readouterr()
 
 

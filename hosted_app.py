@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import sqlite3
+import threading
 from contextlib import asynccontextmanager
 import fcntl
 from html import escape
@@ -515,7 +516,6 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
     # TATOR_HOSTED_THUMBNAIL_WARMUP=0 turns this off; a test app leaves it off
     # unless the variable asks for it.
     if os.environ.get("TATOR_HOSTED_THUMBNAIL_WARMUP", "0" if testing else "1").strip().lower() not in ("", "0", "false", "no", "off"):
-        import threading
         from services.hosted.thumbnail_warmup import warm_missing_thumbnails
         stop_thumbnail_warmup = threading.Event()
         warm_missing_thumbnails(store, thumbnails, stop=stop_thumbnail_warmup)

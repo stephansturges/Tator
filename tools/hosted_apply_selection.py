@@ -278,6 +278,12 @@ def backup_database(database: Path, directory: Path) -> dict:
         source.backup(destination)
         if destination.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise SelectionError("Backup failed its integrity check.")
+    except BaseException as error:
+        destination.close()
+        target.unlink(missing_ok=True)  # Never leave a partial file that looks like a backup.
+        if isinstance(error, sqlite3.Error):
+            raise SelectionError(f"Backup failed ({error}); nothing was changed.") from error
+        raise
     finally:
         destination.close()
         source.close()
@@ -356,18 +362,20 @@ def apply_selection(state_dir: Path, dataset_ref: str, manifest: dict, *, admin:
             context = MutationContext(image_id, lease["current_version"], lease["generation"], editor,
                                       f"selection-{tag}-archive-{image_id}-g{lease['generation']}")
             result = operations.archive_image(actor, context, reason[:10000])
-        except DomainError as error:
+        except BaseException as error:  # Also an interruption (Ctrl-C, a locked database).
             if lease is not None:
                 # Do not leave this tool's own reservation behind: it would make
                 # the next run report the image as open in an editor.
                 try:
                     store.release_editor(actor, MutationContext(image_id, lease["current_version"], lease["generation"], editor,
                                                                 f"selection-{tag}-release-{image_id}-g{lease['generation']}"))
-                except DomainError:
+                except Exception:
                     pass
+            if not isinstance(error, DomainError):
+                raise
             raise SelectionError(f"Archiving {item['filename']} failed ({error.code}) after {len(archived)} of "
                                  f"{len(plan['archive'])}; run the same command again to continue. Images archived so far "
-                                 "carry this selection's tag, so --undo with the report of the completed run restores them too.") from error
+                                 "carry this selection's tag, so --undo with this run's report (or the completed run's) restores them.") from error
         archived.append({"image_id": image_id, "filename": item["filename"], "archive_id": result["archive_id"]})
         if number % 100 == 0:
             log(f"  archived {number:,} of {len(plan['archive']):,}")
@@ -482,7 +490,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Backup {backup['path']} sha256 {backup['sha256']}")
         if args.undo:
             report = json.loads(args.undo.read_text())
-            if report.get("format") != "tator-selection-apply-v1":
+            # An unfinished run's marker names the dataset and the tag, so its archives can be restored too.
+            if report.get("format") not in ("tator-selection-apply-v1", "tator-selection-apply-incomplete") or "dataset_id" not in report:
                 parser.error("--undo needs the JSON report written by --apply.")
             result = undo_selection(args.state_dir, report, admin=args.admin)
             print(json.dumps(result, indent=1))
@@ -509,9 +518,16 @@ def main(argv: list[str] | None = None) -> int:
         out = args.report or Path(f"selection-apply-{manifest['sha256'][:12]}-{stamp}.json")
         # Reserve the report before anything changes: finding out afterwards
         # that it cannot be written would lose the record the undo reads.
+        con = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+        con.row_factory = sqlite3.Row
+        try:
+            dataset_id = _dataset(con, args.dataset)["id"]
+        finally:
+            con.close()
         try:
             with out.open("x") as stream:
-                json.dump({"format": "tator-selection-apply-incomplete", "started_at": stamp}, stream)
+                json.dump({"format": "tator-selection-apply-incomplete", "started_at": stamp, "dataset_id": dataset_id,
+                           "manifest": {"name": manifest["name"], "sha256": manifest["sha256"]}}, stream)
         except FileExistsError:
             # The marker of an apply that stopped partway may be replaced by the run that finishes it.
             try:

@@ -40,6 +40,26 @@ EDR_OPERATIONS = {"edr_prepass"}
 QWEN_OPERATIONS = {"qwen_infer", "qwen_caption", "qwen_caption_preview", "qwen_caption_case"}
 # Operations that never call SAM; they must not depend on the user's SAM choice.
 NON_SAM_OPERATIONS = QWEN_OPERATIONS | {"classify_bbox"}
+# Short requests whose cancellation discards the result but keeps the worker.
+INTERACTIVE_OPERATIONS = SAM_OPERATIONS | {"detect_full", "detect_region"}
+
+
+def _visible_gpus():
+    """GPU devices for an unindexed ``cuda`` setting, without touching CUDA here."""
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if visible is not None:
+        count = len([item for item in visible.split(",") if item.strip()])
+    else:
+        try:
+            import subprocess
+            listing = subprocess.run(["nvidia-smi", "--query-gpu=index", "--format=csv,noheader"],
+                                     capture_output=True, text=True, timeout=10, check=True).stdout
+            count = len([line for line in listing.splitlines() if line.strip()])
+        except (OSError, subprocess.SubprocessError):
+            count = 0
+    return tuple(f"cuda:{index}" for index in range(count))
+
+
 NATIVE_ANALYSIS_FACTORY = "services.hosted.native_analysis:NativeAnalysisAdapter"
 # Server-job trainers whose published weights can be installed as a dataset
 # detector, and the files the legacy trainers leave in their run directory.
@@ -745,7 +765,8 @@ class ToolController:
     def _ensure_runtime(self):
         with self._lock:
             if self._runtime is None:
-                self._runtime = RuntimeSupervisor(self.root / "runtime", authorize=self.authorize, event_sink=self._event)
+                self._runtime = RuntimeSupervisor(self.root / "runtime", authorize=self.authorize, event_sink=self._event,
+                                                  **self._runtime_options())
                 # Acquiring the supervisor lock establishes that the previous
                 # controller is gone. These are generated hard-link pins only.
                 try:
@@ -779,6 +800,15 @@ class ToolController:
                 for row in recover:
                     self._start_publication(row[0])
             return self._runtime
+
+    def _runtime_options(self):
+        """Worker cap, idle unload and GPU placement from ``runtime`` settings."""
+        policy = self.configuration.get("runtime", {})
+        gpus = policy.get("gpus")
+        if gpus is None and "cuda" in {self.configuration.get("user_sam", {}).get("device"), self.configuration.get("detector_device")}:
+            gpus = _visible_gpus()
+        return {"max_workers": int(policy.get("max_workers", 10)), "idle_seconds": float(policy.get("idle_seconds", 900)),
+                "gpus": tuple(gpus or ())}
 
     def _reap_loop(self):
         while not self._reaper_stop.wait(1):
@@ -973,7 +1003,16 @@ class ToolController:
                 timeout = self.configuration.get("request_timeouts", {}).get(body.operation)
                 if body.operation == "qwen_caption_case":
                     timeout = CaptionSettings(**body.parameters["settings"]).per_image_timeout_seconds
-                request_id = runtime.submit(context, body.operation, payload, owner=owner, timeout=timeout)
+                # Interactive requests finish in about a second: cancelling one
+                # (the user moved to another image) must not kill the loaded
+                # models. A newer preload of the same slot replaces a queued one.
+                supersede = None
+                if body.operation == "sam_preload":
+                    supersede = "sam_preload:" + str(body.parameters.get("slot", "current"))
+                elif body.operation == "sam_state":
+                    supersede = "sam_state"
+                request_id = runtime.submit(context, body.operation, payload, owner=owner, timeout=timeout,
+                                            terminate_on_cancel=body.operation not in INTERACTIVE_OPERATIONS, supersede=supersede)
                 self._pins[request_id] = (directory, actor.user_id)
                 directory = None
                 return runtime.request_status(request_id, actor_id=actor.user_id)

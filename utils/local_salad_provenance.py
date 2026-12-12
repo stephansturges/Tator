@@ -6,9 +6,10 @@ to proof of deterministic initialization or of image-content identity.
 from contextlib import contextmanager
 import hashlib
 import importlib.metadata
+import inspect
 import random
-import marshal
 import threading
+import types
 from pathlib import Path
 
 import numpy as np
@@ -25,11 +26,39 @@ def sha256_file(path):
     return sha.hexdigest()
 
 
+def _canonical_constant(value):
+    if isinstance(value, types.CodeType):
+        return ("code", _canonical_code(value))
+    if isinstance(value, (set, frozenset)):
+        return ("set", tuple(sorted(repr(_canonical_constant(item)) for item in value)))
+    if isinstance(value, tuple):
+        return ("tuple", tuple(_canonical_constant(item) for item in value))
+    return (type(value).__name__, repr(value))
+
+
+def _canonical_code(code):
+    return (code.co_name, code.co_argcount, code.co_posonlyargcount, code.co_kwonlyargcount, code.co_flags,
+            code.co_code.hex(), getattr(code, "co_exceptiontable", b"").hex(), code.co_names, code.co_varnames,
+            code.co_freevars, code.co_cellvars, tuple(_canonical_constant(item) for item in code.co_consts))
+
+
+def code_digest(function_or_code):
+    """SHA-256 of a function's compiled code that is the same in every process.
+
+    ``marshal.dumps`` is not: before Python 3.11 it writes set constants in
+    hash-seed order, and its reference flags follow reference counts. Cache and
+    profile identities built on it then change between server restarts. Line
+    numbers are left out, so moving a function does not change its digest.
+    """
+    code = function_or_code if isinstance(function_or_code, types.CodeType) else inspect.unwrap(function_or_code).__code__
+    return hashlib.sha256(repr(_canonical_code(code)).encode("utf-8")).hexdigest()
+
+
 def training_implementation_identity():
     root = Path(__file__).resolve().parent
     from utils.local_salad import LocalSALADHead, _PrivateDropout, _head_linear
     from utils.local_salad_mlx import MLXLocalSALADHead, _PrivateMLXDropout, _PrivateMLXLinear
-    loaded_codes = {label: hashlib.sha256(marshal.dumps(fn.__code__)).hexdigest() for label, fn in {
+    loaded_codes = {label: code_digest(fn.__code__) for label, fn in {
         "torch_linear_init": _head_linear, "mlx_linear_init": _PrivateMLXLinear.__init__, "mlx_linear_forward": _PrivateMLXLinear.__call__,
         "torch_init": LocalSALADHead.__init__, "torch_forward": LocalSALADHead.forward,
         "torch_dropout": _PrivateDropout.forward, "mlx_init": MLXLocalSALADHead.__init__,

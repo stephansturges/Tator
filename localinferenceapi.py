@@ -1018,7 +1018,7 @@ from utils.embedding_recipe import (
     normalize_rows as _embedding_normalize_rows,
     preprocess_crop as _embedding_preprocess_crop,
 )
-from utils.local_salad_provenance import qualified_training_rng, training_implementation_identity, sha256_file as salad_sha256_file
+from utils.local_salad_provenance import qualified_training_rng, training_implementation_identity, sha256_file as salad_sha256_file, code_digest as salad_code_digest
 
 from utils.local_salad import (
     LOCAL_SALAD_CACHE_VERSION,
@@ -97715,7 +97715,7 @@ def _local_salad_producer_implementation_identity() -> Dict[str, Any]:
                  _encode_mlx_dinov3_pil_images, _class_analysis_salad_training_plan,
                  _data_ingestion_reference_fingerprint, _local_salad_encoder_identity, _embedding_make_crop_views]
     return {**training_implementation_identity(),
-            "producer_functions": {fn.__name__: hashlib.sha256(marshal.dumps(inspect.unwrap(fn).__code__)).hexdigest() for fn in functions},
+            "producer_functions": {fn.__name__: salad_code_digest(fn) for fn in functions},
             "embedding_recipe_sha256": salad_sha256_file(Path(__file__).parent / "utils" / "embedding_recipe.py"),
             "crop_training_identity_sha256": salad_sha256_file(Path(__file__).parent / "utils" / "class_analysis_salad.py")}
 

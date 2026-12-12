@@ -172,8 +172,11 @@ def test_safe_media_name_bounds_generated_filename_length():
     assert name == "a" * 96
 
 
-def test_reference_fingerprint_changes_with_file_mtime_identity():
+def test_reference_fingerprint_changes_with_file_mtime_identity(tmp_path):
+    image_path = tmp_path / "a.jpg"
+    image_path.write_bytes(b"0123456789")
     base_row = {
+        "image_path": str(image_path),
         "filename": "a.jpg",
         "source_type": "image",
         "frame_index": 0,
@@ -2649,7 +2652,7 @@ def test_data_ingestion_cradio_pooled_uses_requested_pooling(tmp_path, monkeypat
     )
     monkeypatch.setattr(api, "resolve_cradio_torch_device", lambda _requested=None, **_kwargs: "cpu")
 
-    def fake_encode(model, processor, device_name, images, *, pooling, normalize=True, return_tokens=False):
+    def fake_encode(model, processor, device_name, images, *, pooling, normalize=True, return_tokens=False, input_size=None):
         captured["pooling"] = pooling
         captured["normalize"] = normalize
         return np.asarray([[1.0, 0.0, 0.0]], dtype=np.float32)
@@ -2838,6 +2841,15 @@ def test_local_salad_training_reuses_matching_reference_profile(tmp_path, monkey
         hidden_dim=64,
         dropout=0.0,
     )
+    # The producer identity covers the patched encoder, so patch before signing.
+    monkeypatch.setattr(api, "_data_ingestion_prepare_media", lambda *args, **kwargs: list(prepared))
+    monkeypatch.setattr(api, "_data_ingestion_get_dinov3", lambda model_name: (DummyDino(), object(), "unit-dino", "cpu"))
+    monkeypatch.setattr(
+        api,
+        "_data_ingestion_dinov3_tokens",
+        lambda *_args, **_kwargs: pytest.fail("reused profile should skip DINO encoding"),
+    )
+
     fingerprint = api._data_ingestion_reference_fingerprint(
         prepared,
         source="active_label_images",
@@ -2858,6 +2870,8 @@ def test_local_salad_training_reuses_matching_reference_profile(tmp_path, monkey
         temperature=0.07,
         seed=7,
         salad_backend="torch",
+        encoder_backend="cpu",
+        trainer_device="cpu",
     )
     head = LocalSALADHead(config)
     torch.save(
@@ -2887,14 +2901,6 @@ def test_local_salad_training_reuses_matching_reference_profile(tmp_path, monkey
             },
         },
         heads_root / "reusable_profile.pt",
-    )
-
-    monkeypatch.setattr(api, "_data_ingestion_prepare_media", lambda *args, **kwargs: list(prepared))
-    monkeypatch.setattr(api, "_data_ingestion_get_dinov3", lambda model_name: (DummyDino(), object(), "unit-dino", "cpu"))
-    monkeypatch.setattr(
-        api,
-        "_data_ingestion_dinov3_tokens",
-        lambda *_args, **_kwargs: pytest.fail("reused profile should skip DINO encoding"),
     )
 
     job = api.DataIngestionJob(job_id="salad_reuse_unit", kind="local_salad_train", request=request)

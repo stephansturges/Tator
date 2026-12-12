@@ -269,6 +269,23 @@
         for (const id of ["hostedHandoffRetry", "hostedImportConflictRetry", "hostedInstructionReviewRetry", "hostedPaidCaptionRetry", "hostedCaptionRetry"]) $(id)?.remove();
         update();
     }
+    const RUNTIME_SENTENCES = {
+        runtime_capacity: "All assistance workers on the server are in use. Your request starts as soon as one is free.",
+        runtime_restarting: "The assistance worker stopped unexpectedly and is restarting. Your request will run when it is back.",
+        runtime_automation_paused: "Annotation assistance is paused while the administrator runs a server job. You can still annotate and save manually.",
+        runtime_queue_full: "Too many assistance requests are waiting. Wait a moment and try again.",
+        runtime_cancelled: "The request was cancelled.",
+        runtime_superseded: "A newer request for this image replaced this one.",
+        runtime_configuration_changed: "The model settings changed while this ran. Run the tool again.",
+        runtime_authority_changed: "This image changed or your editing session moved. Run the tool again on the current image.",
+        worker_disconnected: "The assistance worker stopped while working on this. It restarts automatically; run the tool again.",
+        worker_timeout: "The assistance worker took too long and was restarted. Run the tool again.",
+        worker_failed: "The assistance worker could not start. It retries automatically; if this repeats, tell the administrator.",
+        control_restarted: "The server restarted while this ran. Run the tool again.",
+    };
+    function runtimeSentence(code, state = "failed") {
+        return RUNTIME_SENTENCES[code] || `The tool ${state === "failed" ? "failed" : "stopped"}${code ? ` (${code})` : ""}. Run it again on the current image.`;
+    }
     async function toolFetch(operation, options) {
         if (!record || !dataset) throw new Error("Load an assigned image before using its tools.");
         const source = typeof options.body === "string" ? JSON.parse(options.body) : {};
@@ -305,14 +322,16 @@
         options.signal?.addEventListener("abort", cancel, { once: true });
         try {
             if (options.signal?.aborted) await cancel();
-            let state = request;
+            let state = request, waitingShown = null, polls = 0;
             while (!["completed", "failed", "cancelled", "stale", "interrupted"].includes(state.state)) {
                 options.signal?.throwIfAborted();
-                await new Promise((resolve) => setTimeout(resolve, 300));
+                // A SAM click takes well under a second: check often at first, then settle at 300 ms.
+                await new Promise((resolve) => setTimeout(resolve, [40, 60, 80, 120, 160, 200][polls++] || 300));
                 state = await api(`/api/hosted/tools/requests/${request.id}`);
                 activeTools.set(request.id, { ...state, operation });
+                if (state.waiting && state.waiting !== waitingShown && !readOnly) { waitingShown = state.waiting; status(runtimeSentence(state.waiting)); }
             }
-            if (state.state !== "completed") throw new Error(`Tool ${state.state}: ${state.error || "please retry on the current image"}`);
+            if (state.state !== "completed") throw new Error(runtimeSentence(state.error, state.state));
             const result = await api(`/api/hosted/tools/requests/${request.id}/result`);
             options.signal?.throwIfAborted();
             if ((captured.image_id === imageId && (record.current_version !== captured.expected_version || record.generation !== captured.generation)) || (!readOnly && (captured.image_id !== imageId || !window.TatorHosted.editable))) {

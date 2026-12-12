@@ -69,11 +69,11 @@ class PredictorDouble:
 
     def set_image(self, image):
         self.loads += 1
-        self.image = image
+        self.image = self.features = image
 
     def predict(self, **options):
         self.options = options
-        mask = np.zeros(self.image.shape[:2], dtype=bool)
+        mask = np.zeros(self.features.shape[:2], dtype=bool)
         mask[10:20, 15:30] = True
         return mask[None], np.asarray([0.9]), None
 
@@ -96,7 +96,8 @@ def test_sam_reuses_exact_context_and_produces_existing_mask_format(assets, monk
     assert state["slots"][0]["token"] is None and not state["slots"][2]["loaded"]
     assert not any(row["image_id"] for row in adapter.execute("sam_state", {}, replace(context, dataset_id="other").as_dict())["slots"])
     result = adapter.execute("sam_point", kwargs, context.as_dict())
-    assert len(predictors) == 2 and predictors[0].loads == 0 and predictors[1].loads == 1
+    # Slots share one network: a neighbour preload stores features, not weights.
+    assert len(predictors) == 1 and predictors[0].loads == 1
     assert result["image_token"] == preloaded["image_token"]
     assert preloaded["token"] == preloaded["image_token"] and preloaded["backend"] == "sam1"
     assert result["bbox"] == pytest.approx([22.5 / 64, 15 / 48, 15 / 64, 10 / 48])
@@ -104,13 +105,23 @@ def test_sam_reuses_exact_context_and_produces_existing_mask_format(assets, monk
     assert mask.shape == (48, 64) and mask.sum() == 150
     moved_session = replace(context, session_id="another-session")
     adapter.execute("sam_point", kwargs, moved_session.as_dict())
-    assert predictors[0].loads == 0 and predictors[1].loads == 1
+    assert predictors[0].loads == 1
     moved_edit = replace(context, annotation_version="saved-version", editor_id="next-tab", ownership_generation=2)
     adapter.execute("sam_point", kwargs, moved_edit.as_dict())
-    assert predictors[1].loads == 1  # Unchanged pixels reuse features, not authority.
+    assert predictors[0].loads == 1  # Unchanged pixels reuse features, not authority.
+    wide = media / "wide.png"
+    Image.new("RGB", (80, 40), "blue").save(wide)
+    wide_payload = {"media_path": str(wide), "media_sha256": file_digest(wide)}
+    adapter.execute("sam_preload", {**wide_payload, "slot": "current"}, replace(context, image_id="wide").as_dict())
+    assert predictors[0].loads == 2
+    # Returning to the preloaded neighbour restores its features without encoding again.
+    again = adapter.execute("sam_point", kwargs, context.as_dict())
+    assert predictors[0].loads == 2 and _decode_binary_mask_impl(again["mask"]).shape == (48, 64)
+    wide_click = adapter.execute("sam_point", {**wide_payload, "point_x": 20, "point_y": 15}, replace(context, image_id="wide").as_dict())
+    assert predictors[0].loads == 2 and _decode_binary_mask_impl(wide_click["mask"]).shape == (40, 80)
     other = adapters.UserToolAdapter(config=spec.config, device="cpu")
     other.execute("sam_point", kwargs, context.as_dict())
-    assert predictors[2] is not predictors[0]
+    assert predictors[1] is not predictors[0]
     with pytest.raises(ValueError, match="hosted_runtime_owner_mismatch"):
         adapter.execute("sam_point", kwargs, replace(context, actor_id="bob").as_dict())
     with pytest.raises(ValueError, match="hosted_runtime_owner_mismatch"):

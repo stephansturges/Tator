@@ -46,6 +46,12 @@ html.theme-pipboy{--bg:var(--pip-bg);--surface:var(--pip-panel);--text:var(--pip
 :where(html:not([data-theme=pipboy]):not(.theme-pipboy)) progress{accent-color:var(--t-info)}
 :where(html:not([data-theme=pipboy]):not(.theme-pipboy)) input[type=file]::file-selector-button{font:500 12px var(--f-ui);color:var(--t-text);background:var(--t-bg2);border:1px solid var(--t-line);border-radius:var(--r);padding:5px 10px;margin-right:10px;cursor:pointer}
 
+/* Buttons no page rule styles (dialogs on the canvas, the legacy tabs): a hairline secondary button. Zero weight, so any
+   class rule wins. */
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) :where(button){color:var(--t-text);background-color:transparent;border:1px solid var(--t-line);border-radius:var(--r)}
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) :where(button:not(:disabled):hover){color:var(--t-hi);background-color:var(--t-bg3);border-color:var(--t-line-strong)}
+:where(html:not([data-theme=pipboy]):not(.theme-pipboy)) :where(button:disabled){color:var(--t-muted);border-style:dashed;opacity:1}
+
 /* ---------- Dialogs, notes and badges ---------- */
 :where(html:not([data-theme=pipboy]):not(.theme-pipboy)) dialog{color:var(--t-text);background:var(--t-bg2);border:1px solid var(--t-line);border-radius:var(--r-lg);box-shadow:0 24px 80px var(--t-shadow)}
 :where(html:not([data-theme=pipboy]):not(.theme-pipboy)) dialog::backdrop{background:color-mix(in srgb,var(--t-bg0) 74%,transparent)}

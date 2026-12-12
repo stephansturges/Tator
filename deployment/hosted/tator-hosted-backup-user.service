@@ -1,0 +1,18 @@
+[Unit]
+Description=Tator hosted encrypted recovery backup (user installation)
+# Install as ~/.config/systemd/user/tator-hosted-backup.service next to
+# tator-hosted-backup.timer. See docs/hosted_operations.rst.
+After=tator-hosted.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/tator/current
+EnvironmentFile=%h/.config/tator/hosted.env
+EnvironmentFile=%h/.config/tator/backup.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/tator/current/.venv/bin/python -m tools.hosted_recovery backup --database ${TATOR_HOSTED_STATE_DIR}/hosted.sqlite3 --artifacts ${TATOR_HOSTED_STATE_DIR}/artifacts --output-dir ${TATOR_BACKUP_DIR} --keep ${TATOR_BACKUP_KEEP} --recipient ${TATOR_BACKUP_RECIPIENT}
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+UMask=0077
+NoNewPrivileges=yes

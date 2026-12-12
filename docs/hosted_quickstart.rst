@@ -53,8 +53,9 @@ Annotator: your first hour
    corners to correct it. **Delete box** (or Delete) removes the selected box.
    **Draw polygons (P)** switches to polygons.
 4. Pick the class in the class list before drawing, or select a box and pick its
-   class. The first classes have number keys, shown beside each name in the
-   class list (1 is kept for SAM3 similarity, so they usually start at 2).
+   class. The second to tenth classes have the keys 2-9 and 0, shown beside each
+   name in the class list; 1 runs SAM3 similarity, so the first class has no
+   key unless you set one in **Customize keyboard shortcuts**.
 5. When SAM is set up, turn on **SAM Mode** and a box you draw is refined by
    SAM. When **Auto Class** is set up and on, it suggests the class of a new or
    selected box. A tool that fails leaves the box as you drew it. Tools that are

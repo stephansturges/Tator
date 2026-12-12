@@ -369,7 +369,7 @@ def apply_selection(state_dir: Path, dataset_ref: str, manifest: dict, *, admin:
                 raise
             raise SelectionError(f"Archiving {item['filename']} failed ({error.code}) after {len(archived)} of "
                                  f"{len(plan['archive'])}; run the same command again to continue. Images archived so far "
-                                 "carry this selection's tag, so --undo with the report of the completed run restores them too.") from error
+                                 "carry this selection's tag, so --undo with this run's report (or the completed run's) restores them.") from error
         archived.append({"image_id": image_id, "filename": item["filename"], "archive_id": result["archive_id"]})
         if number % 100 == 0:
             log(f"  archived {number:,} of {len(plan['archive']):,}")
@@ -484,7 +484,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Backup {backup['path']} sha256 {backup['sha256']}")
         if args.undo:
             report = json.loads(args.undo.read_text())
-            if report.get("format") != "tator-selection-apply-v1":
+            # An unfinished run's marker names the dataset and the tag, so its archives can be restored too.
+            if report.get("format") not in ("tator-selection-apply-v1", "tator-selection-apply-incomplete") or "dataset_id" not in report:
                 parser.error("--undo needs the JSON report written by --apply.")
             result = undo_selection(args.state_dir, report, admin=args.admin)
             print(json.dumps(result, indent=1))
@@ -511,9 +512,16 @@ def main(argv: list[str] | None = None) -> int:
         out = args.report or Path(f"selection-apply-{manifest['sha256'][:12]}-{stamp}.json")
         # Reserve the report before anything changes: finding out afterwards
         # that it cannot be written would lose the record the undo reads.
+        con = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+        con.row_factory = sqlite3.Row
+        try:
+            dataset_id = _dataset(con, args.dataset)["id"]
+        finally:
+            con.close()
         try:
             with out.open("x") as stream:
-                json.dump({"format": "tator-selection-apply-incomplete", "started_at": stamp}, stream)
+                json.dump({"format": "tator-selection-apply-incomplete", "started_at": stamp, "dataset_id": dataset_id,
+                           "manifest": {"name": manifest["name"], "sha256": manifest["sha256"]}}, stream)
         except FileExistsError:
             # The marker of an apply that stopped partway may be replaced by the run that finishes it.
             try:

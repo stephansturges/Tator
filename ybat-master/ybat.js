@@ -23980,6 +23980,7 @@ async function cancelRfDetrTrainingJobRequest() {
         }
         samStatusProgressEl.classList.add("active");
         samStatusProgressEl.setAttribute("aria-hidden", "false");
+        samStatusProgressEl.firstElementChild?.style.removeProperty("animation-play-state");
     }
 
     function hideSamPreloadProgress() {
@@ -23988,6 +23989,8 @@ async function cancelRfDetrTrainingJobRequest() {
         }
         samStatusProgressEl.classList.remove("active");
         samStatusProgressEl.setAttribute("aria-hidden", "true");
+        // The hidden bar's width animation would otherwise force a layout every frame.
+        samStatusProgressEl.firstElementChild?.style.setProperty("animation-play-state", "paused");
     }
 
     function beginSamActionStatus(message, { variant = "info" } = {}) {
@@ -83096,6 +83099,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         annotationCloseButton = document.getElementById("annotationCloseBtn");
         samStatusEl = document.getElementById("samStatus");
         samStatusProgressEl = document.getElementById("samStatusProgress");
+        if (!samStatusProgressEl?.classList.contains("active")) samStatusProgressEl?.firstElementChild?.style.setProperty("animation-play-state", "paused");
         polygonDrawToggle = document.getElementById("polygonDrawToggle");
         predictorElements.countInput = document.getElementById("predictorCount");
         predictorElements.applyButton = document.getElementById("predictorApply");
@@ -85647,6 +85651,18 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         observer.observe(document.body);
     }
 
+    // A hosted page stays open for hours. With no input, tool or animation in
+    // progress, repaint four times a second instead of on every display frame.
+    let hostedCanvasActiveAt = 0;
+    function markHostedCanvasActive() { hostedCanvasActiveAt = performance.now(); if (canvas) canvas.framerateLimit = Infinity; }
+    if (hostedMode) for (const type of ["pointermove", "pointerdown", "pointerup", "wheel", "keydown", "keyup", "resize"]) {
+        window.addEventListener(type, markHostedCanvasActive, { capture: true, passive: true });
+    }
+    function updateHostedCanvasRate() {
+        if (classSplitInstancePulse || window.TatorHostedCanvas?.hasPendingTools()) hostedCanvasActiveAt = performance.now();
+        canvas.framerateLimit = performance.now() - hostedCanvasActiveAt < 2000 ? Infinity : 4;
+    }
+
     const listenCanvas = () => {
         if (canvasDrawListenerBound && canvas) {
             ensureCanvasDimensions();
@@ -85658,6 +85674,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         canvas = new Canvas("canvas", initialWidth, initialHeight);
         ensureCanvasDimensions();
         canvas.on("draw", (context) => {
+            if (hostedMode) updateHostedCanvasRate();
             if (currentImage !== null) {
                 drawImage(context);
                 drawNewBbox(context);
@@ -88030,6 +88047,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         });
     }
 
+    let hostedDecodedImages = [];
     function setCurrentImage(image) {
         if (!image) return;
         if (hostedMode && image.annotationRelpath && image.annotationRelpath !== window.TatorHosted.imageId) {
@@ -88111,6 +88129,13 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 return;
             }
             image.object = imageObject;
+            if (hostedMode) {
+                // One hosted page steps through hundreds of images: keep only the
+                // last few decoded; an older one is fetched again when revisited.
+                hostedDecodedImages = [...hostedDecodedImages.filter((item) => item !== image), image];
+                while (hostedDecodedImages.length > 4) hostedDecodedImages.shift().object = undefined;
+                markHostedCanvasActive();
+            }
             image.dataUrl = dataUrl || image.dataUrl || null;
             const naturalWidth = imageObject.naturalWidth || imageObject.width || image.width || 0;
             const naturalHeight = imageObject.naturalHeight || imageObject.height || image.height || 0;

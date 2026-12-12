@@ -912,6 +912,8 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         # Hosted annotation exposes only the labeling pane. Workspace graphs
         # load Plotly separately; keep the legacy page's graph dependency intact.
         html = re.sub(r'<script src="plotly-[^"\n]+"></script>', '', html, count=1)
+        # The legacy pruning panel is hidden here; /pruning loads its own copy.
+        html = re.sub(r'<script src="dataset_pruning\.js[^"\n]*"></script>', '', html, count=1)
         html = html.replace('<script src="canvas.min.js', '<script>window.TatorHostedBoot=' + bootstrap + ';</script>\n<script src="/hosted_media_prefetch.js"></script>\n<script src="/hosted_queue.js"></script>\n<script src="/hosted_canvas.js"></script>\n<script src="/hosted_tools_ui.js"></script>\n<script src="canvas.min.js', 1)
         # Hide the unmanaged legacy tabs before first paint, then render the
         # role-aware navigation to hosted, snapshot-bound destinations.

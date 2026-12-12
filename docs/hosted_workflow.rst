@@ -204,13 +204,20 @@ read ahead is checked on arrival: the editing reservation is granted only for
 the version it names, the image's version and queue membership are read
 again, and if the version changed the image is opened afresh as a new page.
 
+A canvas page can stay open through hundreds of images. It keeps only the last
+four opened images decoded; an image further back is downloaded again when you
+return to it. When there has been no mouse, key or tool activity for two
+seconds, the canvas redraws four times a second instead of on every display
+frame, and any input brings it straight back to full speed.
+
 The hosted server compresses public JavaScript and CSS for browsers that support
 gzip and lets browsers revalidate those files when reopening a page. JSON
 replies under ``/api/hosted/`` larger than 1 KiB are gzip-compressed for such
 browsers too; image bytes are sent unchanged. Updated
 files receive new content validators. Dataset responses and authenticated pages
 remain uncached. The annotation page loads its labeling tools; the larger graph
-library loads separately when an administrator opens an analysis graph.
+library and the dataset pruning module load separately, on the pages that use
+them.
 
 The normal route through the workspace is::
 

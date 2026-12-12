@@ -3234,7 +3234,7 @@
                 <div class="training-wrapper two-col">
                     <section class="training-form-section">
                         <h2>Train SAM3 (text-promptable by default)</h2>
-                        <p class="training-help">Pick a dataset from Dataset Manager. By default we keep the SAM3 segmentation head so the resulting checkpoint works with text prompting; masks are only required if you opt in below.</p>
+                        <p class="training-help">Pick a dataset from Dataset Manager. This fine-tunes the full SAM3 model (vision, transformer and, unless frozen, language parts, each with its own learning rate), not LoRA adapters. By default we keep the SAM3 segmentation head so the resulting checkpoint works with text prompting; masks are only required if you opt in below.</p>
                         <div class="training-field">
                             <label>Dataset</label>
                             <div class="sam3-dataset-row">

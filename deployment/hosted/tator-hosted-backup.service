@@ -1,0 +1,28 @@
+[Unit]
+Description=Tator hosted encrypted recovery backup
+# Runs beside the live service and does not stop it. See
+# docs/hosted_operations.rst, "Scheduled backups".
+After=tator-hosted.service
+
+[Service]
+Type=oneshot
+User=tator
+Group=tator
+WorkingDirectory=/opt/tator
+EnvironmentFile=/etc/tator/hosted.env
+EnvironmentFile=/etc/tator/backup.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/tator/.venv/bin/python -m tools.hosted_recovery backup --database ${TATOR_HOSTED_STATE_DIR}/hosted.sqlite3 --artifacts ${TATOR_HOSTED_STATE_DIR}/artifacts --output-dir ${TATOR_BACKUP_DIR} --keep ${TATOR_BACKUP_KEEP} --recipient ${TATOR_BACKUP_RECIPIENT}
+# Lowest best-effort priority: annotators keep the disk and CPU. Not the idle
+# class, which can starve the short capture that holds the artifact lock.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+# The capture stages under the state directory's artifact store.
+ReadWritePaths=/var/lib/tator-hosted
+ReadWritePaths=/var/backups/tator

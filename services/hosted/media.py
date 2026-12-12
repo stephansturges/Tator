@@ -17,7 +17,7 @@ from typing import BinaryIO
 
 from PIL import Image, UnidentifiedImageError
 
-from .artifacts import ArtifactRef, ArtifactStore, open_regular
+from .artifacts import ArtifactRef, ArtifactStore, open_regular, validate_digest
 from .errors import DomainError
 
 
@@ -350,8 +350,9 @@ class HostedMedia:
             self.artifacts.put_bytes(original, expected_sha256=view["source_sha256"])
             return self._retain(working, view)
 
-    def _retain(self, working, view):
-        reference = self.artifacts.put_bytes(working, expected_sha256=view["sha256"])
+    def _retain(self, working, view, reference=None):
+        if reference is None or not self.artifacts.contains(reference):
+            reference = self.artifacts.put_bytes(working, expected_sha256=view["sha256"])
         encoded = json.dumps(view, sort_keys=True, separators=(",", ":"), allow_nan=False)
         with self.store.transaction() as con:
             existing = con.execute("SELECT view_json FROM hosted_media_views WHERE source_sha256=? AND policy=?",
@@ -371,19 +372,25 @@ class HostedMedia:
 
     def resolve(self, source: ArtifactRef | str, *, policy=MEDIA_VIEW_POLICY) -> dict:
         digest = source.sha256 if isinstance(source, ArtifactRef) else source
+        # A recorded view needs neither the shared artifact lock nor two full
+        # hashes: its source and working bytes are referenced, so collection
+        # cannot remove them, and every consumer verifies the working bytes
+        # it opens or pins. Image viewing therefore keeps going while an
+        # admission, backup or upload holds the lock.
+        validate_digest(digest)
+        with self.store.read_connection() as con:
+            row = con.execute("SELECT view_json FROM hosted_media_views WHERE source_sha256=? AND policy=?", (digest, policy)).fetchone()
+        if row:
+            return json.loads(row[0])
+        if policy != MEDIA_VIEW_POLICY:
+            raise DomainError("media_policy_upgrade_required", 409)
+        # First view: decode, encode and store the working bytes before the
+        # shared lock; only the reference commit needs it.
+        with self.artifacts.open(source) as stream:
+            working, view = working_media_bytes(stream)
+        reference = self.artifacts.put_bytes(working, expected_sha256=view["sha256"])
         with self.artifacts.exclusive():
-            self.artifacts.verify(source)
-            with self.store.read_connection() as con:
-                row = con.execute("SELECT view_json FROM hosted_media_views WHERE source_sha256=? AND policy=?", (digest, policy)).fetchone()
-            if row:
-                view = json.loads(row[0])
-                self.artifacts.verify(self.reference(view))
-                return view
-            if policy != MEDIA_VIEW_POLICY:
-                raise DomainError("media_policy_upgrade_required", 409)
-            with self.artifacts.open(source) as stream:
-                working, view = working_media_bytes(stream)
-            return self._retain(working, view)
+            return self._retain(working, view, reference)
 
     def capture_views(self, images) -> dict:
         """Read immutable descriptors cheaply; pin/open verifies their bytes."""

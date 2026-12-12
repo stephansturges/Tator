@@ -41,9 +41,13 @@ Encrypted full recovery backup
 ``create_encrypted_backup`` uses SQLite's backup operation, then enumerates
 immutable references from that captured database. Both steps and creation of
 hard-link pins occur while holding the artifact reference/GC lock. The lock is
-released before encryption. Removing a subsequently unreferenced store entry
-cannot remove a pinned backup input. Temporary pins are released after success
-or failure.
+released before the integrity check, hashing and encryption, so uploads and
+approvals wait only for the capture (seconds), not for the whole archive. The
+database is copied in one step: one read snapshot, which in WAL mode never
+blocks saves. Every pinned file is hashed once while the archive is written; a
+mismatch fails the backup and nothing is published. Removing a subsequently
+unreferenced store entry cannot remove a pinned backup input. Temporary pins
+are released after success or failure.
 
 The archive contains a versioned manifest, the consistent SQLite database and
 the exact referenced artifacts. File I/O and tar encryption are streamed. The
@@ -115,6 +119,57 @@ a restore drill. Back up the service unit, environment, external model/pricing
 JSON and proxy configuration separately; record how to reinstall the matching
 code and dependencies. Keep secrets in protected storage. A successful download
 alone does not prove recoverability: test decryption and continued work.
+
+Scheduled backups
+-----------------
+
+``deployment/hosted/`` has a daily systemd timer for the backup CLI:
+``tator-hosted-backup.service`` (system installation),
+``tator-hosted-backup-user.service`` (user installation; install it under the
+name ``tator-hosted-backup.service``), ``tator-hosted-backup.timer`` and
+``backup.env.example``. The service runs beside the live server, as the same
+user, at low CPU and disk priority, and does not stop anything. Annotators keep
+working: saves never wait, and uploads and approvals wait only for the short
+capture (the database copy plus one hard link per referenced file).
+
+1. Create a private archive directory, preferably on another disk than the
+   state directory, owned by the service user::
+
+       sudo install -d -o tator -g tator -m 0700 /var/backups/tator
+
+2. Copy ``backup.env.example`` to ``/etc/tator/backup.env`` (``root:tator``,
+   ``0640``) and set the public ``age1...`` recipient, the directory and the
+   number of archives to keep. The private identity stays off the server.
+3. Install and start the timer, then run one backup by hand and read its
+   result::
+
+       sudo install -m 0644 deployment/hosted/tator-hosted-backup.service deployment/hosted/tator-hosted-backup.timer /etc/systemd/system/
+       sudo systemctl daemon-reload
+       sudo systemctl enable --now tator-hosted-backup.timer
+       sudo systemctl start tator-hosted-backup.service
+       journalctl -u tator-hosted-backup.service -n 5
+       systemctl list-timers tator-hosted-backup.timer
+
+   For a user installation use ``~/.config/systemd/user``,
+   ``~/.config/tator/backup.env`` and ``systemctl --user``; keep lingering
+   enabled so the timer runs while nobody is signed in.
+
+Each run writes ``tator-hosted-<UTC time>.age`` with ``--output-dir`` and,
+with ``--keep N``, then removes older ``tator-hosted-*.age`` files in that
+directory so the newest N remain. It removes nothing else, and nothing at all
+when the backup failed. A failed run leaves the unit failed in
+``systemctl --failed``; watch for it. ``Persistent=true`` runs a missed backup
+at the next boot.
+
+Room needed: the capture stages a copy of the database under
+``artifacts/.staging`` on the state disk, and the archive is about the size of
+the database plus the referenced artifacts. A crash during a backup can leave
+a ``backup-*`` directory in ``artifacts/.staging``; it holds only a database
+copy and hard links and may be deleted when no backup is running.
+
+The archive directory is not off-site. Copy archives to separate storage on
+your own schedule, and restore one into an empty directory now and then (see
+below) to prove that they work.
 
 Restore into an empty destination
 ---------------------------------
@@ -203,6 +258,68 @@ After a successful restore:
 5. Reconcile provider spending before enabling paid accounts. Keep the old root
    and backups until any work newer than the recovered snapshot is accounted
    for; do not operate both copies as writable production installations.
+
+Running for months
+------------------
+
+The hosted service is meant to run unattended for months. One maintenance
+thread starts and stops with the application (``services/hosted/maintenance.py``).
+It wakes every five minutes (``TATOR_HOSTED_MAINTENANCE_SECONDS``; ``0`` turns
+it off), does small independent chores and logs a line only when it removed
+something, failed or took more than five seconds. Requests never wait for it.
+
+* **Database.** A passive WAL checkpoint (it never waits for readers and never
+  blocks a save); writers trim the log to 64 MiB after each complete
+  checkpoint. ``PRAGMA optimize`` runs at the first sweep and every six hours.
+* **Expired records.** Sign-in sessions a day past expiry, login attempts
+  older than a day and editor leases expired for an hour. Invitation links
+  stay (one per person at most, so an unaccepted invitation keeps showing as
+  expired). Annotation versions, submissions,
+  reviews, receipts, events and snapshots are history and are never removed.
+* **Leftover files.** Artifact staging files and materialized export downloads
+  older than a day, half-written thumbnails, thumbnails of an earlier
+  rendering version, and recovery backup downloads after seven days
+  (``TATOR_HOSTED_RECOVERY_DOWNLOAD_DAYS``): download a recovery backup and
+  keep it elsewhere; the server copy is only a staging file.
+* **Server job workspaces.** Each heavy job copies its images and models into a
+  ``native-*`` workspace under the job's ``native_root``. Published results
+  are kept in the artifact store, so a workspace is removed once nothing was
+  written in it for three days (``TATOR_HOSTED_WORKSPACE_DAYS``) and no job
+  from that root is still running or publishing.
+
+**Free disk.** ``TATOR_HOSTED_DISK_RESERVE_GB`` (default 5) is kept free on
+the state directory's disk for saving annotations. Inside the reserve, image
+uploads, requests larger than 32 MiB and new server jobs are refused with
+``507 disk_space_low`` and a sentence; saving, submitting and reviewing keep
+working. Below twice the reserve the log warns and ``/health`` reports
+``degraded``. If the disk does fill, a save that cannot be written is rolled
+back and answered with ``507 disk_full`` and ``commit_outcome:
+not_committed``, so the browser keeps the unsaved work. A busy database answers
+``503 database_busy`` with ``Retry-After`` instead of a bare server error.
+
+**Health.** ``GET /health`` costs one database read and a cached disk check.
+Anyone gets ``{"status": "ok" | "degraded" | "unavailable", "mode": "hosted"}``
+(HTTP 503 when the database cannot be read). A signed-in administrator also
+gets database and WAL size, free disk and reserve, the last maintenance run
+and the model worker runtime state.
+
+**Concurrency.** The service is one Uvicorn process. Database connections are
+reused per thread, and writers of that process queue on an in-process lock
+before SQLite's own lock, so short saves do not sleep in SQLite's busy
+handler behind each other. Reading an image already viewed once, and pinning
+images for a server job, no longer take the shared artifact lock; that lock is
+held only to link a file or commit a reference. Durability is unchanged
+(``synchronous=FULL``).
+
+**Stopping and restarting.** A normal stop lets requests in flight finish,
+stops the maintenance thread and model workers, and leaves editor leases to
+expire (two minutes). After a crash or ``kill -9`` nothing needs manual
+repair: SQLite recovers its log, the state and artifact locks are released
+with the process, interrupted heavy-job pins are removed when tools next start,
+and the maintenance thread removes half-written staging files and thumbnails.
+Leases and sessions use the wall clock: if the clock jumps forward, open
+editors reacquire their lease; if it jumps back, a lease can last longer by
+that amount.
 
 Storage reclamation
 -------------------

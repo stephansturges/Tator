@@ -595,3 +595,49 @@ def test_class_retirement_new_exports_leave_the_class_out_and_restored_archives_
     store.restore_class(admin, ds["id"], truck, "restore-truck", 4)
     ops.restore_archive(admin, archive["archive_id"], "restore-after-class")
     assert [obj["class_id"] for obj in store.image(admin, away["id"])["annotations"]["objects"]] == [truck]
+
+
+def test_low_disk_refuses_uploads_not_saves_and_image_reads_skip_the_artifact_lock(tmp_path):
+    import threading
+    import uuid
+    from fastapi.testclient import TestClient
+    from hosted_app import create_app
+
+    app = create_app(tmp_path / "state", testing=True)
+    app.state.auth.bootstrap("administrator", PASSWORD)
+    client = TestClient(app)
+    body = client.post("/api/hosted/login", json={"username": "administrator", "password": PASSWORD}).json()
+    client.headers.update({"x-tator-csrf": body["csrf"], "x-tator-instance": body["instance_id"]})
+    dataset = client.post("/api/hosted/datasets", json={"name": "Disk", "classes": ["Vehicle"], "operation_id": str(uuid.uuid4())}).json()
+
+    def upload():
+        content = io.BytesIO()
+        Image.new("RGB", (64, 48), "orange").save(content, format="PNG")
+        return client.post(f"/api/hosted/datasets/{dataset['id']}/incoming",
+                           files={"file": ("image.png", content.getvalue(), "image/png")}, data={"operation_id": str(uuid.uuid4())})
+
+    image = upload().json()
+    assert client.get(f"/api/hosted/images/{image['id']}/media").status_code == 200
+    # A recorded view is read while another thread holds the shared artifact lock.
+    served = {}
+    reader = threading.Thread(target=lambda: served.update(status=client.get(f"/api/hosted/images/{image['id']}/media").status_code))
+    with app.state.artifacts.exclusive():
+        reader.start()
+        reader.join(5)
+        assert served.get("status") == 200
+    reader.join()
+
+    maintenance = app.state.maintenance
+    maintenance.reserve_bytes = 10 ** 18
+    maintenance.disk(fresh=True)
+    refused = upload()
+    assert refused.status_code == 507 and refused.json()["error"] == "disk_space_low"
+    record = client.post(f"/api/hosted/images/{image['id']}/editor", json={
+        "editor_id": "disk-editor", "expected_version": image["current_version"], "generation": image["generation"]}).json()
+    saved = client.post(f"/api/hosted/images/{image['id']}/save", json={
+        "expected_version": record["current_version"], "generation": record["generation"], "editor_id": "disk-editor",
+        "operation_id": str(uuid.uuid4()), "annotations": {"objects": []}})
+    assert saved.status_code == 200, saved.text
+    health = client.get("/health").json()
+    assert health["status"] == "degraded" and health["disk"]["state"] == "critical"
+    assert TestClient(app).get("/health").json() == {"status": "degraded", "mode": "hosted"}

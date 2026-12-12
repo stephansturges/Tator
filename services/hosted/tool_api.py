@@ -1,7 +1,7 @@
 """Authenticated hosted assistance boundary and trusted model selection."""
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import asdict, replace
 import hashlib
 import json
@@ -1430,7 +1430,14 @@ class ToolController:
             candidate_reference = None
             # Pinning a large dataset need not block another user's status,
             # inference completion or model preference reads on our lock.
-            with self.artifacts.exclusive():
+            # Nor does it hold the shared artifact lock: every blob pinned here
+            # is already referenced (snapshot members, Incoming images,
+            # installed models, published results), so collection cannot
+            # remove it, and pin() and media.resolve() lock only their own
+            # link or reference commit. Holding it across this block once
+            # stopped image viewing for the whole service during a
+            # full-dataset admission.
+            with nullcontext():
                 directory = Path(tempfile.mkdtemp(prefix="heavy-", dir=self.media_root))
                 native_config = dict(spec.config)
                 injected_cache = []
@@ -1532,11 +1539,11 @@ class ToolController:
             admission.update(phase="preparing images", total=len(content["images"]))
             for index, image in enumerate(content["images"], 1):
                 self._admission_check(admission)
-                # Lock per image only, so image loading elsewhere never waits
-                # for a whole dataset to be prepared.
-                with self.artifacts.exclusive():
-                    view = self.media.resolve(image["media_hash"])
-                    ref = self.artifacts.pin(self.media.reference(view), directory)
+                # resolve() and pin() take the shared lock only for their own
+                # link or reference commit and hash outside it, so image
+                # loading elsewhere never waits for a dataset to be prepared.
+                view = self.media.resolve(image["media_hash"])
+                ref = self.artifacts.pin(self.media.reference(view), directory)
                 image["working_media"] = view
                 image["media_path"] = str(directory / ref.sha256)
                 admission["done"] = index

@@ -7,7 +7,9 @@ import argparse
 import dataclasses
 import importlib
 import json
+import re
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -26,6 +28,32 @@ def callback(value: str):
     return function
 
 
+SCHEDULED_NAME = re.compile(r"^tator-hosted-\d{8}T\d{6}Z\.age$")
+
+
+def scheduled_output(directory: Path) -> Path:
+    """A new archive name for --output-dir; the UTC time sorts by age."""
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError("--output-dir must be an existing real directory.")
+    return directory / time.strftime("tator-hosted-%Y%m%dT%H%M%SZ.age", time.gmtime())
+
+
+def prune_scheduled(directory: Path, keep: int, created: Path) -> list[str]:
+    """Remove older archives this CLI named in --output-dir, newest `keep` stay.
+
+    Runs only after a new archive was published. Touches nothing else in the
+    directory: other names, symlinks and non-files are left alone.
+    """
+    archives = sorted(path for path in directory.iterdir()
+                      if SCHEDULED_NAME.fullmatch(path.name) and not path.is_symlink() and path.is_file())
+    removed = []
+    for path in archives[:max(len(archives) - keep, 0)]:
+        if path != created:
+            path.unlink()
+            removed.append(path.name)
+    return removed
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--age", default="age", help="Installed age executable (required for recovery archives)")
@@ -34,7 +62,10 @@ def main(argv: list[str] | None = None) -> int:
     backup = commands.add_parser("backup", help="Create an encrypted consistent recovery archive")
     backup.add_argument("--database", type=Path, required=True)
     backup.add_argument("--artifacts", type=Path, required=True)
-    backup.add_argument("--output", type=Path, required=True)
+    target = backup.add_mutually_exclusive_group(required=True)
+    target.add_argument("--output", type=Path, help="New archive file to create")
+    target.add_argument("--output-dir", type=Path, help="Existing directory; the archive is named tator-hosted-<UTC time>.age (for scheduled backups)")
+    backup.add_argument("--keep", type=int, help="With --output-dir: after a successful backup keep only this many newest tator-hosted-*.age archives there")
     backup.add_argument("--recipient", required=True, help="Public age recipient; keep private identity separately on the Mac")
     backup.add_argument("--references", default="services.hosted.operations:recovery_artifact_references", help="Trusted operator override of the standard hosted artifact enumerator (module:function)")
     restore = commands.add_parser("restore", help="Restore into an absent or empty root while the destination server is stopped")
@@ -50,11 +81,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "check-age":
             result = {"age_version": age.check_available()}
         elif args.command == "backup":
+            if args.keep is not None and (args.output_dir is None or args.keep < 1):
+                raise ValueError("--keep needs --output-dir and a count of at least 1.")
             age.check_available()
+            output = args.output if args.output is not None else scheduled_output(args.output_dir)
             result = dataclasses.asdict(create_encrypted_backup(
-                args.database, ArtifactStore(args.artifacts), args.output,
+                args.database, ArtifactStore(args.artifacts), output,
                 recipient=args.recipient, references=callback(args.references), age=age,
             ))
+            if args.keep is not None:
+                result["removed_older_archives"] = prune_scheduled(args.output_dir, args.keep, output.absolute())
         else:
             artifact_cache = None
             if args.reuse_artifacts is not None:

@@ -74,6 +74,8 @@ class CaptionJobs:
             con.execute("CREATE TABLE IF NOT EXISTS hosted_caption_jobs (id TEXT PRIMARY KEY,actor_id TEXT NOT NULL,actor_json TEXT NOT NULL,request_json TEXT NOT NULL,runtime_identity TEXT NOT NULL,state TEXT NOT NULL,worker_id TEXT,attempts_json TEXT NOT NULL,result_json TEXT,error TEXT,cancel_requested INTEGER NOT NULL DEFAULT 0,created_at REAL NOT NULL,updated_at REAL NOT NULL)")
             if "auto_resumes" not in {row[1] for row in con.execute("PRAGMA table_info(hosted_caption_jobs)")}:
                 con.execute("ALTER TABLE hosted_caption_jobs ADD COLUMN auto_resumes INTEGER NOT NULL DEFAULT 0")
+            # Every editor lease looks up the caller's waiting caption jobs.
+            con.execute("CREATE INDEX IF NOT EXISTS hosted_caption_jobs_actor ON hosted_caption_jobs(actor_id,state)")
 
     def _recover(self):
         with self.lock:

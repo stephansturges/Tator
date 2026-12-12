@@ -5390,6 +5390,13 @@ TATOR_UI_ASSETS = {
     "plotly-2.35.2.min.js",
     "ybat.css",
     "ybat.js",
+    "tator_theme.css",
+}
+TATOR_UI_FONTS = {
+    "schibsted-grotesk-latin-wght-normal.woff2",
+    "ibm-plex-mono-latin-400-normal.woff2",
+    "ibm-plex-mono-latin-500-normal.woff2",
+    "ibm-plex-mono-latin-600-normal.woff2",
 }
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -17918,7 +17925,7 @@ def _storage_library_owns_http_request(scope) -> bool:
         return False
     if path in {"/", "/tator.html", "/health", "/openapi.json", "/docs", "/favicon.ico"}:
         return False
-    if path.lstrip("/") in TATOR_UI_ASSETS:
+    if path.lstrip("/") in TATOR_UI_ASSETS or path.startswith("/fonts/"):
         return False
     if path in {"/class_analysis/cache/purge", "/class_analysis/cache/budget"}:
         return False
@@ -124993,6 +125000,18 @@ def serve_tator_ui_asset(asset_name: str) -> FileResponse:
     if not asset_path.exists() or not asset_path.is_file():
         raise HTTPException(status_code=404, detail="ui_asset_not_found")
     return FileResponse(str(asset_path))
+
+
+@app.head("/fonts/{font_name}", include_in_schema=False)
+@app.get("/fonts/{font_name}", include_in_schema=False)
+def serve_tator_ui_font(font_name: str) -> FileResponse:
+    # The interface fonts vendored in ybat-master/fonts (SIL OFL), by name only.
+    if font_name not in TATOR_UI_FONTS:
+        raise HTTPException(status_code=404, detail="ui_asset_not_found")
+    font_path = TATOR_UI_DIR / "fonts" / font_name
+    if not font_path.is_file():
+        raise HTTPException(status_code=404, detail="ui_asset_not_found")
+    return FileResponse(str(font_path), media_type="font/woff2", headers={"Cache-Control": "public, max-age=86400"})
 
 
 if os.environ.get("COORD_ROUNDTRIP_TEST") == "1":

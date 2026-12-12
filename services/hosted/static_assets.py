@@ -140,3 +140,35 @@ class PublicStaticAssets:
         headers["Content-Length"] = str(len(body))
         return Response(b"" if request.method == "HEAD" else body, headers=headers,
             media_type="text/javascript" if candidate.suffix == ".js" else "text/css")
+
+    def font(self, name: str, request: Request) -> Response:
+        """The vendored interface fonts (``fonts/*.woff2``), named one by one.
+
+        WOFF2 is already compressed, so it is sent as is; a file name never
+        changes its bytes without a new name, so browsers may keep it a day.
+        """
+        if name not in FONT_FILES:
+            raise DomainError("not_found", 404)
+        try:
+            path = (self.root / "fonts" / name).resolve(strict=True)
+            if path.parent != self.root / "fonts":
+                raise DomainError("not_found", 404)
+            asset = self._load(path)
+        except (OSError, RuntimeError):
+            raise DomainError("not_found", 404) from None
+        headers = {"Cache-Control": "public, max-age=86400", "ETag": asset.original_etag}
+        request.state.public_static_response = True
+        if asset.original_etag in [value.strip() for value in request.headers.get("if-none-match", "").split(",")]:
+            return Response(status_code=304, headers=headers)
+        headers["Content-Length"] = str(len(asset.original))
+        return Response(b"" if request.method == "HEAD" else asset.original, headers=headers, media_type="font/woff2")
+
+
+# The fonts in ``ybat-master/fonts`` (SIL Open Font License, see the LICENSE
+# files beside them). Only these names are served.
+FONT_FILES = frozenset({
+    "schibsted-grotesk-latin-wght-normal.woff2",
+    "ibm-plex-mono-latin-400-normal.woff2",
+    "ibm-plex-mono-latin-500-normal.woff2",
+    "ibm-plex-mono-latin-600-normal.woff2",
+})

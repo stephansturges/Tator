@@ -53,7 +53,8 @@ Server (``tator-hosted`` service, ``hosted.env``)
 
 ``TATOR_HOSTED_DISK_RESERVE_GB``
    Default: ``5`` GiB. Free space kept in reserve on the state directory's
-   disk. Below it the server refuses new writes with ``507 disk_space_low``. Read by ``services/hosted/maintenance.py``. Safe to
+   disk. Below it new bulk data is refused with ``507 disk_space_low`` so the
+   reserve stays free for saving annotations. Read by ``services/hosted/maintenance.py``. Safe to
    change; restart.
 
 ``TATOR_HOSTED_EXPORT_DAYS``

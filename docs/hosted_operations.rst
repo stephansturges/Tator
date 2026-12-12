@@ -530,3 +530,52 @@ The source attestation is qualified against the pinned native package after
 checkpoint loading and descriptor inference. A future vendor update containing
 conditional or repeated function definitions can be rejected by the strict
 loaded-source check. Requalify that source update; do not bypass the guard.
+
+Troubleshooting
+---------------
+
+The server refuses a request with a short code rather than half-doing it. In
+every case below nothing was saved unless the message says otherwise; the page
+keeps the person's unsaved work so it can be retried.
+
+``507 disk_space_low``
+   Seen: "The server's disk is almost full ... so <action> is paused."
+   Meaning: free space on the state directory's disk fell inside the reserve
+   (``TATOR_HOSTED_DISK_RESERVE_GB``, default 5 GiB). New bulk data is refused
+   so the reserve stays available for saving annotations; annotation saves
+   still work. Do: free space (old exports, recovery downloads and backups
+   outside the state directory), or enlarge the disk. No restart is needed.
+
+``507 disk_full``
+   Seen: "The server's disk is full, so this change was not saved."
+   Meaning: the database write itself failed for lack of space and was rolled
+   back. Do: free space at once, then ask people to retry from their open page.
+
+``503 database_busy``
+   Seen: "The server is busy and did not save this change. Try again in a
+   moment." The response carries ``Retry-After: 2``. Meaning: another write
+   held the database. Do: retry. If it persists, look for a long-running
+   command (for example ``tools/hosted_apply_selection.py`` or a restore)
+   writing to the same database.
+
+``503 image_file_unavailable``
+   Seen: "This image's stored file cannot be read on the server." Meaning: the
+   database row exists but the stored image file is missing or unreadable.
+   Do: check the artifacts directory, its mount and permissions; restore the
+   file from a backup if it is gone.
+
+``503 export_file_unavailable``
+   Seen: "This export's stored file cannot be read on the server. Prepare the
+   export again." Meaning: the prepared file was removed (exports older than
+   ``TATOR_HOSTED_EXPORT_DAYS`` are deleted) or is unreadable. Do: prepare the
+   export again.
+
+``429 caption_job_queue_full`` and ``429 paid_batch_queue_full``
+   Meaning: the queue for that worker kind is at capacity. Do: wait for queued
+   jobs to finish or cancel some, then submit again.
+
+``409 installation_changed``
+   Seen: "Reconnect before saving to this installation." Meaning: the page was
+   opened against a different installation (for example before a restore or a
+   new state directory). Do: reload the page and sign in again; unsaved work
+   on the old page belongs to the old installation.

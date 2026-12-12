@@ -18,21 +18,22 @@
     const SAM3_TEXT_WINDOW_PULSE_MS = 950;
     let themeToggleButton = null;
     let themeToggleClickTimer = null;
-    let previousClassicThemeMode = THEME_LIGHT;
+    let previousClassicThemeMode = THEME_DARK;
     let pipboyAccentMode = PIPBOY_GREEN;
 
     function normalizeThemeMode(value) {
-        if (value === THEME_DARK || value === THEME_PIPBOY) {
+        if (value === THEME_LIGHT || value === THEME_PIPBOY) {
             return value;
         }
-        return THEME_LIGHT;
+        return THEME_DARK;
     }
 
+    // Dark unless light was chosen; an empty store opens in Dark.
     function getSavedDarkModePreference() {
         try {
-            return window.localStorage?.getItem(DARK_THEME_STORAGE_KEY) === "1";
+            return window.localStorage?.getItem(DARK_THEME_STORAGE_KEY) !== "0";
         } catch {
-            return false;
+            return true;
         }
     }
 
@@ -160,6 +161,7 @@
     function setThemeMode(mode, options = {}) {
         const normalized = normalizeThemeMode(mode);
         const isDarkSurface = normalized === THEME_DARK || normalized === THEME_PIPBOY;
+        document.documentElement.dataset.theme = normalized;
         document.documentElement.classList.toggle(DARK_THEME_CLASS, isDarkSurface);
         document.documentElement.classList.toggle(PIPBOY_THEME_CLASS, normalized === THEME_PIPBOY);
         if (document.body) {

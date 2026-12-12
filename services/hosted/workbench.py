@@ -86,9 +86,15 @@ def client_options(url: str, *, asynchronous: bool) -> dict:
     return {"base_url": url, "trust_env": False, "cookies": jar}
 
 
+# Dark unless the person chose Light or Pip-Boy (the keys the workspace and canvas share).
+THEME_SCRIPT = ('<script>try{const r=document.documentElement,m=localStorage.getItem("tator.themeMode");'
+                'r.dataset.theme=["light","dark","pipboy"].includes(m)?m:"dark";'
+                'if(m==="pipboy"&&localStorage.getItem("tator.pipboyAccent")==="amber")r.dataset.pipboyAccent="amber"}catch(e){}</script>')
+
+
 def _page_unavailable() -> HTMLResponse:
     return HTMLResponse('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Workbench unavailable</title>'
-                        '<link rel="stylesheet" href="/hosted.css"></head><body><main class="hosted-login">'
+                        '<link rel="stylesheet" href="/tator_theme.css"><link rel="stylesheet" href="/hosted.css">' + THEME_SCRIPT + '</head><body><main class="hosted-login">'
                         '<h1>Workbench unavailable</h1><p>This server has no workbench service configured. The hosted '
                         'admin tools remain available.</p><p><a href="/">Back to the admin workspace</a></p></main></body></html>',
                         status_code=503)
@@ -122,7 +128,7 @@ def install_workbench(app, *, auth, origin: str, cookie: str, web_root: Path, ur
                 return RedirectResponse("/?" + urlencode({"next": "/workbench" + (f"?{request.url.query}" if request.url.query else "")}), status_code=303)
             if error.code == "administrator_required" and "text/html" in request.headers.get("accept", ""):
                 return HTMLResponse('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Tator · For administrators</title>'
-                                    '<link rel="stylesheet" href="/hosted.css"></head><body><main class="hosted-login">'
+                                    '<link rel="stylesheet" href="/tator_theme.css"><link rel="stylesheet" href="/hosted.css">' + THEME_SCRIPT + '</head><body><main class="hosted-login">'
                                     '<h1>For administrators</h1><p>The workbench is for administrators. Your assigned images '
                                     'are in the dataset workspace.</p><p><a href="/">Back to the dataset workspace</a></p></main></body></html>',
                                     status_code=403)

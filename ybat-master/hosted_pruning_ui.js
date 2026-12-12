@@ -1,14 +1,14 @@
 /* Authenticated hosting adapter; the established pruning controls stay intact. */
 (async () => {
     "use strict";
-    // Follow the theme chosen in the dataset workspace (same stored keys).
+    // Follow the theme chosen in the dataset workspace (same stored keys); Dark when nothing is stored.
     try {
-        const mode = localStorage.getItem("tator.themeMode"), root = document.documentElement;
-        if (["dark", "pipboy"].includes(mode)) {
-            root.dataset.theme = mode; root.classList.add("theme-dark");
-            if (mode === "pipboy" && localStorage.getItem("tator.pipboyAccent") === "amber") root.dataset.pipboyAccent = "amber";
-        }
-    } catch (_error) { /* storage unavailable: keep the light theme */ }
+        const stored = localStorage.getItem("tator.themeMode"), root = document.documentElement;
+        const mode = ["light", "pipboy"].includes(stored) ? stored : "dark";
+        root.dataset.theme = mode;
+        if (mode !== "light") root.classList.add("theme-dark");
+        if (mode === "pipboy" && localStorage.getItem("tator.pipboyAccent") === "amber") root.dataset.pipboyAccent = "amber";
+    } catch (_error) { /* storage unavailable: the page's own Dark default applies */ }
     const boot = window.TatorPruningBoot, notice = document.getElementById("hostedPruningNotice");
     let context, instance;
     const base = `/api/hosted/analysis/jobs/${encodeURIComponent(boot.job_id)}`;

@@ -1,6 +1,7 @@
 import copy
 import math
 
+import pytest
 from PIL import Image
 
 import localinferenceapi as api
@@ -825,20 +826,15 @@ def test_qwen_refinement_preview_failure_keeps_scalar_rail(
         point_id="point_refined",
     )
 
-    observation = (
+    # Since 51883a2 an unverifiable spatial preview fails the review closed
+    # instead of silently continuing with the scalar rail only.
+    with pytest.raises(
+        RuntimeError, match="class_analysis_spatial_evidence_integrity_failed"
+    ):
         api._class_analysis_qwen_review_refinement_observation(
             job,
             _refined_point(),
         )
-    )
-
-    assert observation["preview_status"] == "unavailable"
-    assert observation["image_paths"] == []
-    assert observation["evidence"] == []
-    assert observation["patch_refinement"]["status"] == (
-        "explained_not_outlier"
-    )
-    assert "cannot override" in observation["summary"]
 
 
 def test_final_vlm_context_keeps_refinement_preview_advisory(

@@ -39,12 +39,26 @@ def _build_store(tmp_path):
             "review_priority_score": 2,
         },
     ]
+    # Since d826087 the session store refuses points without a bound
+    # annotation identity.
+    for index, point in enumerate(points, start=1):
+        point.update(
+            {
+                "identity_status": "ready",
+                "annotation_entity_id": f"entity-{point['point_id']}",
+                "annotation_entity_revision": 1,
+                "annotation_entity_record_revision": f"rev-{index}",
+                "annotation_source_identity": "source-a",
+                "source_record_key": f"train:{point['image_relpath']}",
+                "annotation_attestation": "a" * 64,
+            }
+        )
     build_class_analysis_session_store(
         path,
         points,
         summary={},
         request={},
-        projection_coordinates={},
+        projection_coordinates={"global_pca": [[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]]},
         expected_point_count=len(points),
     )
     return path, points
@@ -54,9 +68,11 @@ def test_evidence_tasks_resume_in_source_groups_and_promote(tmp_path):
     path, points = _build_store(tmp_path)
     assert initialize_class_analysis_evidence_tasks(path, points) == {"pending": 3}
 
-    first = claim_class_analysis_evidence_batch(path, limit=2)
+    first = claim_class_analysis_evidence_batch(path, limit=2, owner_id="worker-1")
     assert [item["point_id"] for item in first["items"]] == ["a", "b"]
-    assert release_class_analysis_evidence_leases(path) == 2
+    # Unexpired leases are released only by their owner.
+    assert release_class_analysis_evidence_leases(path) == 0
+    assert release_class_analysis_evidence_leases(path, owner_id="worker-1") == 2
 
     assert promote_class_analysis_evidence_task(path, "c") is True
     promoted = claim_class_analysis_evidence_batch(path, limit=1)

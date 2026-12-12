@@ -97,6 +97,7 @@ class ClassAnalysisQualityUiContractTests(unittest.TestCase):
             "const assert = require('assert');",
             "const classSplitState = {startupOperation: {token: 17}, multiSelectionActionInFlight: false, adaptiveRankingOperation: null, relabelInFlight: false, reviewActionPendingPointIds: new Set(), reviewCommitDrainPromise: null, reviewDispositionReconciliationPointIds: new Set(), reviewDispositionHydrationTimer: null, reviewDispositionHydrationTargets: new Map(), reviewDispositionHydrationInFlight: new Set(), currentJobId: ''};",
             "const annotationSourceState = {saveInFlight: false, dirtyRecordsByKey: new Map()};",
+            "let dqeWorkspaceBusy = false;",
             "function classSplitReviewDispositionInFlightForJob() { return false; }",
             "function classSplitReviewHistoryDeleteOperation() { return null; }",
             "function classSplitPendingReviewCommitCountForJob() { return 0; }",

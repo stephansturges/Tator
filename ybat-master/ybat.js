@@ -89748,7 +89748,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 id: "magic_tweak",
                 group: "Box edits",
                 label: "Magic tweak",
-                description: "Run magic tweak on selected boxes or the current class.",
+                description: "Tap: refine the current box with SAM; a result that moves away from the box is rejected. Double-tap: refine the selected boxes, or every box of the current class after confirmation.",
                 defaultBindings: [makeBinding("KeyW", "W")],
                 run: () => {
                     handleMagicTweakTapHotkey();

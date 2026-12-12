@@ -106,7 +106,7 @@
     window.addEventListener("storage", event => { if (event.key === "tator.hosted.session-event" && state.session) { loginView(); notice("The signed-in account changed in another tab. Sign in or reload to continue."); } });
     function loginView() {
         state.session = null; state.sessionEpoch++; state.sequence++; state.workspaceSequence++; state.userSequence++; state.classSequence++; state.submissionSequence++; state.countSequence++;
-        state.images = []; state.datasets = []; state.users = []; state.submissions = []; state.classDataset = null; state.detail = null; state.selected.clear();
+        state.images = []; state.datasets = []; state.users = []; state.submissions = []; state.classDataset = null; state.detail = state.counts = null; state.detailFresh = false; state.selected.clear();
         for (const id of ["imageGrid", "userList", "classList", "classRequestList", "submissionList", "datasetChoice", "assignee"]) $(id).replaceChildren();
         document.querySelectorAll("dialog[open]").forEach((dialog) => dialog.close());
         $("invitationLink").value = ""; $("invitation").hidden = true;
@@ -197,7 +197,7 @@
     const datasetName = () => state.datasets.find(row => row.id === $("datasetChoice").value)?.name || "";
     function incomingCount(counts) { return ["unassigned", "assigned", "returned", "submitted"].reduce((sum, key) => sum + (counts?.[key] || 0), 0); }
     function drawTabs() {
-        const counts = state.detail?.id === $("datasetChoice").value ? state.detail.counts || {} : null;
+        const id = $("datasetChoice").value, counts = state.counts?.id === id ? state.counts.counts : state.detail?.id === id ? state.detail.counts || {} : null;
         for (const button of $("views").children) {
             const badge = button.querySelector(".view-count"); if (!badge) continue;
             const value = !counts ? null : {confirmed: counts.confirmed || 0, incoming: incomingCount(counts), submitted: counts.submitted || 0}[button.dataset.view];
@@ -235,14 +235,29 @@
         }
         box.hidden = false;
     }
+    // The counts come from the quick dataset list. The full record, read only for its
+    // import report and slow on large imported datasets, is read once per dataset and
+    // again when the workspace reloads; views and the grid never wait for it.
     async function refreshCounts() {
         const id = $("datasetChoice").value, sequence = ++state.countSequence;
-        if (!id || state.session?.user.role !== "admin") { state.detail = null; drawTabs(); drawImportReport(); return; }
+        if (!id || state.session?.user.role !== "admin") { state.detail = state.counts = null; drawTabs(); drawImportReport(); return; }
+        if ((state.detail?.id !== id || !state.detailFresh) && state.detailRequest !== id) refreshDetail(id);
+        // The workspace has just read the list: use its counts once instead of reading it again.
+        if (state.counts?.id === id && state.counts.fresh) { state.counts.fresh = false; drawTabs(); return; }
+        try {
+            const row = (await api("/datasets")).datasets.find(dataset => dataset.id === id);
+            if (sequence !== state.countSequence || id !== $("datasetChoice").value) return;
+            state.counts = row ? {id, counts: row.counts || {}} : null; drawTabs();
+        } catch (error) { if (!error.stale && sequence === state.countSequence) { state.counts = null; drawTabs(); } }
+    }
+    async function refreshDetail(id) {
+        state.detailRequest = id;
         try {
             const detail = await api(`/datasets/${encodeURIComponent(id)}`);
-            if (sequence !== state.countSequence || id !== $("datasetChoice").value) return;
-            state.detail = detail; drawTabs(); drawImportReport();
-        } catch (error) { if (!error.stale && sequence === state.countSequence) { state.detail = null; drawTabs(); drawImportReport(); } }
+            if (id !== $("datasetChoice").value) return;
+            state.detail = detail; state.detailFresh = true; drawTabs(); drawImportReport();
+        } catch (error) { if (!error.stale && id === $("datasetChoice").value) { state.detail = null; drawImportReport(); } }
+        finally { if (state.detailRequest === id) state.detailRequest = null; }
     }
     function syncDatasetActions() {
         const isAdmin = state.session?.user.role === "admin", none = !state.datasets.length;
@@ -297,10 +312,12 @@
         do {
             const query = queueQuery(500);
             if (state.view === "incoming") query.set("not_assigned", "true");
-            if (cursor) query.set("cursor", cursor);
+            // The first page counts the matches; later pages skip that count.
+            if (cursor) { query.set("cursor", cursor); query.delete("include_total"); }
             const page = await api(`/queue?${query}`);
             if (stale()) return;
-            total = page.total; if (total > SELECTION_LIMIT) throw new Error(`${total.toLocaleString()} eligible images match. Narrow the search or filter to at most ${SELECTION_LIMIT.toLocaleString()} for one selection.`);
+            if (Number.isFinite(page.total)) total = page.total;
+            if (total > SELECTION_LIMIT) throw new Error(`${total.toLocaleString()} eligible images match. Narrow the search or filter to at most ${SELECTION_LIMIT.toLocaleString()} for one selection.`);
             rows.push(...page.images); cursor = page.next_cursor;
             if (cursor) $("imageMatchCount").textContent = `Collecting ${rows.length.toLocaleString()} of ${total.toLocaleString()} eligible images…`;
         } while (cursor && rows.length < SELECTION_LIMIT);
@@ -336,12 +353,19 @@
         if (!isAdmin || state.view !== "submitted") return;
         $("reviewAnnotator").replaceChildren(new Option("All annotators", ""), ...state.users.map(user => new Option(personLabel(user), user.id)));
         $("reviewAnnotator").value = state.filters.annotator;
-        const sequence = state.sequence, dataset = $("datasetChoice").value, tranches = []; let cursor = null;
+        const ticket = state.reviewTrancheTicket = (state.reviewTrancheTicket || 0) + 1, dataset = $("datasetChoice").value;
         if (!dataset) return;
-        do { const q = new URLSearchParams({dataset_id: dataset, limit: "100"}); if (cursor) q.set("cursor", cursor); const page = await api(`/tranches?${q}`); if (sequence !== state.sequence || dataset !== $("datasetChoice").value) return; tranches.push(...page.tranches); cursor = page.next_cursor; } while (cursor);
-        $("reviewTranche").replaceChildren(new Option("All tranches", ""), ...tranches.map(t => new Option(t.name, t.id)));
-        if (!tranches.some(t => t.id === state.filters.tranche)) state.filters.tranche = "";
-        $("reviewTranche").value = state.filters.tranche;
+        // Only open tranches can hold submitted images (closing needs every member finished).
+        const fill = async () => {
+            const tranches = []; let cursor = null;
+            do { const q = new URLSearchParams({dataset_id: dataset, limit: "100", lifecycle: "open"}); if (cursor) q.set("cursor", cursor); const page = await api(`/tranches?${q}`); if (ticket !== state.reviewTrancheTicket || dataset !== $("datasetChoice").value || state.view !== "submitted") return; tranches.push(...page.tranches); cursor = page.next_cursor; } while (cursor);
+            $("reviewTranche").replaceChildren(new Option("All tranches", ""), ...tranches.map(t => new Option(t.name, t.id)));
+            if (!tranches.some(t => t.id === state.filters.tranche)) state.filters.tranche = "";
+            $("reviewTranche").value = state.filters.tranche;
+        };
+        // A tranche named in the address is checked before the images use it; otherwise the list loads alongside them.
+        if (state.filters.tranche) return fill();
+        fill().catch(error => { if (!error.stale && ticket === state.reviewTrancheTicket) notice(error.message, true); });
     }
     async function refreshUsers() {
         const sequence = ++state.userSequence, previous = $("assignee").value;
@@ -535,8 +559,9 @@
         $("workspace").dataset.view = value;
         drawTitle(); drawImportReport();
         window.dispatchEvent(new Event("tator:hosted-view"));
-        await prepareFilters(); if (!currentImages(captured)) return; await loadImages();
-        if (state.session?.user.role === "annotator") await loadSubmissions();
+        await prepareFilters(); if (!currentImages(captured)) return;
+        // An annotator's submitted work (all datasets) loads alongside the work list.
+        await Promise.all([loadImages(), loadSubmissions()]);
     }
     async function switchDataset(id, route = "push") {
         if (!state.datasets.some(d => d.id === id)) throw new Error("Dataset unavailable for this account.");
@@ -547,7 +572,7 @@
     }
     async function workspace() {
         window.dispatchEvent(new Event("tator:hosted-session"));
-        const sequence = ++state.workspaceSequence;
+        const sequence = ++state.workspaceSequence; state.detailFresh = false;
         $("invitePanel").hidden = true; $("logout").hidden = false;
         $("accountName").textContent = `${state.session.user.username} · ${state.session.user.role === "admin" ? "Administrator" : "Annotator"}`; $("logout").title = `Signed in as ${$("accountName").textContent}`;
         const isAdmin = state.session.user.role === "admin";
@@ -563,16 +588,21 @@
             }
             button.onclick = () => action(button, () => navigate(key)); $("views").append(button);
         }
+        // People (administrators) or the first page of one's own tranches (annotators)
+        // load alongside the datasets instead of one round trip after them.
+        const people = isAdmin ? refreshUsers().then(() => null, error => error) : null;
+        const firstTranches = isAdmin ? null : api(`/tranches?${new URLSearchParams({limit: "100"})}`).then(page => ({page}), error => ({error}));
         const result = await api("/datasets");
         if (sequence !== state.workspaceSequence) return;
         state.datasets = result.datasets;
         if (!isAdmin) {
             // Finished tranches remain discoverable without granting access to
             // dataset classes, guidance, pixels or other people's annotations.
-            let cursor = null;
+            let cursor = null, first = await firstTranches;
             do {
-                const params = new URLSearchParams({limit: "100"}); if (cursor) params.set("cursor", cursor);
-                const personal = await api(`/tranches?${params}`);
+                let personal;
+                if (first) { if (first.error) throw first.error; personal = first.page; first = null; }
+                else { const params = new URLSearchParams({limit: "100", cursor}); personal = await api(`/tranches?${params}`); }
                 if (sequence !== state.workspaceSequence) return;
                 for (const tranche of personal.tranches) if (!state.datasets.some(d => d.id === tranche.dataset_id)) state.datasets.push({id: tranche.dataset_id, name: tranche.dataset_name, metadata_only: true});
                 cursor = personal.next_cursor;
@@ -582,10 +612,12 @@
         const previous = route.get("dataset") || before; $("datasetChoice").replaceChildren();
         for (const dataset of state.datasets) { const option = node("option", dataset.name); option.value = dataset.id; $("datasetChoice").append(option); }
         if (state.datasets.some((row) => row.id === previous)) $("datasetChoice").value = previous;
+        const chosen = isAdmin && state.datasets.find(row => row.id === $("datasetChoice").value);
+        state.counts = chosen?.counts ? {id: chosen.id, counts: chosen.counts, fresh: true} : null;
         // Show the workspace once its datasets are known, so it never appears without them.
         $("loginPanel").hidden = true; $("workspace").hidden = false;
         if (before && $("datasetChoice").value !== before) window.dispatchEvent(new Event("tator:hosted-dataset"));
-        if (isAdmin) await refreshUsers();
+        if (isAdmin) { const failure = await people; if (failure) throw failure; }
         if (sequence !== state.workspaceSequence) return;
         syncDatasetActions();
         await applyRoute(route);

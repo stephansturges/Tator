@@ -347,8 +347,10 @@ def apply_selection(state_dir: Path, dataset_ref: str, manifest: dict, *, admin:
         reason = f"Selection {manifest['name']} ({tag}): removed." + (f" {item['reason']}" if item["reason"] else "")
         try:
             lease = store.acquire_editor(actor, image_id, editor)
+            # The generation makes the receipt identity new after an undo, so a
+            # later apply archives again instead of replaying the old receipt.
             context = MutationContext(image_id, lease["current_version"], lease["generation"], editor,
-                                      f"selection-{tag}-archive-{image_id}")
+                                      f"selection-{tag}-archive-{image_id}-g{lease['generation']}")
             result = operations.archive_image(actor, context, reason[:10000])
         except DomainError as error:
             raise SelectionError(f"Archiving {item['filename']} failed ({error.code}) after {len(archived)} of "

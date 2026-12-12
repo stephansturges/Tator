@@ -1408,8 +1408,8 @@ body.annotation-focus-mode .class-scroll-indicator {
 }
 
 .qwen-model-select--download {
-    color: var(--t-red);
-    border-color: var(--t-red);
+    color: #ff4d4f;
+    border-color: #ff4d4f;
     font-weight: 700;
 }
 

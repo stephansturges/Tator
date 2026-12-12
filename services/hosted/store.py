@@ -780,6 +780,18 @@ class HostedStore(TrancheMixin):
             image.update(dict(media))
         return image
 
+    def image_media_hash(self, actor: Actor, image_id: str) -> str:
+        """The content hash of an image this account may view.
+
+        The same authorization as ``image``, without reading the annotations:
+        serving pixels or a thumbnail needs only the hash.
+        """
+        with self.read_connection() as con:
+            self._actor(con, actor)
+            row = self._image(con, image_id)
+            self._can_view(actor, row)
+            return row["media_hash"]
+
     def image(self, actor: Actor, image_id: str, *, include_review: bool = False) -> dict[str, Any]:
         with self.read_connection() as con:
             self._actor(con, actor)

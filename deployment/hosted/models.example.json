@@ -108,6 +108,37 @@
           "DINOV3_TORCH_MODEL_ROOT": "models/native-dinov3"
         }
       }
+    },
+    "clip_training": {
+      "label": "Train class predictor",
+      "factory": "services.hosted.native_analysis:NativeAnalysisAdapter",
+      "operation": "clip_training",
+      "device": "cuda:0",
+      "timeout": 86400,
+      "allowed_parameters": ["clip_model", "max_iter", "random_seed"],
+      "defaults": {"clip_model": "ViT-B/32", "max_iter": 1000, "random_seed": 42},
+      "config": {
+        "native_root": "/var/lib/tator-hosted/native-heavy",
+        "timeout": 86400,
+        "cache_input_roots": ["/srv/tator-models"],
+        "cache_inputs": [
+          {"namespace": "clip", "relative_path": "ViT-B-32.pt",
+           "path": "/srv/tator-models/clip/ViT-B-32.pt", "sha256": "<sha256 of the file>", "size_bytes": 0}
+        ]
+      }
+    },
+    "yolo_training": {
+      "label": "Train YOLO detector",
+      "factory": "services.hosted.native_analysis:NativeAnalysisAdapter",
+      "operation": "yolo_training",
+      "device": "cuda:0",
+      "timeout": 172800,
+      "allowed_parameters": ["task", "variant", "epochs", "img_size", "batch", "seed"],
+      "defaults": {"task": "detect", "epochs": 100, "img_size": 640},
+      "config": {
+        "native_root": "/var/lib/tator-hosted/native-heavy",
+        "timeout": 172800
+      }
     }
   }
 }

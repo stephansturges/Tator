@@ -23,11 +23,12 @@ body {
     right: 16px;
     bottom: 16px;
     min-width: 210px;
-    background: rgba(15, 23, 42, 0.92);
-    color: #f8fafc;
+    background: var(--t-bg1);
+    color: var(--t-hi);
+    border: 1px solid var(--t-line-strong);
     border-radius: 3px;
     padding: 10px 14px;
-    box-shadow: 0 10px 25px rgba(15, 23, 42, 0.35);
+    box-shadow: 0 10px 25px var(--t-shadow);
     font-size: 13px;
     z-index: 50;
     opacity: 0;
@@ -48,7 +49,7 @@ body {
 
 .ingest-progress__detail {
     font-size: 12px;
-    color: #cbd5f5;
+    color: var(--t-muted);
 }
 
 .task-queue {
@@ -60,11 +61,12 @@ body {
     max-width: 260px;
     max-height: 40vh;
     overflow-y: auto;
-    background: rgba(15, 23, 42, 0.92);
-    color: #f8fafc;
+    background: var(--t-bg1);
+    color: var(--t-hi);
+    border: 1px solid var(--t-line-strong);
     border-radius: 3px;
     padding: 10px 12px;
-    box-shadow: 0 10px 25px rgba(15, 23, 42, 0.35);
+    box-shadow: 0 10px 25px var(--t-shadow);
     font-size: 12px;
     z-index: 50;
     opacity: 0;
@@ -83,7 +85,7 @@ body {
     justify-content: space-between;
     align-items: center;
     padding: 4px 0;
-    border-bottom: 1px solid rgba(248, 250, 252, 0.08);
+    border-bottom: 1px solid var(--t-line-soft);
     font-weight: 500;
 }
 
@@ -93,7 +95,7 @@ body {
 
 .task-queue__entry--notice .task-queue__label {
     text-align: left;
-    color: #fde68a;
+    color: var(--t-amber);
     font-weight: 600;
 }
 
@@ -101,7 +103,7 @@ body {
     text-transform: uppercase;
     font-size: 10px;
     letter-spacing: 0.04em;
-    color: #cbd5f5;
+    color: var(--t-muted);
     margin-right: 8px;
 }
 
@@ -109,7 +111,7 @@ body {
     flex: 1;
     text-align: right;
     font-weight: 600;
-    color: #e2e8f0;
+    color: var(--t-text);
 }
 
 .qwen-caption-live-toast {
@@ -7951,8 +7953,8 @@ html.theme-pipboy .class-split-multi-selection__clear {
 }
 
 html.theme-dark .class-split-qwen-mechanism {
-    background: rgba(15, 23, 42, 0.52);
-    border-color: rgba(148, 163, 184, 0.28);
+    background: var(--t-bg2);
+    border-color: var(--t-line);
 }
 
 html.theme-dark .class-split-qwen-mechanism__steps,

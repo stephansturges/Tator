@@ -3148,12 +3148,12 @@
                             <div>
                                 <label for="qwenTrainMinPixels">Min pixel budget</label>
                                 <input type="number" id="qwenTrainMinPixels" value="12544" min="1024" step="256" />
-                                <div class="training-help">Minimum pixel budget enforced by the Qwen3 processor.</div>
+                                <div class="training-help">Smaller images are upscaled to at least this many pixels (1,024 to 3,211,264).</div>
                             </div>
                             <div>
                                 <label for="qwenTrainMaxPixels">Max pixel budget</label>
                                 <input type="number" id="qwenTrainMaxPixels" value="451584" min="65536" step="1024" />
-                                <div class="training-help">Higher values preserve detail but increase VRAM usage.</div>
+                                <div class="training-help">Larger images are downscaled to this many pixels (server limit 6,422,528). Higher values keep more detail but use more GPU memory.</div>
                             </div>
                             <div>
                                 <label for="qwenTrainMaxLength">Max sequence length</label>
@@ -3260,7 +3260,7 @@
                                 <input type="number" id="sam3SplitSeed" value="42" />
                             </div>
                         </div>
-                        <div class="training-help">Train/val splits are rebuilt deterministically per job using this seed.</div>
+                        <div class="training-help">With random split on, train and validation images are pooled and re-split for this job using the validation percent (capped at 90) and this seed. With it off, the dataset's own split is kept; if it has no validation images, about a tenth are held out for this run only, whole capture groups at a time. The dataset is never changed.</div>
                         <div class="training-grid">
                             <div class="training-help" id="sam3CacheInfo">Split cache: …</div>
                             <div>

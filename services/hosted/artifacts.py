@@ -250,6 +250,58 @@ class ArtifactStore:
         with open_regular(Path(source)) as stream:
             return self.put_stream(stream, **kwargs)
 
+    def _staged(self, source: str | Path) -> Path:
+        path = Path(source)
+        if not stat.S_ISDIR(self.staging.lstat().st_mode):
+            raise ArtifactError("Artifact staging is not a real directory.")
+        parent = path.parent
+        staging = self.staging.resolve()
+        if parent.resolve() != staging and staging not in parent.resolve().parents:
+            raise ArtifactError("Only files inside artifact staging can be adopted.")
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise ArtifactError("Only regular files can be adopted.")
+        return path
+
+    def seal(self, source: str | Path) -> ArtifactRef:
+        """Hash a staged file once, make it read-only and durable (no lock)."""
+        path = self._staged(source)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ArtifactError("Expected a regular artifact file.")
+            checksum, size = hash_stream(stream)
+            os.fchmod(stream.fileno(), 0o400)
+            os.fsync(stream.fileno())
+        return ArtifactRef(checksum, size)
+
+    def adopt(self, source: str | Path, *, sealed: ArtifactRef | None = None) -> ArtifactRef:
+        """Store a file from this store's staging folder without copying it.
+
+        Same result as ``put_file`` but the staged file is consumed: it is
+        hashed once (outside the lock unless the caller holds it) and renamed
+        into place. ``sealed`` is the result of an earlier ``seal`` call.
+        """
+        path = self._staged(source)
+        reference = sealed if sealed is not None else self.seal(path)
+        try:
+            with self.exclusive():
+                facts = path.lstat()
+                if not stat.S_ISREG(facts.st_mode) or facts.st_size != reference.size_bytes or facts.st_mode & 0o222:
+                    raise ArtifactError("Staged artifact changed after hashing.")
+                target = self._path(reference.sha256, create=True)
+                try:
+                    existing = target.lstat()
+                except FileNotFoundError:
+                    os.rename(path, target)
+                else:
+                    if not stat.S_ISREG(existing.st_mode) or existing.st_size != reference.size_bytes:
+                        raise ArtifactError("Artifact hash or size mismatch.")
+                fsync_directory(target.parent)
+            return reference
+        finally:
+            path.unlink(missing_ok=True)
+            fsync_directory(path.parent)
+
     def pin(self, reference: ArtifactRef | str, directory: str | Path, *, sync: bool = True) -> ArtifactRef:
         """Create a hard-link pin in a private, caller-owned staging directory.
 

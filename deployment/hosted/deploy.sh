@@ -72,7 +72,7 @@ read -r -d '' SERVER_SCRIPT <<'SERVER' || true
 set -euo pipefail
 umask 077
 fail() { echo "FAILED: $*" >&2; exit 1; }
-SYSTEMCTL=($SYSTEMCTL_CMD)
+read -r -a SYSTEMCTL <<< "$SYSTEMCTL_CMD"
 if [ -n "$LDPATH" ]; then export LD_LIBRARY_PATH="$LDPATH"; fi
 if command -v sha256sum >/dev/null 2>&1; then sha_check() { sha256sum -c --quiet "$1"; }; sha_of() { sha256sum "$1" | cut -d' ' -f1; }
 else sha_check() { shasum -a 256 -c --quiet "$1"; }; sha_of() { shasum -a 256 "$1" | cut -d' ' -f1; }; fi
@@ -172,6 +172,7 @@ preflight)
   echo "preflight ok"
   ;;
 prepare-upload)
+  # shellcheck disable=SC2174
   mkdir -p -m 700 "$UPLOAD"
   if [ -f "$UPLOAD/release-$RELEASE.tar.gz" ] && [ "$(sha_of "$UPLOAD/release-$RELEASE.tar.gz")" = "$TARBALL_SHA" ]; then echo present; else echo absent; fi
   ;;
@@ -180,6 +181,7 @@ install)
   [ "$(sha_of "$UPLOAD/release-$RELEASE.tar.gz")" = "$TARBALL_SHA" ] || fail "uploaded tarball checksum differs"
   [ "$(sha_of "$uploaded_manifest")" = "$MANIFEST_SHA" ] || fail "uploaded manifest checksum differs"
   # Online, consistent backup through the SQLite backup API (safe while the service runs).
+  # shellcheck disable=SC2174
   mkdir -p -m 700 "$BACKUP"
   backup="$BACKUP/hosted-before-$RELEASE-$(date -u +%Y%m%dT%H%M%SZ).sqlite3"
   "$PY" -I - "$db" "$backup" <<'PY' || fail "database backup failed"
@@ -303,12 +305,12 @@ previous=$(server switch | sed -n 's/^previous=//p')
 [ -n "$previous" ] || die "could not read the previous release"
 echo "switched: $previous -> $release"
 if [ "$restart" = 0 ]; then
-  echo "units not restarted (--no-restart). Start them, then run: $0 --env $env_file --verify"
+  echo "units not restarted (--no-restart). Start them and check with: $0 --env $env_file --restart"
   rollback_hint "$previous"
   exit 0
 fi
 if server restart; then
-  echo "deploy of $release complete"
+  echo "$mode of $release complete"
   rollback_hint "$previous"
   exit 0
 fi

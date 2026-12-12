@@ -35,6 +35,8 @@
         parent.append(item); return item;
     }
     async function open(destination) {
+        // A click before the session is known waits for it instead of being dropped.
+        if (!user()) await new Promise(resolve => window.addEventListener(canvas ? "tator:hosted-canvas" : "tator:hosted-workspace", resolve, { once: true }));
         if (user()?.role !== "admin") return;
         if (!canvas && !datasetId() && !["datasets", "profiles"].includes(destination)) {
             // First run: these tools work on a dataset, and there is none yet.

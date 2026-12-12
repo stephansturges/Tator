@@ -428,10 +428,13 @@ def _case_glossary_context(case: Mapping[str, Any], args: argparse.Namespace) ->
     entries: list[dict[str, Any]] = []
     for label in _case_label_names(case):
         preferred = _case_preferred_label(label, glossary_map)
+        # Compare the written form, not the alphanumeric key: "ElevatedFixture"
+        # and "elevated fixture" share a key, but only the second is natural text.
+        preferred_text = re.sub(r"\s+", " ", preferred).strip().lower()
         raw_terms = [
             term
             for term in _case_raw_label_variants(label)
-            if _label_key(term) != _label_key(preferred)
+            if re.sub(r"\s+", " ", term).strip().lower() != preferred_text
         ]
         entry: dict[str, Any] = {
             "source_class": label,

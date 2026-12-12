@@ -80241,9 +80241,8 @@ def _class_analysis_stream_stored_points(
             _class_analysis_open_validated_points_store(result_path, descriptor)
         )
         close_connection = True
-    assert connection is not None
-    assert store_path is not None
-    assert store_identity is not None
+    if connection is None or store_path is None or store_identity is None:
+        raise RuntimeError("class_analysis_points_store_unavailable")
     expected_rows = int(descriptor.get("row_count") or 0)
     count = 0
     try:

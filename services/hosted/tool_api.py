@@ -1724,6 +1724,12 @@ class ToolController:
                 self.job_authority.terminal(con, request_id, "cancelled" if cancelled else "failed", code)
             detail = exc.detail if isinstance(exc, DomainError) and isinstance(exc.detail, str) else code
             admission.update(state="cancelled" if cancelled else "failed", phase="stopped", error=detail)
+            with self._lock:
+                # Keep only the most recent ended admissions; an older one is
+                # answered from its recorded grant, or as no longer known.
+                ended = [key for key, value in self._admissions.items() if value["state"] in {"failed", "cancelled"}]
+                for key in ended[:-200]:
+                    self._admissions.pop(key, None)
             raise
         finally:
             if directory:

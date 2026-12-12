@@ -1076,11 +1076,11 @@
                                     </div>
                                     <div class="sam3-text-grid">
                                         <div class="sam3-text-field">
-                                            <label for="sam3Threshold">Score threshold</label>
+                                            <label for="sam3Threshold" title="Detections scoring below this are dropped, 0 to 1 (default 0.5). Higher keeps fewer, surer results.">Score threshold</label>
                                             <input type="number" id="sam3Threshold" step="0.05" min="0" max="1" value="0.5" />
                                         </div>
                                         <div class="sam3-text-field">
-                                            <label for="sam3MaskThreshold">Mask threshold</label>
+                                            <label for="sam3MaskThreshold" title="Pixel probability cut-off that turns each predicted mask into a shape, 0 to 1 (default 0.5). Higher gives tighter masks.">Mask threshold</label>
                                             <input type="number" id="sam3MaskThreshold" step="0.05" min="0" max="1" value="0.5" />
                                         </div>
                                         <div class="sam3-text-field">
@@ -1104,11 +1104,11 @@
                                             <input type="checkbox" id="sam3TextWindowed" />
                                         </div>
                                         <div class="sam3-text-field">
-                                            <label for="sam3TextWindowSize">Window size (px)</label>
+                                            <label for="sam3TextWindowSize" title="Square tile side in pixels for windowed mode, 64 up to the image's longer side (default 672).">Window size (px)</label>
                                             <input type="number" id="sam3TextWindowSize" min="64" step="32" value="672" />
                                         </div>
                                         <div class="sam3-text-field">
-                                            <label for="sam3TextWindowOverlap">Window overlap</label>
+                                            <label for="sam3TextWindowOverlap" title="Fraction of each tile shared with its neighbour, 0 to 0.9 (default 0.1).">Window overlap</label>
                                             <input type="number" id="sam3TextWindowOverlap" min="0" max="0.9" step="0.05" value="0.1" />
                                         </div>
                                     </div>

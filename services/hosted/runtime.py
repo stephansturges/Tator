@@ -674,7 +674,7 @@ class RuntimeSupervisor:
                         # A crashed or failed worker restarts on the next
                         # request, after a growing pause (2 s, 4 s ... 60 s).
                         owner.failures += 1
-                        owner.retry_at = time.monotonic() + min(60.0, self.restart_backoff * 2 ** (owner.failures - 1))
+                        owner.retry_at = time.monotonic() + min(60.0, self.restart_backoff * 2 ** min(owner.failures - 1, 16))
                     if record is not None:
                         state = "cancelled" if record["cancel_requested"] else "stale" if code in {"runtime_authority_changed", "runtime_configuration_changed"} else "failed"
                         try:

@@ -328,7 +328,7 @@ def _open(state_dir: Path):
 
 
 def apply_selection(state_dir: Path, dataset_ref: str, manifest: dict, *, admin: str, options: dict,
-                    backup: dict, log=print) -> dict:
+                    backup: dict, log=print, expect_revision: int | None = None) -> dict:
     from services.hosted.errors import DomainError
     from services.hosted.types import MutationContext
 
@@ -338,6 +338,9 @@ def apply_selection(state_dir: Path, dataset_ref: str, manifest: dict, *, admin:
         plan = build_plan(con, dataset_ref, manifest, **options)
     if plan["blockers"]:
         raise SelectionError("Refusing to apply: " + "; ".join(plan["blockers"]) + ".")
+    if expect_revision is not None and plan["dataset"]["revision"] != expect_revision:
+        raise SelectionError(f"Refusing to apply: the dataset is at revision {plan['dataset']['revision']}, not the "
+                             f"revision {expect_revision} that was reviewed. Make a new dry run.")
     tag = manifest["sha256"][:16]
     dataset_id = plan["dataset"]["id"]
     editor = f"selection-cli-{tag}"
@@ -345,6 +348,7 @@ def apply_selection(state_dir: Path, dataset_ref: str, manifest: dict, *, admin:
     for number, item in enumerate(plan["archive"], 1):
         image_id = item["image_id"]
         reason = f"Selection {manifest['name']} ({tag}): removed." + (f" {item['reason']}" if item["reason"] else "")
+        lease = None
         try:
             lease = store.acquire_editor(actor, image_id, editor)
             # The generation makes the receipt identity new after an undo, so a
@@ -353,8 +357,17 @@ def apply_selection(state_dir: Path, dataset_ref: str, manifest: dict, *, admin:
                                       f"selection-{tag}-archive-{image_id}-g{lease['generation']}")
             result = operations.archive_image(actor, context, reason[:10000])
         except DomainError as error:
+            if lease is not None:
+                # Do not leave this tool's own reservation behind: it would make
+                # the next run report the image as open in an editor.
+                try:
+                    store.release_editor(actor, MutationContext(image_id, lease["current_version"], lease["generation"], editor,
+                                                                f"selection-{tag}-release-{image_id}-g{lease['generation']}"))
+                except DomainError:
+                    pass
             raise SelectionError(f"Archiving {item['filename']} failed ({error.code}) after {len(archived)} of "
-                                 f"{len(plan['archive'])}; run the same command again to continue.") from error
+                                 f"{len(plan['archive'])}; run the same command again to continue. Images archived so far "
+                                 "carry this selection's tag, so --undo with the report of the completed run restores them too.") from error
         archived.append({"image_id": image_id, "filename": item["filename"], "archive_id": result["archive_id"]})
         if number % 100 == 0:
             log(f"  archived {number:,} of {len(plan['archive']):,}")
@@ -392,7 +405,18 @@ def undo_selection(state_dir: Path, report: dict, *, admin: str, log=print) -> d
     actor = _actor(store, admin)
     dataset_id = report["dataset_id"]
     restored, already = [], []
-    for item in report.get("archived", []):
+    # An apply that stopped partway and was run again lists the first run's
+    # archives only as "already archived". They carry this selection's tag in
+    # their reason, so they are found in the database and restored as well.
+    tag = report["manifest"]["sha256"][:16]
+    listed = {item["archive_id"]: item for item in report.get("archived", [])}
+    with store.read_connection() as con:
+        for row in con.execute(
+                "SELECT a.id,i.filename FROM hosted_archives a JOIN hosted_images i ON i.id=a.target_id "
+                "WHERE a.dataset_id=? AND a.kind='image' AND a.state='archived' AND instr(a.reason, ?)>0",
+                (dataset_id, f"({tag}): removed.")):
+            listed.setdefault(row[0], {"archive_id": row[0], "filename": row[1]})
+    for item in listed.values():
         try:
             operations.restore_archive(actor, item["archive_id"], f"undo-{item['archive_id']}")
             restored.append(item["archive_id"])
@@ -440,6 +464,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--admin", help="Enabled administrator username recorded as the actor (--apply/--undo)")
     parser.add_argument("--backup-dir", type=Path, help="Take an online database backup here first (--apply/--undo)")
     parser.add_argument("--backup-file", type=Path, help="Use an existing backup taken just before instead of --backup-dir")
+    parser.add_argument("--expect-revision", type=int, metavar="N",
+                        help="With --apply: refuse unless the dataset is still at this revision (printed by the dry run)")
     args = parser.parse_args(argv)
     if not args.state_dir:
         parser.error("--state-dir (or TATOR_HOSTED_STATE_DIR) is required.")
@@ -479,10 +505,24 @@ def main(argv: list[str] | None = None) -> int:
                 args.report.write_text(json.dumps(report, indent=1, ensure_ascii=False))
                 print(f"Report written to {args.report}")
             return 1 if report["blockers"] else 0
-        result = apply_selection(args.state_dir, args.dataset, manifest, admin=args.admin, options=options, backup=backup)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         out = args.report or Path(f"selection-apply-{manifest['sha256'][:12]}-{stamp}.json")
-        with out.open("x") as stream:
+        # Reserve the report before anything changes: finding out afterwards
+        # that it cannot be written would lose the record the undo reads.
+        try:
+            with out.open("x") as stream:
+                json.dump({"format": "tator-selection-apply-incomplete", "started_at": stamp}, stream)
+        except FileExistsError:
+            # The marker of an apply that stopped partway may be replaced by the run that finishes it.
+            try:
+                unfinished = json.loads(out.read_text()).get("format") == "tator-selection-apply-incomplete"
+            except (OSError, ValueError, AttributeError):
+                unfinished = False
+            if not unfinished:
+                raise SelectionError(f"{out} already exists; give another --report path. Nothing was changed.") from None
+        result = apply_selection(args.state_dir, args.dataset, manifest, admin=args.admin, options=options, backup=backup,
+                                 expect_revision=args.expect_revision)
+        with out.open("w") as stream:
             json.dump(result, stream, indent=1, ensure_ascii=False)
         print(f"Archived {len(result['archived']):,} image(s) ({len(result['already_archived']):,} were already archived); "
               f"changed {len(result['split_changes']):,} split(s). Confirmed splits now: {result['split_counts']}")

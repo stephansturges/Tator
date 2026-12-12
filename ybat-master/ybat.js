@@ -47702,7 +47702,7 @@ async function cancelRfDetrTrainingJobRequest() {
                         || samVariantSelect.dataset.defaultTitle
                         || samVariantSelect.title;
                 }
-                setSamStatus(`${modelLabel} ready for ${preloadLabel}${runtimeText}`, { variant: "success", duration: 4000 });
+                setSamStatus(`${modelLabel} ready for ${imageLabelForStatus(preloadLabel)}${runtimeText}`, { variant: "success", duration: 4000 });
                 hideSamPreloadProgress();
                 resolveSamPreloadWaiters(finishedImage, finishedVariant);
                 if (slotLabel === "current" && imageSnapshot?.name) {
@@ -89807,7 +89807,10 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 group: "Class IDs",
                 label: `Select ${label} (#${index})`,
                 description: `Select labelmap class ${index}: ${label}.`,
-                defaultBindings: [],
+                // Hosted annotators get 1-9 then 0 for the first ten classes;
+                // a key another action already uses keeps that action.
+                defaultBindings: hostedMode && index < 10 ? [makeBinding(`Digit${(index + 1) % 10}`, String((index + 1) % 10))] : [],
+                classDefault: true,
                 run: () => selectClassByIndex(index, { reassign: true }),
             };
         }
@@ -89995,7 +89998,35 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         }
 
         function defaultShortcutBindings(action) {
-            return (action.defaultBindings || []).map(normalizeBinding).filter(Boolean);
+            const defaults = (action.defaultBindings || []).map(normalizeBinding).filter(Boolean);
+            if (!action.classDefault || !defaults.length) {
+                return defaults;
+            }
+            // Never take a key from another action or from a class key set by hand.
+            const taken = new Set();
+            shortcutActions.forEach((other) => {
+                if (other.id === action.id || (other.classDefault && !Object.prototype.hasOwnProperty.call(shortcutState.bindings, other.id))) {
+                    return;
+                }
+                getShortcutBindings(other.id).forEach((binding) => taken.add(bindingSignature(binding)));
+            });
+            return defaults.filter((binding) => !taken.has(bindingSignature(binding)));
+        }
+
+        function labelClassOptionsWithKeys() {
+            // Show each class's direct key in the class list; the option text stays the class name.
+            if (!classList || !classList.options) {
+                return;
+            }
+            Array.from(classList.options).forEach((option, index) => {
+                const bindings = shortcutActionById.has(`class_id_${index}`) ? getShortcutBindings(`class_id_${index}`) : [];
+                const label = bindings.length ? `${bindingLabel(bindings[0])} · ${String(option.text || "").trim()}` : "";
+                if (label) {
+                    option.label = label;
+                } else if (option.hasAttribute("label")) {
+                    option.removeAttribute("label");
+                }
+            });
         }
 
         function getShortcutBindings(actionId) {
@@ -90209,8 +90240,12 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 return;
             }
             const classNames = refreshShortcutActionsIfNeeded();
+            labelClassOptionsWithKeys();
+            const classKeys = classNames.map((name, index) => [name, getShortcutBindings(`class_id_${index}`)])
+                .filter(([, bindings]) => bindings.length)
+                .map(([name, bindings]) => `${bindings.map((binding) => `<kbd class="shortcut-key">${escapeHtml(bindingLabel(binding))}</kbd>`).join(" ")} ${escapeHtml(name)}`);
             const classShortcutText = classNames.length
-                ? `Next ${shortcutKeyListHtml("class_next")}; previous ${shortcutKeyListHtml("class_previous")}; direct shortcuts are available for ${classNames.length} loaded labelmap class${classNames.length === 1 ? "" : "es"} in Customize keyboard shortcuts.`
+                ? `Next ${shortcutKeyListHtml("class_next")}; previous ${shortcutKeyListHtml("class_previous")}; ${classKeys.length ? `direct keys: ${classKeys.join(", ")}. A direct key also changes the class of the selected box. Change keys` : `direct shortcuts are available for ${classNames.length} loaded labelmap class${classNames.length === 1 ? "" : "es"}`} in Customize keyboard shortcuts.`
                 : `Next ${shortcutKeyListHtml("class_next")}; previous ${shortcutKeyListHtml("class_previous")}; load a labelmap or dataset first to configure direct class shortcuts.`;
             const groupRows = [
                 ["Images", `Next ${shortcutKeyListHtml("image_next")}; previous ${shortcutKeyListHtml("image_previous")}.`],
@@ -91521,6 +91556,22 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 anchorRow.insertAdjacentElement("beforebegin", note);
             }
             if (note) { note.textContent = reason; note.hidden = available; }
+        }
+        // Panels that only drive one model show one line instead of controls that cannot run.
+        for (const [panelId, operation, reason] of [
+            ["qwenDetectionDetails", "qwen_infer", "Qwen detection is off: no Qwen model is set up for this dataset (an administrator configures one in Tools & models)."],
+            ["qwenEdrDetails", "edr_prepass", "Detection Recipes are off: nothing is set up to run them for this dataset (an administrator configures them in Tools & models)."],
+        ]) {
+            const panel = document.getElementById(panelId);
+            if (!panel) continue;
+            const available = has(operation, false);
+            panel.classList.toggle("hosted-tool-unavailable", !available);
+            let note = document.querySelector(`.hosted-tool-reason[data-hosted-tool="${operation}"]`);
+            if (!note) {
+                note = document.createElement("div"); note.className = "training-help hosted-tool-reason"; note.dataset.hostedTool = operation;
+                panel.insertAdjacentElement("beforebegin", note);
+            }
+            note.textContent = reason; note.hidden = available;
         }
         if (hostedToolGate.classifier && autoMode) updateAutoModeState(false);
         if (hostedToolGate.sam && samMode) updateSamModeState(false);

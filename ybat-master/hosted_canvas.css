@@ -113,3 +113,5 @@ body.hosted-canvas:not(.theme-dark) .training-help{color:#556274}
 .hosted-diversity-thumb rect.newest{fill:#d47433;fill-opacity:.12;stroke:#d47433;stroke-width:2.4}
 .hosted-diversity-card>p{margin:.25rem 0;font-size:.9rem}.hosted-diversity-card>small{display:block;overflow-wrap:anywhere}
 .hosted-diversity-compare,.hosted-diversity-objects{grid-column:1/-1;margin:0}.hosted-diversity-compare select{max-width:100%}.hosted-diversity-objects input[type=range]{width:100%}.hosted-diversity-objects small{display:block;color:var(--muted)}
+/* Annotator layout: from 1100 px the expanded panel keeps its own column, so it never covers the image; narrower tablets minimize it with the − button. */
+@media(min-width:1100px){.hosted-canvas:not(.hosted-panel-minimized) #tabLabeling .right{right:calc(348px + 16px)}}

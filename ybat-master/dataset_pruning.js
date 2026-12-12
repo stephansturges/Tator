@@ -11,7 +11,7 @@
         let meta = null, comparison = null, sequence = 0, busy = false, revealed = false;
         let draft = { alpha: .5, cradio_weight: .4 }, judgments = new Map(), filter = "all";
         const title = h("h3", "", "Compare recipes and choose their cutoffs");
-        const intro = h("p", "pruning-help", "The historical Thorough recipe corrects DINOv3, SAM3 and crop SALAD, but leaves C-RADIO raw. Compare that choice with partial or full C-RADIO correction using the same cached features. Review the left image before revealing scores; these judgments choose cutoffs and do not approve removals. The WALDO40 report suggests investigating half correction with a 40% C-RADIO object share; this is a comparison starting point, with cutoffs still to review. Add another example from a family’s exact-bbox comparison, or remove an example from this list.");
+        const intro = h("p", "pruning-help", "The historical Thorough recipe corrects DINOv3, SAM3 and crop SALAD, but leaves C-RADIO raw. Compare that choice with partial or full C-RADIO correction using the same cached features. Review the left image before revealing scores; these judgments choose cutoffs and do not approve removals. An earlier measured report suggests investigating half correction with a 40% C-RADIO object share; this is a comparison starting point, with cutoffs still to review. Add another example from a family’s exact-bbox comparison, or remove an example from this list.");
         const load = btn("Load comparison examples", () => refresh(io.state.savedLab));
         const status = h("p", "pruning-status"); status.setAttribute("role", "status");
         const setup = h("div", "pruning-rule-grid");

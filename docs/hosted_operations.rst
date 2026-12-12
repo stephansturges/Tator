@@ -303,8 +303,10 @@ thumbnails are then made when an image is first shown.
 the state directory's disk for saving annotations. Inside the reserve, image
 uploads, requests larger than 32 MiB and new server jobs are refused with
 ``507 disk_space_low`` and a sentence; saving, submitting and reviewing keep
-working. Below twice the reserve the log warns and ``/health`` reports
-``degraded``. If the disk does fill, a save that cannot be written is rolled
+working. Below twice the reserve the log warns, ``/health`` reports
+``degraded`` and the admin workspace shows administrators one line with the
+free space and the reserve (checked when the workspace loads and when its
+window gets the focus). If the disk does fill, a save that cannot be written is rolled
 back and answered with ``507 disk_full`` and ``commit_outcome:
 not_committed``, so the browser keeps the unsaved work. A busy database answers
 ``503 database_busy`` with ``Retry-After`` instead of a bare server error.

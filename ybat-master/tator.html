@@ -2587,10 +2587,10 @@
                                 <strong>Data Quality Explorer reference</strong><br />
                                 NN purity is nearest-neighbor same-class agreement. It is a clustering diagnostic, not classifier accuracy. Use it to compare encoders on your dataset before changing defaults.
                             </div>
-                            <div style="margin-top: 6px; color: #475569;">Choose the largest model your GPU can handle if accuracy matters; use smaller models for faster iteration. Results vary by dataset.</div>
+                            <div style="margin-top: 6px; color: #475569;">Larger models encode more slowly and need more GPU memory; whether they classify better depends on your dataset, so compare before switching.</div>
                         </div>
                         <div class="training-field">
-                            <label for="trainEncoderType">Encoder type<span class="help-icon" title="Embedding family for the auto-class predictor. CLIP supports text prompt prefiltering. DINOv3 is the stable image-only default. C-RADIOv4 is an image-only candidate; on Mac it uses local MLX by default when ~/cradio_mlx is available and should be benchmarked against DINOv3 on your dataset before becoming the default.">?</span></label>
+                            <label for="trainEncoderType">Encoder type<span class="help-icon" title="Embedding family for the auto-class predictor. CLIP (the default) supports text prompt prefiltering. DINOv3 is the established image-only choice. C-RADIOv4 is an image-only candidate; on Mac it uses local MLX by default when ~/cradio_mlx is available and should be benchmarked against DINOv3 on your dataset before becoming the default.">?</span></label>
                             <select id="trainEncoderType">
                                 <option value="clip" selected>CLIP (image + text)</option>
                                 <option value="dinov3">DINOv3 (image-only)</option>
@@ -2601,7 +2601,7 @@
                         <div class="training-field" id="clipBackboneRow">
                             <label for="clipBackboneSelect">CLIP Backbone<span class="help-icon" title="CLIP checkpoint for image embeddings and text prompt prefiltering. Larger CLIP models can improve semantic grouping but may be less targeted than DINOv3 for crop-neighborhood separation.">?</span></label>
                             <select id="clipBackboneSelect"></select>
-                            <div class="training-help">Default is the largest backbone (ViT-L/14) for best accuracy. Choose a smaller model for faster training or lower VRAM.</div>
+                            <div class="training-help">Preselects the CLIP model the server has loaded (ViT-L/14, the largest offered, when none is). ViT-B/16 and ViT-B/32 encode faster and need less GPU memory.</div>
                         </div>
                         <div class="training-field" id="dinov3BackboneRow" hidden>
                             <label for="dinov3BackboneSelect">DINOv3 Backbone<span class="help-icon" title="DINOv3 checkpoint for image-only crop embeddings. The default recipe favors LVD-family checkpoints with pooler output and size-bias residualization.">?</span></label>
@@ -2630,7 +2630,7 @@
                                 <option value="mlp" selected>MLP (nonlinear, slower)</option>
                             </select>
                             <div class="training-help">MLP can improve class separation at the cost of extra training time. LogReg is fast and stable.</div>
-                            <div class="training-help">MLP input size equals the encoder embedding size (CLIP ViT-B = 512, ViT-L = 768, DINOv3 varies). Use hidden sizes around 0.5–1.0× the embedding for best results.</div>
+                            <div class="training-help">MLP input size equals the encoder embedding size (CLIP ViT-B = 512, ViT-L = 768, DINOv3 varies). Hidden sizes around 0.5–1.0× the embedding size are a reasonable start.</div>
                             <div class="training-help mlp-only" hidden>LogReg-only tuning (solver, C, hard mining, max iter) is hidden when MLP is selected.</div>
                         </div>
                         <div class="training-field">
@@ -2671,7 +2671,7 @@
                             <div>
                                 <label for="trainTestSize">Test Size</label>
                                 <input type="number" id="trainTestSize" min="0" max="0.9" step="0.05" value="0.2" />
-                                <div class="training-help">Fraction reserved for evaluation. Training first tries a source-image group split, falls back to stratified object split when needed, and uses all samples when set to 0.</div>
+                                <div class="training-help">Fraction reserved for evaluation. Training first tries a source-image group split, falls back to stratified object split when needed, and uses all samples when set to 0. The reported accuracy is measured on the held-out crops; at 0 it is measured on the training crops and overstates real accuracy.</div>
                             </div>
                             <div>
                                 <label for="trainRandomSeed">Seed</label>
@@ -2681,7 +2681,7 @@
                             <div>
                                 <label for="trainBatchSize">Batch Size</label>
                                 <input type="number" id="trainBatchSize" value="64" min="1" />
-                                <div class="training-help">Images encoded per CLIP forward pass.</div>
+                                <div class="training-help">Object crops encoded per encoder pass (any encoder). The MLP head also uses it as its mini-batch size (at least 8).</div>
                             </div>
                             <div>
                                 <label for="trainEmbeddingRecipePreset">Embedding preset<span class="help-icon" title="Applies the same recipe family used by Data Quality Explorer. Balanced is the conservative auto-class baseline. Precise mirrors the strongest DINOv3 audit recipe. C-RADIOv4 remains an explicit candidate path; on Mac it uses local MLX when available.">?</span></label>
@@ -2793,7 +2793,7 @@
                                     <input type="text" id="trainMlpHiddenSizes" value="256" />
                                     <button type="button" class="training-button secondary" id="trainMlpHiddenSizesAuto">Use recommended</button>
                                 </div>
-                                <div class="training-help">Comma-separated layer sizes (e.g., 768,384). Use recommended to match the selected backbone. Smaller layers train faster, larger layers boost accuracy.</div>
+                                <div class="training-help">Comma-separated layer sizes (e.g., 768,384). Use recommended to match the selected backbone. Smaller layers train faster; larger layers can separate harder classes but may overfit small datasets.</div>
                             </div>
                             <div class="mlp-only" hidden>
                                 <label for="trainMlpDropout">MLP dropout</label>
@@ -2909,7 +2909,7 @@
                                     <option value="balanced">Balanced</option>
                                     <option value="effective" selected>Effective-number (rare class focus)</option>
                                 </select>
-                                <div class="training-help">`balanced` reweights rare classes; `effective` uses the effective-number formula; `none` leaves raw counts.</div>
+                                <div class="training-help">Balanced weights each class by the inverse of its count; Effective-number (the default) uses the effective-number formula with the beta below; None weights every example equally.</div>
                             </div>
                             <div>
                                 <label for="trainEffectiveBeta">Effective beta</label>
@@ -2927,7 +2927,7 @@
                             <div>
                                 <label for="trainDeviceOverride">Device Override</label>
                                 <input type="text" id="trainDeviceOverride" placeholder="cpu or cuda" />
-                                <div class="training-help" id="trainDeviceOverrideHelp">Use cpu, cuda, or cuda:N (e.g., cuda:0).</div>
+                                <div class="training-help" id="trainDeviceOverrideHelp">Blank uses CUDA when available, otherwise the processor (DINOv3 and C-RADIOv4 may use Apple MLX on a Mac). Use cpu, cuda, cuda:N (e.g., cuda:0) or mps.</div>
                             </div>
                             <div>
                                 <label for="trainCalibrationMode">Calibration</label>
@@ -2965,10 +2965,10 @@
                         </div>
                         <div class="training-divider"></div>
                         <div class="training-field">
-                            <label for="trainBgClassCount">Background classes (1–10)<span class="help-icon" title="Adds hidden “background” classes trained on empty crops. These help CLIP reject false positives by learning what “none of the above” looks like. Use 1–3 for quick runs; 6–10 for tougher datasets. We cluster negatives into multiple groups so each class is coherent (better than one overly-general background class).">?</span></label>
+                            <label for="trainBgClassCount">Background classes (1–10)<span class="help-icon" title="Adds hidden “background” classes trained on empty crops. These help the predictor reject false positives by learning what “none of the above” looks like. Use 1–3 for quick runs; 6–10 for tougher datasets. We cluster negatives into multiple groups so each class is coherent (better than one overly-general background class).">?</span></label>
                             <input type="number" id="trainBgClassCount" min="1" max="10" step="1" value="2" />
                             <div class="training-help">
-                                Hidden negative classes sampled from empty areas. More classes give finer “background” coverage, but increase training time.
+                                Up to 3 crops per image are taken from areas that barely overlap any labelled box (IoU under 0.01; at most 40% of all training crops) and clustered into this many hidden background classes (default 2). They teach the predictor what “none of the above” looks like; more classes take longer to train.
                             </div>
                         </div>
                         <button type="button" id="startTrainingBtn">Start Training</button>
@@ -3029,11 +3029,11 @@
                         <div class="qwen-train-callouts">
                             <div>
                                 <strong>Official LoRA</strong>
-                                <p>Uses the Qwen3 training recipe with LoRA adapters on the full-precision base model. Best quality if you have enough VRAM.</p>
+                                <p>Trains LoRA adapters on the unquantized base model (bf16 or fp16 on a CUDA GPU, float32 on the processor). Needs the most GPU memory.</p>
                             </div>
                             <div>
                                 <strong>TRL QLoRA</strong>
-                                <p>Quantizes the base model to 4-bit (NF4) and trains adapters via TRL. Ideal when GPU memory is tight.</p>
+                                <p>Loads the base model in 4-bit (NF4, bitsandbytes on CUDA) and trains LoRA adapters via TRL. Uses much less GPU memory than LoRA on the unquantized model.</p>
                             </div>
                         </div>
                         <p class="qwen-train-note">
@@ -3042,8 +3042,8 @@
                         </p>
                         <div class="training-field">
                             <label for="qwenTrainRunName">Run name / subfolder</label>
-                            <input type="text" id="qwenTrainRunName" placeholder="Optional; defaults to job id" />
-                            <div class="training-help">Checkpoints land in <code>uploads/qwen_runs/&lt;run_name&gt;</code>.</div>
+                            <input type="text" id="qwenTrainRunName" placeholder="Optional; defaults to qwen_&lt;dataset&gt;_&lt;job&gt;" />
+                            <div class="training-help">Checkpoints land in <code>uploads/qwen_runs/runs/&lt;run_name&gt;</code>; an existing name is refused.</div>
                         </div>
                         <div class="training-field">
                             <label>Dataset</label>
@@ -3056,7 +3056,7 @@
                                 Select a Qwen3-ready dataset to start training.
                             </div>
                         </div>
-                        <div class="training-help">Training uses the dataset's existing train/val JSONL splits.</div>
+                        <div class="training-help">Training uses the dataset's own train and validation lists. If it has no validation entries, about a tenth of the images are held out for validation in this run only, whole capture groups at a time; the dataset is not changed.</div>
                         <div class="training-field">
                             <label>Base model</label>
                             <div>
@@ -3148,12 +3148,12 @@
                             <div>
                                 <label for="qwenTrainMinPixels">Min pixel budget</label>
                                 <input type="number" id="qwenTrainMinPixels" value="12544" min="1024" step="256" />
-                                <div class="training-help">Minimum pixel budget enforced by the Qwen3 processor.</div>
+                                <div class="training-help">Smaller images are upscaled to at least this many pixels (1,024 to 3,211,264).</div>
                             </div>
                             <div>
                                 <label for="qwenTrainMaxPixels">Max pixel budget</label>
                                 <input type="number" id="qwenTrainMaxPixels" value="451584" min="65536" step="1024" />
-                                <div class="training-help">Higher values preserve detail but increase VRAM usage.</div>
+                                <div class="training-help">Larger images are downscaled to this many pixels (server limit 6,422,528). Higher values keep more detail but use more GPU memory.</div>
                             </div>
                             <div>
                                 <label for="qwenTrainMaxLength">Max sequence length</label>
@@ -3234,7 +3234,7 @@
                 <div class="training-wrapper two-col">
                     <section class="training-form-section">
                         <h2>Train SAM3 (text-promptable by default)</h2>
-                        <p class="training-help">Pick a dataset from Dataset Manager. By default we keep the SAM3 segmentation head so the resulting checkpoint works with text prompting; masks are only required if you opt in below.</p>
+                        <p class="training-help">Pick a dataset from Dataset Manager. This fine-tunes the full SAM3 model (vision, transformer and, unless frozen, language parts, each with its own learning rate), not LoRA adapters. By default we keep the SAM3 segmentation head so the resulting checkpoint works with text prompting; masks are only required if you opt in below.</p>
                         <div class="training-field">
                             <label>Dataset</label>
                             <div class="sam3-dataset-row">
@@ -3260,7 +3260,7 @@
                                 <input type="number" id="sam3SplitSeed" value="42" />
                             </div>
                         </div>
-                        <div class="training-help">Train/val splits are rebuilt deterministically per job using this seed.</div>
+                        <div class="training-help">With random split on, train and validation images are pooled and re-split for this job using the validation percent (capped at 90) and this seed. With it off, the dataset's own split is kept; if it has no validation images, about a tenth are held out for this run only, whole capture groups at a time. The dataset is never changed.</div>
                         <div class="training-grid">
                             <div class="training-help" id="sam3CacheInfo">Split cache: …</div>
                             <div>
@@ -3269,7 +3269,7 @@
                         </div>
                         <div class="training-field">
                             <label for="sam3RunName">Run name / log dir</label>
-                            <input type="text" id="sam3RunName" placeholder="Optional; defaults to job id" />
+                            <input type="text" id="sam3RunName" placeholder="Optional; defaults to sam3_run_&lt;job id&gt;" />
                             <div class="training-help">Logs + checkpoints land in <code>uploads/sam3_runs/&lt;run_name&gt;</code>.</div>
                         </div>
                         <div class="training-grid">
@@ -3482,7 +3482,7 @@
                 <div class="training-wrapper two-col">
                     <section class="training-form-section">
                         <h2>Train YOLOv8</h2>
-                        <p class="training-help">Train YOLOv8 on any dataset managed in the Dataset Management tab. We keep only <code>best.pt</code> + metrics to avoid disk bloat.</p>
+                        <p class="training-help">Train YOLOv8 on any dataset managed in the Dataset Management tab. Each run keeps <code>best.pt</code>, its label map and metrics; other checkpoints are deleted. If the dataset has no validation images, about a tenth of its images are held out for validation in this run only, whole capture groups at a time; splits set on the hosted dataset are kept, test images are left out, and the dataset is not changed. Without a GPU the run trains on the processor (much slower) and records the device it used.</p>
                         <div class="training-field">
                             <label>Dataset</label>
                             <div class="sam3-dataset-row">
@@ -3517,7 +3517,7 @@
                             </div>
                             <div>
                                 <label for="yoloScale">Model scale</label>
-                                <select id="yoloScale" title="Scale controls width/depth. Larger = more accuracy, more VRAM.">
+                                <select id="yoloScale" title="Scale sets network width and depth. Larger scales train more slowly and need more GPU memory.">
                                     <option value="n" selected>Nano (fastest)</option>
                                     <option value="s">Small</option>
                                     <option value="m">Medium</option>
@@ -3785,7 +3785,7 @@
                 <div class="training-wrapper two-col">
                     <section class="training-form-section">
                         <h2>Train RF-DETR</h2>
-                        <p class="training-help">Train RF-DETR on datasets from the Dataset Management tab. We keep only best checkpoints + metrics.</p>
+                        <p class="training-help">Train RF-DETR on datasets from the Dataset Management tab. Each run keeps its best checkpoints, label map, log and metrics. If the dataset has no validation images, about a tenth of its images are held out for validation in this run only, whole capture groups at a time; splits set on the hosted dataset are kept, test images are left out, and the dataset is not changed. Without a CUDA GPU the run trains on the processor (much slower) and records the device it used.</p>
                         <div class="training-help" style="margin: 8px 0 14px; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 12px; background: #f8fafc;">
                             <div style="font-weight: 600; color: #0f172a;">Model scale &amp; resolution</div>
                             <div style="margin-top: 6px;">
@@ -5064,7 +5064,7 @@
                 <div class="training-wrapper single-wide">
                     <section class="training-form-section">
                         <h2>Detector Selection</h2>
-                        <p class="training-help">Choose which detector the labeling page should use by default. Models load on demand when you run region detection.</p>
+                        <p class="training-help">Choose which detector the labeling page uses by default. The choice and each family's activated run are saved on the server, so they apply to every browser using this app. The model loads when detection first runs.</p>
                         <div class="training-field">
                             <label for="detectorDefaultSelect">Default detector</label>
                             <div class="sam3-dataset-row">

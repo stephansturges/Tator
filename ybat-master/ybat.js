@@ -16236,9 +16236,9 @@ function updateTrainingDeviceHelp(message) {
     }
     const gpuCount = trainingGpuInfo.deviceCount;
     if (gpuCount) {
-        trainingElements.deviceOverrideHelp.textContent = `Use cpu, cuda, or cuda:N. Available GPU indices: 0-${gpuCount - 1}.`;
+        trainingElements.deviceOverrideHelp.textContent = `Blank uses CUDA when available, otherwise the processor. Use cpu, cuda, cuda:N or mps. Available GPU indices: 0-${gpuCount - 1}.`;
     } else {
-        trainingElements.deviceOverrideHelp.textContent = "Use cpu, cuda, or cuda:N (e.g., cuda:0).";
+        trainingElements.deviceOverrideHelp.textContent = "Blank uses CUDA when available, otherwise the processor (DINOv3 and C-RADIOv4 may use Apple MLX on a Mac). Use cpu, cuda, cuda:N (e.g., cuda:0) or mps.";
     }
 }
 
@@ -21802,7 +21802,7 @@ async function cancelRfDetrTrainingJobRequest() {
                 const summaryLines = [
                     `Model: ${escapeHtml(art.model_path)}`,
                     `Labelmap: ${escapeHtml(art.labelmap_path)}`,
-                    `Accuracy: ${accuracyPct}`,
+                    `Accuracy (on held-out test crops; on training crops when Test Size is 0): ${accuracyPct}`,
                     `Train samples: ${art.samples_train}`,
                     `Test samples: ${art.samples_test}`,
                     `Classes trained: ${art.classes_seen}`,

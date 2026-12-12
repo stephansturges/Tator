@@ -3790,7 +3790,7 @@
                             <div style="font-weight: 600; color: #0f172a;">Model scale &amp; resolution</div>
                             <div style="margin-top: 6px;">
                                 Each variant (Nano/Small/Medium/Base/Large) has a default resolution and backbone patch sizing. If you override
-                                resolution, pick a value divisible by the model’s patch window size (Large uses 56; e.g., 672 works, 640 does not).
+                                resolution, pick a multiple of the model’s patch window: 56 for Base (560 works, 640 does not), 32 for the other variants.
                             </div>
                             <div style="margin-top: 6px;">
                                 With multi-scale on (default), the chosen resolution is the <em>center</em> of a range of random scales. Expanded scales

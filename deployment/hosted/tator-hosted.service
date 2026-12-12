@@ -1,7 +1,12 @@
 [Unit]
 Description=Tator hosted dataset and annotation service
-After=network-online.target tailscaled.service
+# tator-workbench.service is ordering only: when the admin workbench is enabled
+# too, its socket exists before the hosted service starts.
+After=network-online.target tailscaled.service tator-workbench.service
 Wants=network-online.target
+# Keep retrying after a crash for as long as it takes (no start-rate limit);
+# a crash loop is visible with journalctl -t tator-hosted.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -10,6 +15,7 @@ Group=tator
 WorkingDirectory=/opt/tator
 EnvironmentFile=/etc/tator/hosted.env
 Environment=PYTHONUNBUFFERED=1
+SyslogIdentifier=tator-hosted
 Environment=HF_HOME=/var/lib/tator-hosted/model-cache
 Environment=TORCH_HOME=/var/lib/tator-hosted/model-cache/torch
 ExecStart=/opt/tator/.venv/bin/python -m uvicorn hosted_app:create_app --factory --host 127.0.0.1 --port 8010 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-access-log

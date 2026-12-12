@@ -150,8 +150,9 @@
         const candidates = app.selectedImages.filter(image => image.dataset_id === datasetId && image.state === "unassigned");
         if (!options.length) controls.append(node("p", "This server has no configured runtime for this task yet. Saved results remain available below."));
         else {
-            // A task configured without a label is named by its operation, in words.
-            const recipe = field(controls, "Compute task", select(options.map(([id, value]) => [id, value.label || consumerNames[value.operation] || value.operation])));
+            // A task configured without a label (the catalog then repeats its ID) is named by its operation, in words.
+            const taskName = (id, value) => (value.label && value.label !== id ? value.label : consumerNames[value.operation]) || value.label || value.operation;
+            const recipe = field(controls, "Compute task", select(options.map(([id, value]) => [id, taskName(id, value)])));
             const preferred = options.find(([, value]) => value.operation === preferredOperation);
             if (preferred) recipe.value = preferred[0];
             const parameters = node("div"); parameters.className = "hosted-analysis-parameters"; controls.append(parameters);
@@ -193,7 +194,7 @@
                 if (definition.operation !== "ingestion" && !dataset.counts?.confirmed) throw new Error(`${dataset.name} has no confirmed images yet. Confirm images in the dataset workspace before starting this task.`);
                 const scope = definition.operation === "ingestion" ? `${count(candidates.length, "selected Incoming image")}, compared with ${count(dataset.counts?.confirmed || 0, "confirmed image")}${parameters.object_aware ? " and their boxes" : ""}`
                     : `all ${count(dataset.counts?.confirmed || 0, "confirmed image")}`;
-                if (!window.confirm(`Start "${definition.label || definition.operation}" on ${scope} of ${dataset.name}?\n\nLarge datasets can take hours. Annotation assistance pauses for everyone while it runs, and the server needs scratch disk space roughly the size of these images. You can cancel it from this dialog.`)) return;
+                if (!window.confirm(`Start "${taskName(recipe.value, definition)}" on ${scope} of ${dataset.name}?\n\nLarge datasets can take hours. Annotation assistance pauses for everyone while it runs, and the server needs scratch disk space roughly the size of these images. You can cancel it from this dialog.`)) return;
                 const body = { dataset_id: datasetId, job: recipe.value, operation_id: crypto.randomUUID(), parameters };
                 // Preparing a large dataset can take minutes. An exact replay of the
                 // same command returns its ID and progress at once, so it can be

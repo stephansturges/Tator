@@ -91750,6 +91750,22 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             textLabels[image.name] = record.annotations.caption || "";
             setCurrentImage(image);
             this.refilterList();
+            // Only the last few images keep their annotations in memory: the
+            // image current two steps ago goes back to its empty queue entry
+            // and is read from the server again if it is reopened.
+            this.recentKeys = [...(this.recentKeys || []).filter((key) => key !== image.name), image.name];
+            if (this.recentKeys.length > 2) this.releaseImage(this.recentKeys.shift());
+        },
+        releaseImage(key) {
+            const image = images[key], current = currentImage;
+            if (!image || !current || key === current.name || Math.abs(image.index - current.index) <= 1) return;
+            if (annotationSourceState.dirtyRecordsByKey.has(key) || !annotationSourceState.hydratedKeys.has(key)) return;
+            if (Object.values(bboxes[key] || {}).some((boxes) => boxes.some((box) => box._hostedPending))) return;
+            bboxes[key] = {}; textLabels[key] = "";
+            delete captionRecordsByImage[key]; delete captionSelectedByImage[key]; hostedCaptionOrigins.delete(key);
+            annotationSourceState.hydratedKeys.delete(key); annotationSourceState.hydrationStateByKey.delete(key);
+            annotationSourceState.rawLabelLinesByKey.set(key, []);
+            annotationSourceState.savedSnapshotByKey.set(key, serializeAnnotationRecord({label_lines: [], text_label: ""}));
         },
         ready() { return Boolean(currentImage?.object && currentImage.annotationRelpath === hostedCanvasRecord?.id && annotationSourceState.hydratedKeys.has(currentImage.name)); },
         appendQueue(rows, {prepend = false} = {}) {

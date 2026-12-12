@@ -6022,7 +6022,7 @@ body.annotation-focus-mode .class-scroll-indicator {
 .sam-status-progress {
     width: 100%;
     height: 4px;
-    background: rgba(37, 99, 235, 0.15);
+    background: var(--t-line-soft);
     border-radius: 999px;
     margin-top: 4px;
     overflow: hidden;
@@ -6038,7 +6038,11 @@ body.annotation-focus-mode .class-scroll-indicator {
 #samStatusProgressFill {
     width: 0;
     height: 100%;
-    background: linear-gradient(90deg, var(--t-accent) 0%, var(--t-accent) 100%);
+    background: var(--t-accent);
+    animation: none;
+}
+
+.sam-status-progress.active:not([aria-hidden="true"]) #samStatusProgressFill {
     animation: sam-status-progress 1.4s ease-in-out infinite;
 }
 

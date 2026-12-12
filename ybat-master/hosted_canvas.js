@@ -125,7 +125,7 @@
         image_owned_by_annotator: "The assigned annotator is editing this image. You can view it, or explicitly recover it from their assignment.",
         negative_has_objects: "This image has boxes. Clear the empty-image check (“No objects to label”) or delete the boxes to save.",
         empty_annotation_requires_negative_review: "This image has no boxes. Tick “No objects to label” if there is nothing to label here, or draw the objects, then submit again.",
-        annotation_not_complete: "Tick “Annotations checked” once you have reviewed every box, then submit again.",
+        annotation_not_complete: "Tick “Annotations checked” (key C) once you have reviewed every box, then submit again.",
         confirmed_annotation_requires_completion: "Confirmed images stay checked. Tick “Annotations checked” to save this change.",
         image_not_submittable: "This image can no longer be submitted from here. Your work is saved; return to the workspace to see its current state.",
         image_not_approvable: "This image can no longer be approved from here. Return to the workspace to see its current state.",
@@ -1002,6 +1002,7 @@
         addButton(bar, "hostedReconnect", "Reconnect editing", () => acquire());
         const check = (id, label, checked) => { const wrap = node("label"), input = node("input"); input.type = "checkbox"; input.id = id; input.checked = checked; wrap.append(input, document.createTextNode(label)); bar.append(wrap); };
         check("hostedComplete", "Annotations checked", record.complete);
+        bar.lastElementChild.title = "Tick when every box is reviewed (C)";
         check("hostedNegative", "No objects to label", record.negative);
         if (boot.user.role === "annotator") addButton(bar, "hostedSubmit", "Submit & next", () => transition("submit"));
         else if (["unassigned", "submitted"].includes(record.state)) addButton(bar, "hostedApprove", "Approve & next", () => transition("approve"));
@@ -1058,7 +1059,8 @@
             ["Zoom and pan", `Mouse wheel or pinch zooms; Shift + wheel, right-drag or two fingers pan. ${keyName("0")} fits the image again.`],
             ["Save", `Changes save automatically every few seconds; ${keyName("S")} or Save now saves at once.`],
             ["Other images", "→ or Space opens the next image and ← the previous one without handing anything over, or click a name in the image list. Tab moves between buttons and fields."],
-            ["Finish an image", `Tick Annotations checked (or No objects to label), then ${finish} (${keyName("Enter")}).`],
+            ["Choose a class", "Press the class's number key, shown beside its name under Classes, or step through the list with E and R. With a box selected, the key changes that box's class."],
+            ["Finish an image", `Tick Annotations checked (C) or No objects to label, then ${finish} (${keyName("Enter")}).`],
         ]) { const item = node("li"); item.append(node("strong", `${what}: `), document.createTextNode(how)); basics.append(item); }
         help.append(title, basics);
         // The live list follows the keys set in this browser.
@@ -1147,6 +1149,12 @@
         if (modifier && key === "s") { if (ready) run(null, () => save({ manual: true })); }
         else if (openDialog && openDialog.id !== "hostedHelpDialog") handled = false;
         else if (event.key === "?" && !modifier && !typing) toggleHelp();
+        else if (key === "c" && !openDialog && !typing && !modifier && !event.altKey && !event.shiftKey && !event.repeat) {
+            // C ticks or clears "Annotations checked", so Ctrl/Cmd+Enter can follow without the mouse.
+            const checked = $("hostedComplete");
+            if (checked && !checked.disabled) { checked.click(); status(checked.checked ? `Annotations checked · ${keyName("Enter")} ${boot.user.role === "annotator" ? "submits" : "approves"}` : "Annotations checked cleared"); }
+            else status("Reconnect editing before changing “Annotations checked”.", true);
+        }
         else if (openDialog || typing || !modifier) handled = false;
         else if (key === "z") stepUndo(event.shiftKey ? 1 : -1);
         else if (key === "y" && !event.shiftKey) stepUndo(1);
@@ -1224,7 +1232,11 @@
                 recoveryRequired = true;
                 freeze();
                 status("A draft from the earlier connection is retained in this tab. Recover it before continuing.", true);
+                // A plain unsent draft (a reload or a closed tab) is restored at
+                // once; anything involving a sent command keeps the explicit button.
+                let automatic = recovery.state === "unsent" && !recovery.pending && !recovery.rejected;
                 addButton($("hostedSaveState").parentElement, "hostedResolve", "Recover my draft", async () => {
+                    const direct = automatic; automatic = false;
                     let receipt = recovery.pending ? await commandReceipt(recovery.pending) : null;
                     if (receipt && !recovery.pending.path.endsWith("/save")) { clearJournal(); location.assign(scopeBackUrl(recovery.scope || originScope)); return; }
                     let rejectedByLease = false, refusedHandoff = null;
@@ -1252,7 +1264,8 @@
                     if (fresh.current_version !== expected) throw new Error("Someone saved a newer version. Your earlier draft is retained; it cannot replace their changes automatically. Ask the administrator to reconcile it.");
                     const restored = recovery.latest || recovery.pending?.body || recovery.unsent?.body;
                     if (!restored.annotations) throw new Error("No unsent annotations are attached to this operation. Check the workspace for its current review status.");
-                    if (!confirm("Restore your retained draft on this unchanged server version? This also takes over your own previous editing tab.")) return;
+                    // Asking is only needed when another of your editing tabs still holds the image.
+                    if (!(direct && !fresh.editor_lease) && !confirm("Restore your retained draft on this unchanged server version? This also takes over your own previous editing tab.")) return;
                     record = fresh; await acquire(true, true);
                     // Recovery keeps an explicit queue (including global Review)
                     // while it remains valid. A derived scope is only a fallback
@@ -1281,7 +1294,9 @@
                     recoveryRequired = false; $("hostedResolve").remove();
                     pending = null; await save({ manual: true });
                     if (refusedHandoff) status(`Your draft is restored. ${refusedHandoff.message}`, true);
+                    else if (direct) status("Your unsaved edits were restored and saved.");
                 });
+                if (automatic) $("hostedResolve").click();
             } else if (editable) status("Connected · edits save automatically");
             else if (scopeLeft) status("This image left the previous queue. Open its current work queue to continue.", true);
             const retiredNote = takeRetirementNote();

@@ -666,9 +666,9 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
 
     @app.get("/api/hosted/images/{image_id}/media")
     def media(image_id: str, identity: Actor = Depends(actor)):
-        record = store.image(identity, image_id)
         # Authorize by membership before resolving a content digest. Never expose
         # the artifact directory through a static-file mount.
+        record = {"media_hash": store.image_media_hash(identity, image_id)}
         view = media_store.resolve(record["media_hash"])
         reference = media_store.reference(view)
         def chunks():
@@ -686,7 +686,7 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         # change, so the signed-in browser may keep this small derived copy.
         if size not in THUMBNAIL_SIZES:
             raise DomainError("thumbnail_size_invalid", 422, f"Use one of {', '.join(map(str, THUMBNAIL_SIZES))} pixels.")
-        record = store.image(identity, image_id)
+        record = {"media_hash": store.image_media_hash(identity, image_id)}
         tag = thumbnails.etag(record["media_hash"], size)
         headers = {"ETag": tag, "Cache-Control": "private, max-age=604800, immutable", "Vary": "Cookie"}
         request.state.private_cacheable_response = True
@@ -696,8 +696,7 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
 
     @app.get("/api/hosted/images/{image_id}/original")
     def original_media(image_id: str, identity: Actor = Depends(actor)):
-        record = store.image(identity, image_id)
-        digest = record["media_hash"]
+        digest = store.image_media_hash(identity, image_id)
         with artifacts.open(digest) as source:
             with Image.open(source) as picture:
                 content_type = Image.MIME.get(picture.format, "application/octet-stream")

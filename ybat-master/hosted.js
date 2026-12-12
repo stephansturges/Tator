@@ -837,7 +837,7 @@
             }
             $("classRequestList").append(row);
         }
-        if (!requests.requests.length) $("classRequestList").append(node("p", "No class requests for this dataset."));
+        if (!requests.requests.length) $("classRequestList").append(node("p", "No class requests for this dataset.")); if (requests.older_resolved_hidden) $("classRequestList").append(node("p", "Showing open requests and the 50 most recently resolved; older resolved requests are hidden."));
     }
     // ---- Retire a class: a read-only preview of what changes, one choice, one explicit confirmation.
     async function openRetirement(dataset, item) {

@@ -271,10 +271,10 @@ something, failed or took more than five seconds. Requests never wait for it.
 * **Database.** A passive WAL checkpoint (it never waits for readers and never
   blocks a save); writers trim the log to 64 MiB after each complete
   checkpoint. ``PRAGMA optimize`` runs at the first sweep and every six hours.
-* **Expired records.** Sign-in sessions a day past expiry, invitation and
-  password links used or expired more than 30 days ago (a recently expired
-  invitation still shows as expired), login attempts older than a day and
-  editor leases expired for an hour. Annotation versions, submissions,
+* **Expired records.** Sign-in sessions a day past expiry, login attempts
+  older than a day and editor leases expired for an hour. Invitation links
+  stay (one per person at most, so an unaccepted invitation keeps showing as
+  expired). Annotation versions, submissions,
   reviews, receipts, events and snapshots are history and are never removed.
 * **Leftover files.** Artifact staging files and materialized export downloads
   older than a day, half-written thumbnails, thumbnails of an earlier

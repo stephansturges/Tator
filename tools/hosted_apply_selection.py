@@ -278,6 +278,12 @@ def backup_database(database: Path, directory: Path) -> dict:
         source.backup(destination)
         if destination.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise SelectionError("Backup failed its integrity check.")
+    except BaseException as error:
+        destination.close()
+        target.unlink(missing_ok=True)  # Never leave a partial file that looks like a backup.
+        if isinstance(error, sqlite3.Error):
+            raise SelectionError(f"Backup failed ({error}); nothing was changed.") from error
+        raise
     finally:
         destination.close()
         source.close()

@@ -430,7 +430,7 @@ def test_terminal_collection_failure_is_reconcilable_and_does_not_repeat_submiss
     assert system['admin_client'].post(url,json=command).status_code==200
     bad[0]=False
     assert system['client'].post(base+'/'+job_id+'/collect',json={}).status_code==200
-    assert _wait_batch(system,job_id)['state']=='collected'
+    assert _wait_batch(system,job_id,states=('collected',))['state']=='collected'
     assert len(transport.batches)==1
     assert gateway.accounts.calls(system['admin'])[0]['state']=='reconciled'
     # Historical confirmed charge frees capacity; new work fits exactly.
@@ -459,7 +459,7 @@ def test_collection_and_manual_bill_serialize_without_losing_proposals(system,mo
     command={'operation_id':op(),'charged':0,'note':'Provider confirmed invoice credit'}
     if manual_first:
         assert system['admin_client'].post(url,json=command).status_code==200
-    release.set();assert _wait_batch(system,job_id)['state']=='collected'
+    release.set();assert _wait_batch(system,job_id,states=('collected',))['state']=='collected'
     if not manual_first:
         assert system['admin_client'].post(url,json=command).status_code==409
     final=gateway.accounts.calls(system['admin'])[0]
@@ -504,7 +504,7 @@ def test_partial_collection_preserves_settled_rows_and_retries_only_accounting(s
     settled=next(c for c in calls if c['state']=='settled')
     monkeypatch.setattr(gateway.accounts,'settle_batch_row',original)
     system['admin_client'].post(base+'/'+job_id+'/collect',json={})
-    assert _wait_batch(system,job_id)['state']=='collected'
+    assert _wait_batch(system,job_id,states=('collected',))['state']=='collected'
     assert all(c['state']=='settled' for c in gateway.accounts.calls(admin))
     assert next(c for c in gateway.accounts.calls(admin) if c['id']==settled['id'])['charged']==settled['charged']
     assert len(transport.batches)==1

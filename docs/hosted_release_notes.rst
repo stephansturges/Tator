@@ -52,15 +52,18 @@ Annotation canvas
 * A tool that cannot run says why in one line instead of showing controls.
 * Direct assignments are named after their date and size instead of an
   internal identifier.
+* An image that was recalled or handed on while the canvas was about to move
+  to it no longer takes the place of the current image.
 
 Assistance models
 ~~~~~~~~~~~~~~~~~
 
 * Each person's worker holds one SAM network. Preloading the next image no
   longer builds a second one, and stepping quickly no longer restarts the
-  worker. With real SAM1: a first box took 0.7-0.8 s with the image preloaded
-  and 3.1 s without; box, point and multi-point prompts on one image reuse
-  the same features.
+  worker. With real SAM1 on an Apple GPU: a first box took 0.4 s on a
+  preloaded image and 1.0 s without preloading, later boxes about 70 ms, and
+  ten quick steps ran three encodes instead of eleven. Box, point and
+  multi-point prompts on one image reuse the same features.
 * At most five workers per GPU are loaded (``runtime.max_workers``); the least
   recently used idle one makes room, otherwise the request waits and says so.
   With ``user_sam.device: "cuda"`` workers are spread over the GPUs.
@@ -77,10 +80,12 @@ Server under load
   images: 135 requests per second instead of 75, the slowest 5% of image
   requests 0.44 s instead of 6.1 s, the longest wait for that lock 0.45 s
   instead of 20 s.
-* Database connections are reused. On the copy of the production database a
-  grid page took 11 ms instead of 78 ms, the tool status 6 ms instead of 158 ms
-  and a dataset's details 3 ms instead of 73 ms (and no longer 4 to 6 s on the
-  first request after a start).
+* Database connections are reused. On the copy of the production database,
+  measured back to back with the previous release: an image record took 2 ms
+  instead of 17 ms, a grid page 8 ms instead of 24 ms (35 ms instead of 44 ms
+  with box overlays), the tool status 3 ms instead of 135 ms and a dataset's
+  details 2 ms instead of 39 ms (and no longer 4 to 6 s on the first request
+  after a start).
 * A maintenance thread checkpoints the database, removes expired sessions and
   leftover files, and keeps a disk reserve: see `Running for months
   <hosted_operations.rst>`_. ``/health`` reports ``ok``, ``degraded`` or
@@ -149,9 +154,12 @@ Updating
 Automated checks run
 ~~~~~~~~~~~~~~~~~~~~
 
-* Hosted test suite: 450 passed, 1 skipped, also under Python 3.10 with the
-  server's library versions.
+* Hosted test suite: 450 passed, 1 skipped on Python 3.11. Under Python 3.10
+  with the server's library versions the same suite passes apart from timing
+  races in two tests, which were found there and fixed in the tests.
 * Hosted browser tests: 51 passed.
+* An independent review of the canvas, the server internals and the deploy
+  tooling; what it found is fixed in this release.
 * The legacy suites ``test_labeling_panel_layout_contract`` and
   ``test_dataset_linked_annotation_flows`` pass again (152 and 156); their
   failures were outdated tests, apart from the workbench delete fixed here.
@@ -170,6 +178,10 @@ Known limits
 * Auto Class always proposes a dataset class, also on empty ground.
 * Below 1100 pixels wide the panel still covers part of the image.
 * The admin workspace has no low-disk banner; ``/health`` has the data.
+* RF-DETR training and installing its result remain unverified.
+* In the workbench walk on the development Mac the Data Quality Explorer's
+  map step did not finish, so a workbench pruning run was not completed there;
+  this was not checked on Linux.
 
 2026-11-15: class retirement
 ----------------------------

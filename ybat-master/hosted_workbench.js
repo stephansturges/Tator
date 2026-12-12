@@ -20,7 +20,9 @@
         const save = window.TatorLegacyWorkbench?.saveNow;
         if (!save || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
-        await Promise.race([Promise.resolve().then(save).catch(() => false), new Promise((resolve) => setTimeout(resolve, 5000))]);
+        const saved = await Promise.race([Promise.resolve().then(save).catch(() => false), new Promise((resolve) => setTimeout(resolve, 5000))]);
+        // A failed save would otherwise lose the last edits without a word.
+        if (saved === false && !window.confirm("The last label edits could not be saved. Leave anyway and lose them?")) return;
         location.assign(back.href);
     });
     const dataButton = el("button", {type: "button", id: "hostedWorkbenchDataButton", textContent: "Hosted data"});

@@ -9529,7 +9529,7 @@ def test_create_class_analysis_qwen_review_defaults_poor_target_to_vlm(
     monkeypatch,
 ):
     parent = api.ClassAnalysisJob(
-        job_id="ca_default_poor_vlm",
+        job_id="ca_defaultpoorvlm",
         status="completed",
         result={"points": [{"point_id": "p0"}]},
     )
@@ -9675,7 +9675,7 @@ def test_class_analysis_qwen_review_controller_skips_poor_target_without_qwen(tm
 def test_class_analysis_qwen_review_poor_target_can_reach_guarded_advisory_review(tmp_path, monkeypatch):
     class_root = tmp_path / "class_analysis"
     monkeypatch.setattr(api, "CLASS_ANALYSIS_ROOT", class_root)
-    parent_id = "ca_poor_advisory"
+    parent_id = "ca_pooradvisory"
     workspace_dir = class_root / parent_id / "active_workspace"
     images_dir = workspace_dir / "images"
     images_dir.mkdir(parents=True)
@@ -9801,7 +9801,7 @@ def test_class_analysis_qwen_review_poor_target_can_reach_guarded_advisory_revie
 def test_class_analysis_qwen_review_limited_target_can_reach_advisory_final_review(tmp_path, monkeypatch):
     class_root = tmp_path / "class_analysis"
     monkeypatch.setattr(api, "CLASS_ANALYSIS_ROOT", class_root)
-    parent_id = "ca_limited_advisory"
+    parent_id = "ca_limitedadvisory"
     workspace_dir = class_root / parent_id / "active_workspace"
     images_dir = workspace_dir / "images"
     images_dir.mkdir(parents=True)
@@ -11697,7 +11697,7 @@ def test_class_analysis_capabilities_expose_only_normal_recipe_controls():
     assert caps["review_single_bbox_deletion_api_version"] == 2
     assert caps["review_history_delete_api_version"] == 1
     assert caps["dual_bbox_resolution_api_version"] == 1
-    assert caps["dual_bbox_annotation_transaction_api_version"] == 4
+    assert caps["dual_bbox_annotation_transaction_api_version"] == 5
     assert caps["preprocess_modes"] == ["canonical"]
     assert caps["embedding_adjustments"] == ["remove_size_bias"]
     assert caps["expert_preprocess_modes"] == ["native", "canonical"]
@@ -17807,6 +17807,21 @@ def test_class_analysis_saved_embeddings_reject_dtype_without_deleting(
     assert artifact_path.exists()
 
 
+def _record_confirm_current_without_live_source(
+    *, job, result, point, payload, origin, client_action_id, training_capture_requested
+):
+    # Confirm Current needs a live-entity precondition since d826087; that gate
+    # is covered in test_class_analysis_annotation_transactions.py.
+    return api._class_analysis_record_review_disposition_entry(
+        result=result,
+        point=dict(point),
+        disposition="confirm_current",
+        origin=origin,
+        client_action_id=client_action_id,
+        training_capture_requested=training_capture_requested,
+    )
+
+
 def test_class_analysis_review_dispositions_survive_registry_restart_and_preserve_evidence(
     tmp_path,
     monkeypatch,
@@ -17815,6 +17830,11 @@ def test_class_analysis_review_dispositions_survive_registry_restart_and_preserv
     job_dir = class_root / "ca_reviews"
     job_dir.mkdir(parents=True)
     monkeypatch.setattr(api, "CLASS_ANALYSIS_ROOT", class_root)
+    monkeypatch.setattr(
+        api,
+        "_class_analysis_record_confirm_current_disposition",
+        _record_confirm_current_without_live_source,
+    )
     confirm_key = api._class_analysis_review_object_key(
         source_key="active:cas_abc",
         image_sha256="11" * 32,
@@ -19314,6 +19334,11 @@ def test_class_analysis_review_disposition_post_uses_indexed_point_fast_path(
     class_root = tmp_path / "class_analysis"
     (class_root / "ca_fast").mkdir(parents=True)
     monkeypatch.setattr(api, "CLASS_ANALYSIS_ROOT", class_root)
+    monkeypatch.setattr(
+        api,
+        "_class_analysis_record_confirm_current_disposition",
+        _record_confirm_current_without_live_source,
+    )
     key = api._class_analysis_review_object_key(
         source_key="linked:dataset",
         image_sha256="33" * 32,
@@ -21511,7 +21536,7 @@ def test_dual_bbox_annotation_transaction_is_single_image_cas_and_idempotent(
             {
                 "mode": "retry_transactions",
                 "operation_ids": [request["operation_id"]],
-                "annotation_save": {"session_id": "editor"},
+                "annotation_save": {"session_id": "editor", "lock_token": "editor-lease"},
             },
         )
         assert recovered["status"] == "ready"
@@ -21858,6 +21883,8 @@ def test_dual_bbox_annotation_transaction_commits_transient_overlay(
         )
     finally:
         api.CLASS_ANALYSIS_JOBS.pop(job.job_id, None)
+        # Library cleanup refuses a session whose editor still holds the lease.
+        api.stop_transient_annotation_session(session_id, {"session_id": editor_session_id})
         api.delete_transient_dataset(session_id)
 
     assert committed["status"] == "complete"
@@ -21871,7 +21898,19 @@ def test_dual_bbox_annotation_transaction_commits_transient_overlay(
 
 def test_annotation_export_requires_ready_class_analysis_checkpoint(
     monkeypatch,
+    tmp_path,
 ):
+    from services.annotation_entity_store import AnnotationEntityStore
+
+    store = AnnotationEntityStore(tmp_path / "entities.sqlite3")
+    monkeypatch.setattr(api, "_class_analysis_annotation_entity_store", lambda: store)
+    monkeypatch.setattr(
+        api,
+        "_get_class_analysis_job",
+        lambda _job_id: types.SimpleNamespace(
+            summary={"source_mode": "linked", "source_id": "ds"}
+        ),
+    )
     monkeypatch.setattr(
         api,
         "_class_analysis_annotation_recovery_snapshot",
@@ -21879,6 +21918,7 @@ def test_annotation_export_requires_ready_class_analysis_checkpoint(
             "job_id": job_id,
             "status": "recovery_required",
             "checkpoint_ready": False,
+            "can_export_dataset": False,
             "operation_count": 1,
             "identity_conflict_count": 0,
             "reason_codes": [],
@@ -21887,7 +21927,9 @@ def test_annotation_export_requires_ready_class_analysis_checkpoint(
 
     with pytest.raises(api.HTTPException) as exc_info:
         api._annotation_export_require_class_analysis_checkpoint(
-            {"class_analysis_job_id": "ca_pending"}
+            {"class_analysis_job_id": "ca_pending"},
+            source_mode="linked",
+            source_id="ds",
         )
 
     assert exc_info.value.status_code == 409
@@ -24010,7 +24052,7 @@ def test_annotation_export_checkpoint_is_bound_to_the_exact_source(
     job = types.SimpleNamespace(
         summary={"source_mode": "linked", "source_id": "dataset-a"}
     )
-    recovery = {"checkpoint_ready": True, "status": "ready"}
+    recovery = {"checkpoint_ready": True, "can_export_dataset": True, "status": "ready"}
     monkeypatch.setattr(api, "_class_analysis_annotation_entity_store", lambda: store)
     monkeypatch.setattr(api, "_get_class_analysis_job", lambda _job_id: job)
     monkeypatch.setattr(
@@ -24026,7 +24068,9 @@ def test_annotation_export_checkpoint_is_bound_to_the_exact_source(
     )
     assert store.get_source_job_binding("linked", "dataset-a")["job_id"] == "job-a"
 
-    recovery.update({"checkpoint_ready": False, "status": "recovery_required"})
+    recovery.update(
+        {"checkpoint_ready": False, "can_export_dataset": False, "status": "recovery_required"}
+    )
     with pytest.raises(api.HTTPException) as omitted:
         api._annotation_export_require_class_analysis_checkpoint(
             {},
@@ -24089,8 +24133,11 @@ def test_recovery_snapshot_keeps_terminal_journal_conflicts_after_diagnostic_cle
 
     snapshot = api._class_analysis_annotation_recovery_snapshot("job-terminal")
 
-    assert snapshot["status"] == "rerun_required"
-    assert snapshot["checkpoint_ready"] is False
+    # A terminal operation conflict is a local stale-object result (see the
+    # _class_analysis_annotation_recovery_snapshot docstring); it stays
+    # reported after the diagnostic row is cleared but does not invalidate
+    # the whole analysis.
+    assert snapshot["status"] == "ready_with_warnings"
     assert snapshot["operations"] == []
     assert snapshot["terminal_operations"][0]["mutation_committed"] is True
-    assert "annotation_transaction_terminal_conflict" in snapshot["reason_codes"]
+    assert "entity_local_terminal_failures" in snapshot["reason_codes"]

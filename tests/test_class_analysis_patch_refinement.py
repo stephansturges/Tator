@@ -7130,6 +7130,19 @@ def test_cancel_arriving_during_final_persistence_cannot_publish_completed(
             }
         ],
     }
+    # Since d826087 published points need a bound annotation identity.
+    for point in rough_result["points"]:
+        point.update(
+            {
+                "identity_status": "ready",
+                "annotation_entity_id": f"entity-{point['point_id']}",
+                "annotation_entity_revision": 1,
+                "annotation_entity_record_revision": f"rev-{point['point_id']}",
+                "annotation_source_identity": "source-a",
+                "source_record_key": f"train:{point['point_id']}.jpg",
+                "annotation_attestation": "a" * 64,
+            }
+        )
     monkeypatch.setattr(
         api,
         "_class_analysis_build_result",
@@ -7280,7 +7293,8 @@ def test_cancel_arriving_during_final_persistence_cannot_publish_completed(
         "cancelled" if refine_outliers else "disabled"
     )
     assert persisted["vignette_candidates"] == []
-    assert persisted["wrong_class_candidates"][0]["point_id"] == "p1"
+    # Since 4f7531b the review queues live in the session store, not result.json.
+    assert "wrong_class_candidates" not in persisted
 
 
 def test_cancel_after_stage_one_persists_raw_fallback_and_no_sidecar(

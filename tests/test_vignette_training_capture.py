@@ -20,6 +20,25 @@ TRAINING_ACTION_SCHEMA = "vignette-training-action-v1"
 TRAINING_ACTION_ROOT = Path("audit") / "vignette_training_actions"
 
 
+def _record_confirm_current_without_live_source(
+    *, job, result, point, payload, origin, client_action_id, training_capture_requested
+):
+    """Confirm Current needs a live-entity precondition since d826087.
+
+    That gate is covered in test_class_analysis_annotation_transactions.py.
+    These tests exercise recording and capture, so they skip the live source.
+    """
+
+    return api._class_analysis_record_review_disposition_entry(
+        result=result,
+        point=dict(point),
+        disposition="confirm_current",
+        origin=origin,
+        client_action_id=client_action_id,
+        training_capture_requested=training_capture_requested,
+    )
+
+
 def _review_object_key(
     *,
     image_sha256: str = "11" * 32,
@@ -143,6 +162,11 @@ def capture_store(tmp_path, monkeypatch):
     cache_root = tmp_path / "class_analysis_cache"
     monkeypatch.setattr(api, "CLASS_ANALYSIS_ROOT", class_root)
     monkeypatch.setattr(api, "CLASS_ANALYSIS_CACHE_ROOT", cache_root)
+    monkeypatch.setattr(
+        api,
+        "_class_analysis_record_confirm_current_disposition",
+        _record_confirm_current_without_live_source,
+    )
 
     with api.CLASS_ANALYSIS_JOBS_LOCK:
         previous_jobs = dict(api.CLASS_ANALYSIS_JOBS)

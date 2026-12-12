@@ -76,6 +76,7 @@ def _write_cached_model(tmp_path: Path, monkeypatch, model_id: str) -> Path:
 
 def test_preflight_ok_for_fresh_dataset_soak(monkeypatch, tmp_path: Path) -> None:
     dataset = _dataset(tmp_path, ["a", "b"])
+    _write_cached_model(tmp_path, monkeypatch, preflight.runner.DEFAULT_MODEL)
     _patch_disk(monkeypatch)
 
     report = preflight.preflight_soak(_args(dataset, tmp_path / "run"))
@@ -324,6 +325,7 @@ def test_preflight_errors_on_live_runner_lock(monkeypatch, tmp_path: Path) -> No
 
 def test_preflight_warns_on_invalid_runner_lock_and_keeps_write_probe(monkeypatch, tmp_path: Path) -> None:
     dataset = _dataset(tmp_path, ["a"])
+    _write_cached_model(tmp_path, monkeypatch, preflight.runner.DEFAULT_MODEL)
     output_dir = tmp_path / "run"
     output_dir.mkdir()
     _patch_disk(monkeypatch)
@@ -604,6 +606,7 @@ def test_preflight_errors_on_invalid_resume_captions_jsonl(monkeypatch, tmp_path
 
 def test_preflight_warns_on_recoverable_interrupted_artifacts(monkeypatch, tmp_path: Path) -> None:
     dataset = _dataset(tmp_path, ["a"])
+    _write_cached_model(tmp_path, monkeypatch, preflight.runner.DEFAULT_MODEL)
     output_dir = tmp_path / "run"
     output_dir.mkdir()
     _patch_disk(monkeypatch)
@@ -726,6 +729,7 @@ def test_preflight_parser_exposes_caption_runner_settings() -> None:
 
 def test_preflight_warns_when_raw_logs_are_uncapped(monkeypatch, tmp_path: Path) -> None:
     dataset = _dataset(tmp_path, ["a"])
+    _write_cached_model(tmp_path, monkeypatch, preflight.runner.DEFAULT_MODEL)
     _patch_disk(monkeypatch)
 
     report = preflight.preflight_soak(
@@ -740,6 +744,7 @@ def test_preflight_warns_when_raw_logs_are_uncapped(monkeypatch, tmp_path: Path)
 
 def test_preflight_allows_legacy_resume_rows_when_cases_json_is_authoritative(monkeypatch, tmp_path: Path) -> None:
     dataset = _dataset(tmp_path, ["a"])
+    _write_cached_model(tmp_path, monkeypatch, preflight.runner.DEFAULT_MODEL)
     output_dir = tmp_path / "run"
     output_dir.mkdir()
     cases_json = tmp_path / "cases.json"

@@ -82,5 +82,8 @@ Keys worth knowing (⌘ instead of Ctrl on a Mac):
 * Ctrl+S save now; Ctrl+0 fit the image to the canvas.
 * C ticks or clears **Annotations checked**; Ctrl+Enter submits and opens the
   next image.
+* W (magic tweak, when SAM is installed) refines the current box with SAM; a
+  double-tap refines the selected boxes, or every box of the current class
+  after you confirm.
 * ``?`` or **Help & keys** shows every shortcut. The same list is at the bottom
   of the left panel, where **Customize keyboard shortcuts** changes them.

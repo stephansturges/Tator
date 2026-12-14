@@ -1037,12 +1037,12 @@ body.annotation-focus-mode .class-scroll-indicator {
     flex-wrap: wrap;
 }
 
+/* No inner scroll box: the list grows with its entries and the side panel
+   that holds it scrolls, so no binding is hidden behind a second scrollbar. */
 .shortcut-settings-list {
     display: flex;
     flex-direction: column;
     gap: 12px;
-    max-height: 380px;
-    overflow: auto;
     padding-right: 4px;
 }
 

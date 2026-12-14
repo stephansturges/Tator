@@ -288,7 +288,8 @@
         $("approveIncoming").hidden = !incoming || !bulk.labelled; $("approveIncoming").textContent = `Approve selected (${bulk.labelled.toLocaleString()})`;
         $("confirmBackground").hidden = !incoming || !bulk.empty; $("confirmBackground").textContent = `Confirm as background (${bulk.empty.toLocaleString()})`;
         $("approveSelected").hidden = state.view !== "submitted";
-        $("assign").disabled = size === 0;
+        $("archiveSelected").textContent = `Archive selected (${size.toLocaleString()})`;
+        $("assign").disabled = $("archiveSelected").disabled = size === 0;
         window.dispatchEvent(new Event("tator:hosted-selection"));
     }
     function clearSelection() { state.selected.clear(); state.selectionAnchor = null; document.querySelectorAll(".hosted-card input").forEach((input) => { input.checked = false; }); selection(); }
@@ -417,8 +418,13 @@
         if (image.boxes?.length) drawBoxes(link, image);
         if (image.boxes_truncated) info.append(node("small", `The first ${(image.boxes.length / 5).toLocaleString()} boxes are drawn`));
         if (state.session.user.role === "admin") {
+            const tools = node("div", undefined, "card-tools");
             const history = node("button", "History", "card-history"); history.type = "button"; history.setAttribute("aria-label", `History of ${image.filename}`);
-            history.onclick = () => window.TatorHostedHistory?.open(image.id, image.filename); card.append(history);
+            history.onclick = () => window.TatorHostedHistory?.open(image.id, image.filename);
+            const archive = node("button", "Archive", "card-archive"); archive.type = "button"; archive.setAttribute("aria-label", `Archive ${image.filename}`);
+            archive.title = heldByAnnotator(image) ? "Assigned to an annotator: recall it first, then archive it" : "Archive this image: it leaves the dataset; restore it from Export & recovery";
+            archive.onclick = () => action(archive, () => archiveImages([image]));
+            tools.append(history, archive); card.append(tools);
         }
         if (state.session.user.role === "admin" && selectable(image)) {
             const check = node("input"); check.type = "checkbox"; check.setAttribute("aria-label", `Select ${image.filename}`);
@@ -943,6 +949,72 @@
         if (!confirm(`Approve ${count(selected.length, "submitted image")} into the confirmed dataset? Only continue after checking their annotations.`)) return;
         await bulkApprove("review", selected);
     });
+
+    // ---- Archive from the grid: the image leaves the dataset (its view, exports, training
+    // and any tranche); nothing is deleted and Export & recovery restores it. Each image is
+    // the server's own archive command, under this tab's editing reservation like the canvas.
+    const heldByAnnotator = image => ["assigned", "returned"].includes(image.state);
+    const archiveSkips = {...skipReasons, image_owned_by_annotator: "assigned to an annotator — recall them first", editor_lease_expired: "open for editing"};
+    function askArchive(rows) {
+        const dialog = $("archiveImagesDialog"), form = $("archiveImagesForm"), one = rows.length === 1, name = datasetName();
+        $("archiveImagesTitle").textContent = one ? `Archive “${rows[0].filename}”?` : `Archive ${count(rows.length, "image")}?`;
+        $("archiveImagesExplanation").textContent = `${one ? "It leaves" : "They leave"} ${name ? `the dataset ${name}` : "this dataset"}: Incoming, Confirmed and Review, ${one ? "its" : "their"} tranche, exports and training. Nothing is deleted: ${one ? "the image, its" : "the images, their"} annotations and history stay recoverable, and an administrator can restore ${one ? "it" : "them"} from Export & recovery.${one ? "" : " Images open for editing, changed since you selected them or assigned to an annotator are left unchanged."}`;
+        $("archiveImagesConfirm").textContent = one ? "Archive image" : `Archive ${count(rows.length, "image")}`;
+        form.reset();
+        return new Promise(resolve => {
+            let answer = null;
+            form.onsubmit = event => { event.preventDefault(); answer = {reason: form.elements.reason.value.trim()}; dialog.close(); };
+            dialog.addEventListener("close", () => resolve(answer), {once: true});
+            dialog.showModal(); notice("");
+        });
+    }
+    async function archiveImages(rows) {
+        if (rows.length === 1 && heldByAnnotator(rows[0])) { notice(`“${rows[0].filename}” is assigned to an annotator. Recall it first, then archive it.`, true); return; }
+        const answer = await askArchive(rows);
+        if (!answer) return;
+        const dataset = $("datasetChoice").value, authority = state.session, editor = op(), names = new Map(rows.map(row => [row.id, row.filename]));
+        const waiting = [...rows], failed = [];
+        let archived = 0, done = 0, stopped = null;
+        const archiveOne = async row => {
+            const path = `/images/${encodeURIComponent(row.id)}`;
+            // The reservation is refused when the image changed or someone has it open.
+            const lease = await api(`${path}/editor`, {method: "POST", body: {editor_id: editor, expected_version: row.current_version, generation: row.generation}});
+            const context = {expected_version: lease.current_version, generation: lease.generation, editor_id: editor};
+            try { await api(`${path}/archive`, {method: "POST", body: {...context, operation_id: op(), reason: answer.reason}}); }
+            catch (error) { await api(`${path}/release`, {method: "POST", body: {...context, operation_id: op()}}).catch(() => {}); throw error; }
+        };
+        const worker = async () => {
+            while (waiting.length && !stopped) {
+                if (authority !== state.session || dataset !== $("datasetChoice").value) { stopped = new Error("The account or dataset changed, so the rest was not sent."); break; }
+                const row = waiting.shift();
+                try { await archiveOne(row); archived++; }
+                catch (error) {
+                    // A refusal for this image is reported with the others; anything else stops the run.
+                    if (!error.stale && error.code && [404, 409, 423].includes(error.status)) failed.push({image_id: row.id, error: error.code, detail: error.detail, message: error.message});
+                    else { stopped = error; break; }
+                }
+                if (rows.length > 20 && ++done % 10 === 0) notice(`Archiving ${done.toLocaleString()} of ${rows.length.toLocaleString()}…`);
+            }
+        };
+        await Promise.all(Array.from({length: Math.min(4, rows.length)}, worker));
+        if (stopped?.stale) throw stopped;
+        let message;
+        if (rows.length === 1) message = archived ? `“${rows[0].filename}” archived. Restore it from Export & recovery if needed.` : failed.length ? `“${rows[0].filename}” was not archived: ${failed[0].message}` : "";
+        else {
+            const groups = new Map();
+            for (const row of failed) { const reason = archiveSkips[row.error] || errorText(row.error, row.detail).replace(/\.$/, ""); if (!groups.has(reason)) groups.set(reason, []); groups.get(reason).push(names.get(row.image_id) || row.image_id); }
+            const detail = [...groups].map(([reason, files]) => `${files.length.toLocaleString()} ${reason} (${files.slice(0, 3).join(", ")}${files.length > 3 ? `, and ${(files.length - 3).toLocaleString()} more` : ""})`).join("; ");
+            message = `${count(archived, "image")} archived${archived ? "; restore them from Export & recovery if needed" : ""}.${failed.length ? ` ${failed.length.toLocaleString()} not archived and left unchanged: ${detail}.` : ""}`;
+        }
+        if (stopped) {
+            const unsent = rows.length - archived - failed.length;
+            notice(`${message} Stopped with ${count(unsent, "image")} not archived: ${stopped.message} Refresh, then select the remaining images to continue.`.trim(), true);
+            await loadImages().catch(() => {}); return;
+        }
+        notice(message, Boolean(failed.length));
+        await loadImages();
+    }
+    $("archiveSelected").onclick = () => action($("archiveSelected"), () => archiveImages([...state.selected.values()]));
 
     $("loginForm").onsubmit = (event) => { event.preventDefault(); const form = new FormData(event.currentTarget); action(event.submitter, async () => { state.session = await api("/login", { method: "POST", body: { username: form.get("username"), password: form.get("password") } }); event.target.reset(); announceSession(); notice(""); const next = nextPage(); if (next) { location.replace(next); return; } await workspace(); }); };
     $("logout").onclick = () => action($("logout"), async () => { await api("/logout", { method: "POST" }); announceSession(); state.selected.clear(); state.images = []; $("imageGrid").replaceChildren(); loginView(); });

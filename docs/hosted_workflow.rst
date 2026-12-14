@@ -852,6 +852,16 @@ the canonical dataset; other images return to Incoming as Not assigned. Old tran
 ownership and pending submissions are not reopened. Dataset archive requires the
 exact current member list and cannot bypass active annotator ownership.
 
+Administrators archive single images from the workspace grid (**Archive** beside
+**History** on each image, in Incoming, Confirmed and Review), several at once
+with **Archive selected**, or from the annotation canvas (**Archive image…**).
+One confirmation, with an optional reason, covers the whole selection. Each image
+is archived by its own command under a short editing reservation, so an image
+that is open for editing or changed since the grid loaded is left unchanged and
+reported; the grid and view counts then refresh. An image in a Draft tranche can
+be archived: it leaves the tranche, whose counts follow. An image assigned to an
+annotator, or returned to them, must be recalled first.
+
 Physical purge is separate and manual. The minimum retention period is 30 days.
 An archived image still referenced by history, another dataset or a snapshot
 cannot be physically purged. The current service preserves those references and

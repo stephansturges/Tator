@@ -3937,7 +3937,7 @@
                 batchTweakElements.confirm.addEventListener("click", () => {
                     const requestedClass = batchTweakRequestedClass || currentClass;
                     closeBatchTweakModal();
-                    runBatchTweakForClass(requestedClass).catch((err) => {
+                    (requestedClass === BATCH_TWEAK_ALL_CLASSES ? runBatchTweakForAllClasses() : runBatchTweakForClass(requestedClass)).catch((err) => {
                         console.error("Batch tweak failed", err);
                         setSamStatus(`Batch tweak failed: ${err.message || err}`, { variant: "error", duration: 5000 });
                     });
@@ -3948,7 +3948,7 @@
                     const requestedClass = batchTweakRequestedClass || currentClass;
                     approveBatchTweakClass(requestedClass);
                     closeBatchTweakModal();
-                    runBatchTweakForClass(requestedClass).catch((err) => {
+                    (requestedClass === BATCH_TWEAK_ALL_CLASSES ? runBatchTweakForAllClasses() : runBatchTweakForClass(requestedClass)).catch((err) => {
                         console.error("Batch tweak failed", err);
                         setSamStatus(`Batch tweak failed: ${err.message || err}`, { variant: "error", duration: 5000 });
                     });
@@ -4112,19 +4112,99 @@
         openBatchTweakModal();
     }
 
+    // One tap: the current box. Two taps: the selected boxes, or every box of
+    // the current class. Three taps: every box of every class on the image.
+    // Each tap restarts the window, so a double tap acts once the window after
+    // its second tap has passed without a third.
     function handleMagicTweakTapHotkey() {
         if (magicTweakHotkeyTimeoutId) {
             clearTimeout(magicTweakHotkeyTimeoutId);
             magicTweakHotkeyTimeoutId = null;
-            requestBatchTweakModal();
+        }
+        magicTweakTapCount += 1;
+        if (magicTweakTapCount >= 3) {
+            magicTweakTapCount = 0;
+            requestAllClassesBatchTweak();
             return;
         }
         magicTweakHotkeyTimeoutId = window.setTimeout(() => {
+            const taps = magicTweakTapCount;
             magicTweakHotkeyTimeoutId = null;
+            magicTweakTapCount = 0;
+            if (taps === 2) {
+                requestBatchTweakModal();
+                return;
+            }
             handleMagicTweakHotkey().catch((err) => {
                 console.debug("Magic tweak hotkey failed", err);
             });
         }, DOUBLE_TAP_WINDOW_MS);
+    }
+
+    function batchTweakAllClassesBuckets() {
+        const byClass = currentImage && currentImage.name ? bboxes[currentImage.name] || {} : {};
+        return Object.entries(byClass)
+            .filter(([, records]) => Array.isArray(records) && records.length)
+            .map(([className, records]) => [className, records.length]);
+    }
+
+    function requestAllClassesBatchTweak() {
+        if (batchTweakRunning) {
+            setSamStatus("Batch tweak already running", { variant: "info", duration: 2500 });
+            return;
+        }
+        if (!currentImage || !currentImage.name) {
+            setSamStatus("Load an image before batch tweaking", { variant: "warn", duration: 3000 });
+            return;
+        }
+        const buckets = batchTweakAllClassesBuckets();
+        if (!buckets.length) {
+            setSamStatus("No bboxes on this image to tweak", { variant: "warn", duration: 3000 });
+            return;
+        }
+        if (isBatchTweakClassApproved(BATCH_TWEAK_ALL_CLASSES)) {
+            runBatchTweakForAllClasses().catch((err) => {
+                console.error("Batch tweak failed", err);
+                setSamStatus(`Batch tweak failed: ${err.message || err}`, { variant: "error", duration: 5000 });
+            });
+            return;
+        }
+        ensureBatchTweakElements();
+        if (!batchTweakElements.modal) {
+            return;
+        }
+        const total = buckets.reduce((sum, [, count]) => sum + count, 0);
+        batchTweakRequestedClass = BATCH_TWEAK_ALL_CLASSES;
+        if (batchTweakElements.classLabel) {
+            batchTweakElements.classLabel.textContent = `every class on this image (${total} in ${buckets.length} class${buckets.length === 1 ? "" : "es"})`;
+        }
+        batchTweakElements.modal.classList.add("visible");
+        batchTweakElements.modal.setAttribute("aria-hidden", "false");
+    }
+
+    async function runBatchTweakForAllClasses() {
+        const imageName = currentImage?.name;
+        let tweaked = 0;
+        let total = 0;
+        const buckets = batchTweakAllClassesBuckets();
+        for (const [className] of buckets) {
+            if (!currentImage || currentImage.name !== imageName) {
+                break;
+            }
+            const result = await runBatchTweakForClass(className);
+            if (!result) {
+                // Refused (another batch running, wrong mode): stop here.
+                return;
+            }
+            tweaked += result.tweaked;
+            total += result.total;
+        }
+        if (total && currentImage && currentImage.name === imageName) {
+            setSamStatus(`Tweaked ${tweaked}/${total} bboxes across ${buckets.length} class${buckets.length === 1 ? "" : "es"}.`, {
+                variant: tweaked === total ? "success" : "warn",
+                duration: tweaked === total ? 3500 : 5000,
+            });
+        }
     }
 
     const ingestProgressState = {
@@ -4145,6 +4225,9 @@
     let sam3CachePurgeInProgress = false;
     const DOUBLE_TAP_WINDOW_MS = 260;
     let magicTweakHotkeyTimeoutId = null;
+    let magicTweakTapCount = 0;
+    // Approval key for "every class on the image"; no class name can contain NUL.
+    const BATCH_TWEAK_ALL_CLASSES = "\u0000all-classes";
     let batchTweakRunning = false;
 	    const batchTweakElements = {
 	        modal: null,
@@ -87500,6 +87583,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 batchTweakElements.confirmAlways.disabled = false;
             }
         }
+        return { tweaked: successCount, total: bucket.length };
     }
 
     async function runBatchTweakForClass(className = currentClass) {
@@ -89748,7 +89832,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 id: "magic_tweak",
                 group: "Box edits",
                 label: "Magic tweak",
-                description: "Tap: refine the current box with SAM; a result that moves away from the box is rejected. Double-tap: refine the selected boxes, or every box of the current class after confirmation.",
+                description: "Tap: refine the current box with SAM; a result that moves away from the box is rejected. Double-tap: refine the selected boxes, or every box of the current class after confirmation. Triple-tap: refine every box of every class on the image after confirmation.",
                 defaultBindings: [makeBinding("KeyW", "W")],
                 run: () => {
                     handleMagicTweakTapHotkey();
@@ -90282,7 +90366,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 ["Drawing", `Start ${shortcutKeyListHtml("drawing_start")}; end ${shortcutKeyListHtml("drawing_finish")}; toggle polygon draw ${shortcutKeyListHtml("drawing_toggle")}; cancel/exit ${shortcutKeyListHtml("drawing_cancel")}.`],
                 ["Classes", classShortcutText],
                 ["Selection", "Shift + click adds/removes positive selections; Shift + drag draws a positive selection box; Shift + Alt + click/drag marks SAM3 similarity negatives."],
-                ["Box edits", `Delete selected/current ${shortcutKeyListHtml("delete_selected_current")}; delete latest ${shortcutKeyListHtml("delete_latest")}; magic tweak ${shortcutKeyListHtml("magic_tweak")} (tap: refine the current box with SAM; double-tap: refine the selected boxes, or every box of the current class after you confirm).`],
+                ["Box edits", `Delete selected/current ${shortcutKeyListHtml("delete_selected_current")}; delete latest ${shortcutKeyListHtml("delete_latest")}; magic tweak ${shortcutKeyListHtml("magic_tweak")} (tap: refine the current box with SAM; double-tap: the selected boxes, or every box of the current class; triple-tap: every box of every class on the image; you confirm a batch first).`],
                 ["SAM", `Toggle SAM ${shortcutKeyListHtml("sam_toggle")}; point mode ${shortcutKeyListHtml("sam_point_toggle")}; multi-point ${shortcutKeyListHtml("sam_multi_toggle")}; positive ${shortcutKeyListHtml("multi_point_positive")}; negative ${shortcutKeyListHtml("multi_point_negative")}; submit ${shortcutKeyListHtml("multi_point_submit")}.`],
                 ["Detection/export", `Hold region detect ${shortcutKeyListHtml("region_detect_hold")}; SAM3 similarity ${shortcutKeyListHtml("sam3_similarity")}; Save YOLO + captions ${shortcutKeyListHtml("yolo_captions_export")}.`],
                 ["Canvas", "Mouse wheel zooms; Shift + wheel pans; right-click drag pans."],

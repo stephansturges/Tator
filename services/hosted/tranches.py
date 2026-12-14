@@ -468,7 +468,7 @@ class TrancheMixin:
             return {'tranches': self._tranche_summaries(con, actor, [row['id'] for row in page]),
                     'next_cursor': _cursor(scope, [page[-1]['created_at'], page[-1]['id']]) if len(rows) > limit else None}
 
-    def tranche_members(self, actor, tranche_id, *, state='all', cursor=None, limit=100):
+    def tranche_members(self, actor, tranche_id, *, state='all', cursor=None, limit=100, boxes=False):
         self._pagination(limit, 0)
         if type(limit) is not int or limit > 500:
             raise DomainError('invalid_pagination', 422)
@@ -489,6 +489,9 @@ class TrancheMixin:
                 conditions.append('m.rowid>?'); args.append(key)
             rows = con.execute('SELECT m.rowid AS ordinal,m.*,i.filename FROM hosted_tranche_members m JOIN hosted_images i ON i.id=m.image_id WHERE ' + ' AND '.join(conditions) + ' ORDER BY m.rowid LIMIT ?', [*args, limit + 1]).fetchall()
             members = []
+            # Box outlines for the tiles, as in the workspace grid (boxes=true).
+            class_index = ({c['id']: c['position'] for c in self._classes(con, tranche['dataset_id']) if not c['retired']}
+                           if boxes else None)
             for row in rows[:limit]:
                 item = {'membership_id': row['id'], 'image_id': row['image_id'], 'filename': row['filename'],
                         'state': BUCKETS[row['outcome']], 'outcome': row['outcome'], 'assignment_id': row['assignment_id'],
@@ -502,6 +505,14 @@ class TrancheMixin:
                     if actor.role == 'admin' or (row['is_current'] and image['assignment_id'] == row['assignment_id']):
                         item['image'] = self._image_result(con, row['image_id'])
                         item['can_view'] = True
+                        if boxes:
+                            drawn = con.execute("SELECT json_extract(v.annotations_json,'$.objects'),md.width,md.height FROM hosted_images i "
+                                                "JOIN hosted_annotation_versions v ON v.id=i.current_version "
+                                                "JOIN hosted_media md ON md.sha256=i.media_hash WHERE i.id=?", (row['image_id'],)).fetchone()
+                            item['image']['media_width'], item['image']['media_height'] = drawn[1], drawn[2]
+                            item['image']['boxes'], truncated = _grid_boxes(drawn[0], drawn[1], drawn[2], class_index)
+                            if truncated:
+                                item['image']['boxes_truncated'] = True
                         if row['outcome'] == 'returned' and row['assignment_id']:
                             # The note for this ownership episode only: a later
                             # owner never sees an earlier author's feedback.

@@ -1222,7 +1222,7 @@
     document.addEventListener("visibilitychange", refreshIfIdle); window.addEventListener("focus", refreshIfIdle);
     function diskCheck() { const box = $("diskNotice"); if (state.session?.user.role !== "admin") { box.hidden = true; return; } fetch("/health", { credentials: "same-origin", cache: "no-store" }).then(response => response.json()).then(body => { const disk = body.disk, gb = bytes => (bytes / 1073741824).toFixed(1); box.hidden = !disk || disk.state === "ok"; if (!box.hidden) box.textContent = `The server's disk is nearly full: ${gb(disk.free_bytes)} GB free. Uploads and server jobs are refused below ${gb(disk.reserve_bytes)} GB.`; }).catch(() => {}); }
     window.addEventListener("focus", diskCheck);
-    window.TatorHostedDashboard = { api, action, notice, errorText, refresh: workspace, refreshCounts, dropRouteParams,
+    window.TatorHostedDashboard = { api, action, notice, errorText, refresh: workspace, refreshCounts, dropRouteParams, drawBoxes,
         selectDataset: id => id === $("datasetChoice").value ? Promise.resolve() : switchDataset(id, "replace"),
         showView: view, navigate, loadImages, clearSelection, selectImages, get view() { return state.view; }, get users() { return state.users; }, personLabel,
         get session() { return state.session; }, get selectedImages() { return [...state.selected.values()]; }, get datasetId() { return $("datasetChoice").value; },

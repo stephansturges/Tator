@@ -306,6 +306,19 @@ roots, model definitions, a default SAM choice and explicit devices::
       "detector_device": "cuda:1"
     }
 
+``kind: yolo`` takes an Ultralytics checkpoint. End-to-end checkpoints
+(YOLO26, YOLOv10) carry a one-to-one, NMS-free head beside the one-to-many
+training head; Tator runs the one-to-one head (Ultralytics ``nms=False``), as
+the published scores of such models come from it, so the detector's IoU
+setting does not apply to them. YOLO26 checkpoints need Ultralytics 8.4 or
+later: Ultralytics 8.3 loads them without an error but computes different
+boxes, so an end-to-end checkpoint written by a newer Ultralytics minor
+release than the installed one is refused when the detector starts
+(``yolo_checkpoint_needs_newer_ultralytics`` in the service log). A checkpoint
+that is not an Ultralytics model file (for example a plain state dictionary
+that needs its own model code) cannot be loaded; install its Ultralytics
+export instead.
+
 These devices are an explicit configuration example, not a measured capacity
 recommendation. Classifier definitions use ``kind: classifier``, foreground
 ``labels``, a checkpoint and ``metadata_path``. Native PyTorch SAM3 additionally

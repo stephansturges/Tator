@@ -307,6 +307,18 @@ its own split. The class predictor holds out its own share of images, so it is
 unchanged. If the pool is a single capture group, nothing can be held out, and
 the log says so.
 
+YOLO and YOLO head-graft runs name their optimizer instead of leaving it to
+Ultralytics' ``optimizer=auto``, whose choice for long runs changed in
+Ultralytics 8.4 (MuSGD instead of SGD). Tator applies the 8.3 rule: a run of
+more than 10,000 optimizer iterations, counted as Ultralytics counts them
+(training images divided by the larger of the batch size and 64, rounded up,
+times the epochs), trains with SGD at learning rate 0.01; a shorter run trains
+with AdamW at Ultralytics' class-count-fitted learning rate. The training log
+names the choice and its iteration count. A run of 10,000 images with batch 16
+and 100 epochs counts 15,700 iterations and trains with SGD under either
+version. Head grafting builds its two-head model with the installed
+Ultralytics' own model parser and works with 8.3 and 8.4.
+
 The child waits for native job finalization. After it exits, the parent seals
 SQLite WAL state and hashes the final output files. A small hashed receipt
 crosses IPC. ``publish_native_result`` validates it, retains all

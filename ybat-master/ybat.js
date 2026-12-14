@@ -86490,7 +86490,9 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         const y2 = y + height;
         const bboxInfo = document.getElementById("bboxInformation");
         if (bboxInfo) {
-            bboxInfo.textContent = `${width}x${height} (${x}, ${y}) (${x2}, ${y2})`;
+            // Whole pixels: boxes move in sub-pixel steps when the view is zoomed.
+            const px = (value) => Math.round(Number(value) || 0);
+            bboxInfo.textContent = `${px(width)} × ${px(height)} px, from (${px(x)}, ${px(y)}) to (${px(x2)}, ${px(y2)})`;
         }
     };
 

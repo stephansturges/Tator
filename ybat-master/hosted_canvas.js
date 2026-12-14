@@ -1224,9 +1224,11 @@
             ["Finish an image", `Tick Annotations checked (C) or No objects to label, then ${finish} (${keyName("Enter")}).`],
         ]) { const item = node("li"); item.append(node("strong", `${what}: `), document.createTextNode(how)); basics.append(item); }
         help.append(title, basics);
-        // The live list follows the keys set in this browser.
-        const live = $("description");
-        if (live) { const heading = node("h3", "All keyboard shortcuts"); help.append(heading, live); }
+        // The live list and its settings stay at the bottom of the left panel,
+        // where the workbench has them; the sheet shows a copy made on open.
+        const shortcuts = node("div"); shortcuts.id = "hostedHelpShortcuts";
+        const where = node("p", "Change them under Customize keyboard shortcuts, at the bottom of the left panel."); where.className = "training-help";
+        help.append(node("h3", "All keyboard shortcuts"), shortcuts, where);
         const actions = node("div"); actions.className = "dialog-actions";
         const close = node("button", "Close"); close.type = "button"; close.autofocus = true; close.onclick = () => help.close(); actions.append(close); help.append(actions);
         help.addEventListener("click", event => { if (event.target === help) help.close(); });
@@ -1291,7 +1293,17 @@
     }
     function toggleHelp(open = !$("hostedHelpDialog")?.open) {
         const help = $("hostedHelpDialog"); if (!help) return;
-        if (open && !help.open) help.showModal(); else if (!open && help.open) help.close();
+        if (open && !help.open) { copyShortcuts(); help.showModal(); } else if (!open && help.open) help.close();
+    }
+    // A copy without ids, so the panel's list keeps its ids and live updates.
+    function copyShortcuts() {
+        const target = $("hostedHelpShortcuts"), source = $("shortcutHelpList");
+        if (!target) return;
+        if (!source) { target.replaceChildren(node("p", "No shortcut list on this page.")); return; }
+        const list = source.cloneNode(true);
+        list.removeAttribute("id"); list.removeAttribute("aria-live");
+        for (const element of list.querySelectorAll("[id]")) element.removeAttribute("id");
+        target.replaceChildren(list);
     }
     // Keys the hosted canvas adds: save, undo/redo, hand over, fit, help.
     window.addEventListener("keydown", event => {

@@ -20,5 +20,5 @@ sahi==0.11.36
 tokenizers==0.22.1
 transformers==4.57.1
 trl==0.26.2
-ultralytics==8.3.249
+ultralytics==8.4.218
 uvicorn==0.38.0

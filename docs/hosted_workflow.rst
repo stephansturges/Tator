@@ -410,7 +410,9 @@ finished drag, deletion, class change or tool result is one step); the result
 saves automatically like any other edit, and the history starts again on each
 image. **Delete box** removes the selected box, which is how a touch screen
 deletes. **Help & keys**, or the ``?`` key, opens a sheet with the mouse, touch
-and keyboard basics and the full, customisable shortcut list. Keys added by the
+and keyboard basics and the full shortcut list. The list also stays at the
+bottom of the left panel, as in the workbench, with **Customize keyboard
+shortcuts** under it. Keys added by the
 hosted canvas (⌘ on a Mac instead of Ctrl):
 
 * Ctrl+Z undo; Ctrl+Y or Ctrl+Shift+Z redo (text fields keep their own undo).

@@ -82,5 +82,5 @@ Keys worth knowing (⌘ instead of Ctrl on a Mac):
 * Ctrl+S save now; Ctrl+0 fit the image to the canvas.
 * C ticks or clears **Annotations checked**; Ctrl+Enter submits and opens the
   next image.
-* ``?`` or **Help & keys** shows every shortcut, which **Customize keyboard
-  shortcuts** can change.
+* ``?`` or **Help & keys** shows every shortcut. The same list is at the bottom
+  of the left panel, where **Customize keyboard shortcuts** changes them.

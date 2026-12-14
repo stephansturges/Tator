@@ -87,8 +87,8 @@ def install_tranches_api(app, store, actor, admin):
 
     @router.get('/tranches/{tranche_id}/members')
     def members(tranche_id: str, state: str = 'all', cursor: str | None = None,
-                limit: int = 100, identity=Depends(actor)):
-        return store.tranche_members(identity, tranche_id, state=state, cursor=cursor, limit=limit)
+                limit: int = 100, boxes: bool = False, identity=Depends(actor)):
+        return store.tranche_members(identity, tranche_id, state=state, cursor=cursor, limit=limit, boxes=boxes)
 
     @router.get('/tranches/{tranche_id}/history')
     def history(tranche_id: str, cursor: str | None = None, limit: int = 100, identity=Depends(admin)):

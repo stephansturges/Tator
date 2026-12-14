@@ -243,7 +243,7 @@
             // take them away, so a quick click cannot act on a list that is no longer loaded.
             panel.querySelector("#trancheSelection")?.remove(); panel.querySelector(".tranche-members")?.remove();
         }
-        const params = new URLSearchParams({state: filter, limit: "100"}); if (append && cursor) params.set("cursor", cursor);
+        const params = new URLSearchParams({state: filter, limit: "100", boxes: "true"}); if (append && cursor) params.set("cursor", cursor);
         let result;
         try { result = await app.api(`/tranches/${encodeURIComponent(id)}/members?${params}`); }
         catch (error) {
@@ -370,6 +370,7 @@
                 const queue = {not_assigned: "draft", to_finish: "work", changes_requested: "work", awaiting_review: "review", approved: "confirmed"}[member.state];
                 link.href = queue ? scopeLink(image.id, queue === "confirmed" ? null : tranche.id, queue) : `/annotate?image=${encodeURIComponent(image.id)}`;
                 link.append(photo, info); card.append(link);
+                if (image.boxes?.length) app.drawBoxes?.(link, image); // the same outlines as the workspace grid
                 if (admin() && EDITABLE.includes(member.state)) {
                     const check = el("input"); check.type = "checkbox"; check.checked = selected.has(image.id); check.setAttribute("aria-label", `Select ${member.filename}`);
                     check.onchange = () => { if (check.checked) selected.set(image.id, image); else selected.delete(image.id); renderDetail(); }; card.append(check);

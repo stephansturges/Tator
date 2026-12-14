@@ -296,6 +296,48 @@ def _set_rfdetr_infer_state_impl(
     state["variant"] = variant
 
 
+def _version_prefix(value: Any) -> Tuple[int, ...]:
+    """(major, minor) of a version string such as '8.4.37'; () when it cannot be read."""
+    parts = re.findall(r"\d+", str(value or ""))[:2]
+    return tuple(int(part) for part in parts) if len(parts) == 2 else ()
+
+
+def _prepare_yolo_inference_model(model: Any) -> Any:
+    """Select the inference head of a loaded Ultralytics model before its first predict.
+
+    End-to-end checkpoints (YOLO26, YOLOv10) carry a one-to-one, NMS-free head
+    beside the one-to-many training head. Their published scores come from the
+    one-to-one head, and Ultralytics 8.4 runs it only with ``nms=False``, so that
+    setting is stored in the model's overrides and every later ``predict`` uses
+    it. Other checkpoints are left unchanged.
+
+    An end-to-end checkpoint written by a newer Ultralytics minor release than
+    the installed one is refused: Ultralytics 8.3 loads YOLO26 checkpoints
+    without an error but computes different boxes.
+    """
+    layers = getattr(getattr(model, "model", None), "model", None)
+    try:
+        head = layers[-1] if layers is not None else None
+    except (IndexError, KeyError, TypeError):
+        head = None
+    if getattr(head, "one2one_cv2", None) is None:
+        return model
+    import ultralytics
+
+    installed = getattr(ultralytics, "__version__", None)
+    checkpoint = getattr(model, "ckpt", None)
+    written = checkpoint.get("version") if isinstance(checkpoint, dict) else None
+    if _version_prefix(written) and _version_prefix(installed) and _version_prefix(written) > _version_prefix(installed):
+        raise ValueError(
+            f"yolo_checkpoint_needs_newer_ultralytics: this end-to-end checkpoint was written by Ultralytics {written}; "
+            f"installed is {installed}"
+        )
+    overrides = getattr(model, "overrides", None)
+    if isinstance(overrides, dict):
+        overrides["nms"] = False
+    return model
+
+
 def _ensure_yolo_inference_runtime_impl(
     *,
     load_active_fn: Callable[[], Dict[str, Any]],
@@ -346,6 +388,10 @@ def _ensure_yolo_inference_runtime_impl(
         if should_patch:
             patch_ultralytics_fn()
         model = YOLO(best_path)
+        try:
+            _prepare_yolo_inference_model(model)
+        except ValueError as exc:
+            raise http_exception_cls(status_code=503, detail=str(exc)) from exc
         labelmap = load_labelmap_fn(labelmap_path) if labelmap_path else []
         resolved_task = task or getattr(model, "task", None)
         set_state_fn(model, best_path, labelmap, resolved_task)

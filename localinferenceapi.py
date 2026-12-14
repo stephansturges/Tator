@@ -927,6 +927,7 @@ _dir_size_bytes = _dir_size_bytes_impl
 from services.detectors import (
     _agent_tool_run_detector_impl as _agent_tool_run_detector_impl,
     _ensure_yolo_inference_runtime_impl as _ensure_yolo_inference_runtime_impl,
+    _prepare_yolo_inference_model as _prepare_yolo_inference_model,
     _ensure_rfdetr_inference_runtime_impl as _ensure_rfdetr_inference_runtime_impl,
     _set_yolo_infer_state_impl as _set_yolo_infer_state_impl,
     _set_rfdetr_infer_state_impl as _set_rfdetr_infer_state_impl,
@@ -102483,6 +102484,10 @@ def _ensure_yolo_inference_runtime_for_detector(
         if bool((run_meta or {}).get("head_graft")):
             _patch_ultralytics_for_head_grafting()
         model = YOLO(str(best_path))
+        try:
+            _prepare_yolo_inference_model(model)
+        except ValueError as exc:
+            raise HTTPException(status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
         task = config.get("task") or dataset.get("task") or getattr(model, "task", None)
         _set_yolo_infer_state(model, str(best_path), labelmap, task)
         return model, labelmap, task

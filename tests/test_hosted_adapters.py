@@ -353,6 +353,39 @@ def test_detector_uses_existing_extraction_offsets_clamps_and_tile_merge(assets,
         "bbox_width": 30, "bbox_height": 25}, context.as_dict())["detections"] == []
 
 
+def test_yolo_end_to_end_checkpoint_runs_its_one_to_one_head(assets, monkeypatch):
+    registry, _, _, _, _ = assets
+    definition = registry.definition("detector")
+    built = {}
+
+    class YOLO:
+        task = "detect"
+
+        def __init__(self, path):
+            self.model = SimpleNamespace(model=[built["head"]])
+            self.overrides, self.ckpt = {}, {"version": built["written"]}
+
+        def to(self, device):
+            return self
+
+    import sys
+    from types import ModuleType
+    ultralytics = ModuleType("ultralytics")
+    ultralytics.YOLO, ultralytics.__version__ = YOLO, "8.4.218"
+    monkeypatch.setitem(sys.modules, "ultralytics", ultralytics)
+    # YOLO26 / YOLOv10 heads: every predict runs the one-to-one, NMS-free head.
+    built.update(head=SimpleNamespace(one2one_cv2=object()), written="8.4.37")
+    assert adapters._build_detector(definition, "cpu").overrides == {"nms": False}
+    # Other checkpoints keep Ultralytics' default (one-to-many head plus NMS).
+    built.update(head=SimpleNamespace(one2one_cv2=None), written="8.4.218")
+    assert adapters._build_detector(definition, "cpu").overrides == {}
+    # An older Ultralytics would compute different boxes without an error: refused.
+    ultralytics.__version__ = "8.3.249"
+    built.update(head=SimpleNamespace(one2one_cv2=object()), written="8.4.218")
+    with pytest.raises(ValueError, match="yolo_checkpoint_needs_newer_ultralytics"):
+        adapters._build_detector(definition, "cpu")
+
+
 def test_rfdetr_requires_exact_native_class_identity(assets, monkeypatch):
     registry, media, checkpoint, payload, context = assets
     definition = {"kind": "rfdetr", "checkpoint": str(checkpoint), "variant": "rfdetr-base", "labels": ["car", "bus"]}

@@ -435,6 +435,8 @@ def _build_detector(definition, device):
         model = YOLO(definition["checkpoint"])
         if getattr(model, "task", None) != "detect":
             raise ValueError("hosted_detector_requires_bbox_model")
+        from services.detectors import _prepare_yolo_inference_model
+        _prepare_yolo_inference_model(model)
         model.to(device)
         return model
     import rfdetr

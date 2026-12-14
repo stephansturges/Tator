@@ -39,6 +39,11 @@ count is shown; more than 500 matches requires a narrower selection, without
 silently truncating it. The tranche list can be filtered by annotator and shows
 its most recent activity.
 
+The image tiles of an opened tranche draw each image's current boxes in their
+class colours, as the workspace grid does, so pre-labelled images can be judged
+before assignment. Only the first 300 boxes of a crowded image are drawn on the
+tile; the canvas shows all of them.
+
 An upload directly into a tranche accepts at most 500 image files before any
 bytes are sent. Duplicate copies within the batch resolve to one image. An
 uploaded duplicate of a confirmed image does not become new Incoming work.

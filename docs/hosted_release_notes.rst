@@ -1,6 +1,61 @@
 Release notes
 =============
 
+2026-12-14: YOLO26 detectors, Ultralytics 8.4 and annotation fixes
+-------------------------------------------------------------------
+
+It follows ``81b6977``. Deployed to a CUDA server with the deploy script; the
+checks below were run on that server unless they say otherwise.
+
+Detectors and training
+~~~~~~~~~~~~~~~~~~~~~~
+
+* End-to-end YOLO checkpoints (YOLO26) run their one-to-one head as published
+  (Ultralytics ``nms=False``); the NMS setting does not apply to them. They
+  need Ultralytics 8.4 or later, because 8.3 loads them without an error but
+  computes different boxes; such a checkpoint is refused under an older
+  Ultralytics (``yolo_checkpoint_needs_newer_ultralytics``). See
+  :doc:`hosted_runtime`.
+* The CUDA constraints pin Ultralytics 8.4.218. Servers built from an earlier
+  release need the new wheel before a YOLO26 detector is used.
+* YOLO and head-graft training name their optimizer with the Ultralytics 8.3
+  rule, so the same run trains the same way under 8.3 and 8.4, and the log names
+  the choice. Head grafting builds its model with the installed Ultralytics'
+  parser and works again under 8.4. See :doc:`hosted_analysis`.
+
+Annotation canvas
+~~~~~~~~~~~~~~~~~
+
+* The keyboard shortcuts are back at the bottom of the left panel, and the
+  shortcut settings list no longer sits in its own inner scroll box, so the
+  panel is no longer cut off.
+* ``W`` (magic tweak) gains a triple-tap: every box of every class on the image,
+  after one batch confirmation. A single tap still refines the current box and a
+  double-tap the selected boxes or every box of the current class.
+* The selected-box line reads in whole pixels and wraps instead of running over
+  the image information.
+
+Workspace and tranches
+~~~~~~~~~~~~~~~~~~~~~~
+
+* Administrators archive an image from its grid tile (**Archive**), several with
+  **Archive selected**, or from the canvas. See :doc:`hosted_workflow`.
+* The image tiles of an opened tranche draw each image's boxes, as the workspace
+  grid does, so pre-labelled images can be checked before they are assigned.
+  See :doc:`hosted_tranches`.
+
+Verified
+~~~~~~~~
+
+* The tranche, workspace and training suites touched by these changes pass on a
+  development Mac; the tranche view was also walked in a browser against a
+  disposable instance.
+* On the CUDA server the deploy script's checks passed after each release, with
+  Ultralytics 8.4.218 installed.
+* Detection with a YOLO26 detector, a training run, the grid **Archive**
+  buttons and the triple-tap were not exercised through the deployed app; check
+  them after updating.
+
 2026-12-12: speed, scale, a new look and a deploy script
 --------------------------------------------------------
 

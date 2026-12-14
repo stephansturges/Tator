@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import re
 import shutil
@@ -1769,6 +1770,49 @@ def _yolo_write_data_yaml_impl(
     return data_path
 
 
+def _yolo_optimizer_args_impl(
+    data_yaml: Path,
+    *,
+    batch: Optional[Any],
+    epochs: Optional[Any],
+    yaml_load_fn: Callable[[str], Any],
+) -> Tuple[Dict[str, Any], int]:
+    """Ultralytics 8.3's ``optimizer=auto`` choice, as explicit training arguments.
+
+    Ultralytics picks the optimizer of an ``auto`` run from its optimizer
+    iterations, ``ceil(train images / max(batch, nbs=64)) * epochs``. Above
+    10,000 iterations 8.3 used SGD at lr0 0.01 and 8.4 uses MuSGD, which Tator's
+    YOLO runs were never trained or checked with; at or below it both use AdamW
+    with an lr0 fitted to the class count. Stating 8.3's rule here makes a run
+    train the same way under either version. As in 8.3's auto mode, bias warmup
+    starts at zero; SGD keeps Ultralytics' default momentum, which is what 8.3's
+    auto SGD reached after warmup, and AdamW uses beta1 0.9.
+
+    Returns the arguments and the iteration count they were chosen from.
+    """
+    data = yaml_load_fn(data_yaml.read_text()) if data_yaml.is_file() else None
+    data = data if isinstance(data, dict) else {}
+    root = Path(str(data.get("path") or "."))
+    entries = data.get("train")
+    images = 0
+    for entry in entries if isinstance(entries, list) else [entries]:
+        if not entry:
+            continue
+        path = Path(str(entry))
+        path = path if path.is_absolute() else root / path
+        if path.is_dir():
+            images += len(_split_images(path))
+        elif path.is_file():  # a run split's list of image paths
+            images += sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+    step_batch = batch if isinstance(batch, int) and batch > 0 else 16  # Ultralytics' default batch
+    run_epochs = epochs if isinstance(epochs, int) and epochs > 0 else 100  # Ultralytics' default epochs
+    iterations = math.ceil(images / max(step_batch, 64)) * run_epochs
+    if iterations > 10000:
+        return {"optimizer": "SGD", "lr0": 0.01, "warmup_bias_lr": 0.0}, iterations
+    nc = len(data.get("names") or []) or 10
+    return {"optimizer": "AdamW", "lr0": round(0.002 * 5 / (4 + nc), 6), "momentum": 0.9, "warmup_bias_lr": 0.0}, iterations
+
+
 def _yolo_resolve_model_source_impl(
     variant: Optional[str],
     task: str,
@@ -1873,7 +1917,10 @@ def _yolo_write_head_graft_yaml_impl(
     head[detect_idx] = detect_entry
     new_detect_args = list(detect_args)
     new_detect_args[0] = int(new_nc)
-    new_detect = [detect_entry[0], detect_entry[1], "Detect", new_detect_args]
+    # A copy of the 'from' list: a list shared by both heads is dumped as a YAML
+    # alias, which Ultralytics 8.4's YAML loader rejects.
+    source = list(detect_entry[0]) if isinstance(detect_entry[0], list) else detect_entry[0]
+    new_detect = [source, detect_entry[1], "Detect", new_detect_args]
     head.append(new_detect)
     head.append([[-2, -1], 1, "ConcatHead", [int(base_nc), int(new_nc)]])
     cfg_payload["head"] = head

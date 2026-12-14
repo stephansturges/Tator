@@ -954,6 +954,7 @@ from services.detectors import (
     _rfdetr_latest_checkpoint_epoch_impl as _rfdetr_latest_checkpoint_epoch_impl,
     _rfdetr_monitor_training_impl as _rfdetr_monitor_training_impl,
     _yolo_build_aug_args_impl as _yolo_build_aug_args_impl,
+    _yolo_optimizer_args_impl as _yolo_optimizer_args_impl,
     _yolo_parse_results_csv_impl as _yolo_parse_results_csv_impl,
     _yolo_monitor_training_impl as _yolo_monitor_training_impl,
     _strip_checkpoint_optimizer_impl as _strip_checkpoint_optimizer_impl,
@@ -101970,6 +101971,10 @@ class ConcatHead(torch.nn.Module):
 
     def forward(self, x):
         # x is a list of length 2 (Detect outputs)
+        if isinstance(x[0], dict):
+            # Training-mode outputs of Ultralytics 8.4 Detect heads, seen only while
+            # strides are measured or FLOPs counted: a grafted model is not trained.
+            return x
         if isinstance(x[0], tuple):
             preds1 = x[0][0]
             preds2 = x[1][0]
@@ -102000,313 +102005,85 @@ class ConcatHead(torch.nn.Module):
 
 
 def _patch_ultralytics_for_head_grafting() -> None:
+    """Let the installed Ultralytics build and run head-grafted (ConcatHead) models.
+
+    Every layer except the final ConcatHead is built by Ultralytics' own
+    ``parse_model`` and ``DetectionModel.__init__``, so grafting follows the
+    installed version (a copy of the 8.3 parser that used to stand in for them
+    failed on 8.4, whose Detect head takes reg_max and end2end arguments). The
+    patch adds only what a two-head model needs: ConcatHead as a module name,
+    strides and bias initialisation for every Detect head (Ultralytics sets up a
+    Detect head only in the last position), and device/dtype moves of every
+    head's stride tensors. Models without a ConcatHead are built unchanged.
+    """
     global YOLO_HEAD_GRAFT_PATCHED
     if YOLO_HEAD_GRAFT_PATCHED:
         return
     try:
-        import ultralytics  # type: ignore
         from ultralytics.nn import tasks as yolo_tasks  # type: ignore
-        from ultralytics.nn import modules as yolo_modules  # type: ignore
     except Exception:
         return
-    try:
-        version = getattr(ultralytics, "__version__", "")
-        if version and not version.startswith("8."):
-            logger.warning("Ultralytics %s not in supported 8.x range for head grafting", version)
-    except Exception:
-        pass
-    try:
-        if not hasattr(yolo_modules, "ConcatHead"):
-            yolo_modules.ConcatHead = ConcatHead
-        if hasattr(yolo_modules, "__all__") and "ConcatHead" not in yolo_modules.__all__:
-            yolo_modules.__all__ = tuple(list(yolo_modules.__all__) + ["ConcatHead"])
-        if not hasattr(yolo_tasks, "ConcatHead"):
-            yolo_tasks.ConcatHead = ConcatHead
-    except Exception:
-        return
-
+    yolo_tasks.ConcatHead = ConcatHead  # parse_model resolves module names in this namespace
     original_parse_model = yolo_tasks.parse_model
+    original_detection_init = yolo_tasks.DetectionModel.__init__
+    original_apply = yolo_tasks.BaseModel._apply
+
+    def _grafted(layers) -> bool:
+        return len(layers) > 0 and isinstance(layers[-1], ConcatHead)
 
     def parse_model_patched(d, ch, verbose=True):
-        import ast
-        import contextlib
+        head = list(d.get("head") or [])
+        if not head or head[-1][2] != "ConcatHead":
+            return original_parse_model(d, ch, verbose=verbose)
+        f, _, _, args = head[-1]
+        body, save = original_parse_model({**d, "head": head[:-1]}, ch, verbose=verbose)
+        i = len(body)
+        concat = ConcatHead(*args)
+        concat.np, concat.i, concat.f, concat.type = 0, i, f, "ConcatHead"
+        save = sorted([*save, *(x % i for x in ([f] if isinstance(f, int) else f) if x != -1)])
+        return torch.nn.Sequential(*body, concat), save
 
-        legacy = True
-        max_channels = float("inf")
-        nc, act, scales = (d.get(x) for x in ("nc", "activation", "scales"))
-        depth, width, kpt_shape = (
-            d.get(x, 1.0) for x in ("depth_multiple", "width_multiple", "kpt_shape")
-        )
-        scale = d.get("scale")
-        if scales:
-            if not scale:
-                scale = next(iter(scales.keys()))
-                yolo_tasks.LOGGER.warning(f"no model scale passed. Assuming scale='{scale}'.")
-            depth, width, max_channels = scales[scale]
-
-        if act:
-            yolo_tasks.Conv.default_act = eval(act)
-            if verbose:
-                yolo_tasks.LOGGER.info(f"{yolo_tasks.colorstr('activation:')} {act}")
-
-        if verbose:
-            yolo_tasks.LOGGER.info(
-                f"\n{'':>3}{'from':>20}{'n':>3}{'params':>10}  {'module':<45}{'arguments':<30}"
-            )
-        ch = [ch]
-        layers, save, c2 = [], [], ch[-1]
-
-        def _opt(name: str):
-            return getattr(yolo_tasks, name, None)
-
-        base_modules = {
-            _opt("Classify"),
-            _opt("Conv"),
-            _opt("ConvTranspose"),
-            _opt("GhostConv"),
-            _opt("Bottleneck"),
-            _opt("GhostBottleneck"),
-            _opt("SPP"),
-            _opt("SPPF"),
-            _opt("C2fPSA"),
-            _opt("C2PSA"),
-            _opt("DWConv"),
-            _opt("Focus"),
-            _opt("BottleneckCSP"),
-            _opt("C1"),
-            _opt("C2"),
-            _opt("C2f"),
-            _opt("C3k2"),
-            _opt("RepNCSPELAN4"),
-            _opt("ELAN1"),
-            _opt("ADown"),
-            _opt("AConv"),
-            _opt("SPPELAN"),
-            _opt("C2fAttn"),
-            _opt("C3"),
-            _opt("C3TR"),
-            _opt("C3Ghost"),
-            _opt("C3x"),
-            _opt("RepC3"),
-            _opt("PSA"),
-            _opt("SCDown"),
-            _opt("C2fCIB"),
-            _opt("A2C2f"),
-            torch.nn.ConvTranspose2d,
-            _opt("DWConvTranspose2d"),
-        }
-        base_modules = frozenset(x for x in base_modules if x is not None)
-
-        repeat_modules = {
-            _opt("BottleneckCSP"),
-            _opt("C1"),
-            _opt("C2"),
-            _opt("C2f"),
-            _opt("C3k2"),
-            _opt("C2fAttn"),
-            _opt("C3"),
-            _opt("C3TR"),
-            _opt("C3Ghost"),
-            _opt("C3x"),
-            _opt("RepC3"),
-            _opt("C2fPSA"),
-            _opt("C2fCIB"),
-            _opt("C2PSA"),
-            _opt("A2C2f"),
-        }
-        repeat_modules = frozenset(x for x in repeat_modules if x is not None)
-
-        detect_modules = [
-            _opt("Detect"),
-            _opt("WorldDetect"),
-            _opt("YOLOEDetect"),
-            _opt("Segment"),
-            _opt("YOLOESegment"),
-            _opt("Pose"),
-            _opt("OBB"),
-            _opt("ImagePoolingAttn"),
-            _opt("v10Detect"),
+    def detection_init_patched(self, *args, **kwargs):
+        original_detection_init(self, *args, **kwargs)
+        if not _grafted(self.model):
+            return
+        # As Ultralytics does for a single head: one forward pass in training mode
+        # (raw outputs, BatchNorm statistics untouched) measures each head's strides.
+        detects = [m for m in self.model if isinstance(m, yolo_tasks.Detect)]
+        size, inputs = 256, {}
+        hooks = [
+            m.register_forward_pre_hook(lambda module, args: inputs.__setitem__(id(module), args[0]))
+            for m in detects
         ]
-        detect_modules = [m for m in detect_modules if m is not None]
-        for i, (f, n, m, args) in enumerate(d["backbone"] + d["head"]):
-            m_name = m
-            m = (
-                getattr(torch.nn, m[3:])
-                if "nn." in m
-                else (
-                    getattr(__import__("torchvision").ops, m[16:])
-                    if "torchvision.ops." in m
-                    else getattr(yolo_tasks, m)
-                )
-            )
-            if m is None:
-                raise KeyError(f"module_not_found:{m_name}")
-            for j, a in enumerate(args):
-                if isinstance(a, str):
-                    with contextlib.suppress(ValueError):
-                        args[j] = locals()[a] if a in locals() else ast.literal_eval(a)
-            n = n_ = max(round(n * depth), 1) if n > 1 else n
-            if m in base_modules:
-                c1, c2 = ch[f], args[0]
-                if c2 != nc:
-                    c2 = yolo_tasks.make_divisible(min(c2, max_channels) * width, 8)
-                if _opt("C2fAttn") is not None and m is _opt("C2fAttn"):
-                    args[1] = yolo_tasks.make_divisible(min(args[1], max_channels // 2) * width, 8)
-                    args[2] = int(
-                        max(round(min(args[2], max_channels // 2 // 32)) * width, 1)
-                        if args[2] > 1
-                        else args[2]
-                    )
-                args = [c1, c2, *args[1:]]
-                if m in repeat_modules:
-                    args.insert(2, n)
-                    n = 1
-                if _opt("C3k2") is not None and m is _opt("C3k2"):
-                    legacy = False
-                    if scale in "mlx":
-                        args[3] = True
-                if _opt("A2C2f") is not None and m is _opt("A2C2f"):
-                    legacy = False
-                    if scale in "lx":
-                        args.extend((True, 1.2))
-                if _opt("C2fCIB") is not None and m is _opt("C2fCIB"):
-                    legacy = False
-            elif _opt("AIFI") is not None and m is _opt("AIFI"):
-                args = [ch[f], *args]
-            elif m in frozenset({x for x in [_opt("HGStem"), _opt("HGBlock")] if x is not None}):
-                c1, cm, c2 = ch[f], args[0], args[1]
-                args = [c1, cm, c2, *args[2:]]
-                if _opt("HGBlock") is not None and m is _opt("HGBlock"):
-                    args.insert(4, n)
-                    n = 1
-            elif _opt("ResNetLayer") is not None and m is _opt("ResNetLayer"):
-                c2 = args[1] if args[3] else args[1] * 4
-            elif m is torch.nn.BatchNorm2d:
-                args = [ch[f]]
-            elif _opt("Concat") is not None and m is _opt("Concat"):
-                c2 = sum(ch[x] for x in f)
-            elif m is ConcatHead:
-                c2 = ch[f[-1]] if isinstance(f, list) else ch[f]
-            elif m in frozenset(detect_modules):
-                args.append([ch[x] for x in f])
-                seg_cls = _opt("Segment")
-                yoloe_seg_cls = _opt("YOLOESegment")
-                if (seg_cls is not None and m is seg_cls) or (
-                    yoloe_seg_cls is not None and m is yoloe_seg_cls
-                ):
-                    args[2] = yolo_tasks.make_divisible(min(args[2], max_channels) * width, 8)
-                detect_like = {
-                    x
-                    for x in [
-                        _opt("Detect"),
-                        _opt("YOLOEDetect"),
-                        _opt("Segment"),
-                        _opt("YOLOESegment"),
-                        _opt("Pose"),
-                        _opt("OBB"),
-                    ]
-                    if x is not None
-                }
-                if m in detect_like:
-                    m.legacy = legacy
-            elif _opt("RTDETRDecoder") is not None and m is _opt("RTDETRDecoder"):
-                args.insert(1, [ch[x] for x in f])
-            elif _opt("CBLinear") is not None and m is _opt("CBLinear"):
-                c2 = args[0]
-                c1 = ch[f]
-                args = [c1, c2, *args[1:]]
-            elif _opt("CBFuse") is not None and m is _opt("CBFuse"):
-                c2 = ch[f[-1]]
-            elif m in frozenset({x for x in [_opt("TorchVision"), _opt("Index")] if x is not None}):
-                c2 = args[0]
-                c1 = ch[f]
-                args = [*args[1:]]
-            else:
-                c2 = ch[f]
-
-            m_ = torch.nn.Sequential(*(m(*args) for _ in range(n))) if n > 1 else m(*args)
-            t = str(m)[8:-2].replace("__main__.", "")
-            m_.np = sum(x.numel() for x in m_.parameters())
-            m_.i, m_.f, m_.type = i, f, t
-            if verbose:
-                yolo_tasks.LOGGER.info(f"{i:>3}{f!s:>20}{n_:>3}{m_.np:10.0f}  {t:<45}{args!s:<30}")
-            save.extend(x % i for x in ([f] if isinstance(f, int) else f) if x != -1)
-            layers.append(m_)
-            if i == 0:
-                ch = []
-            ch.append(c2)
-        return torch.nn.Sequential(*layers), sorted(save)
+        self.model.eval()
+        for m in detects:
+            m.training = True
+        try:
+            self.forward(torch.zeros(1, self.yaml.get("channels", 3), size, size))
+        finally:
+            for hook in hooks:
+                hook.remove()
+            self.model.train()
+        for m in detects:
+            m.inplace = self.inplace
+            m.stride = torch.tensor([size / x.shape[-2] for x in inputs[id(m)]])
+            m.bias_init()
+        self.stride = detects[0].stride
 
     def base_apply_patched(self, fn):
-        self = torch.nn.Module._apply(self, fn)
-        for m in self.model:
-            if isinstance(m, yolo_tasks.Detect):
-                m.stride = fn(m.stride)
-                m.anchors = fn(m.anchors)
-                m.strides = fn(m.strides)
+        self = original_apply(self, fn)
+        layers = getattr(self, "model", None)
+        if isinstance(layers, torch.nn.Sequential) and _grafted(layers):
+            for m in layers:
+                if isinstance(m, yolo_tasks.Detect):
+                    m.stride = fn(m.stride)
+                    m.anchors = fn(m.anchors)
+                    m.strides = fn(m.strides)
         return self
 
-    def detection_init_patched(self, cfg="yolo11n.yaml", ch=3, nc=None, verbose=True):
-        yolo_tasks.BaseModel.__init__(self)
-        self.yaml = cfg if isinstance(cfg, dict) else yolo_tasks.yaml_model_load(cfg)
-        if self.yaml["backbone"][0][2] == "Silence":
-            yolo_tasks.LOGGER.warning(
-                "YOLOv9 `Silence` module is deprecated in favor of torch.nn.Identity. "
-                "Please delete local *.pt file and re-download the latest model checkpoint."
-            )
-            self.yaml["backbone"][0][2] = "nn.Identity"
-        self.yaml["channels"] = ch
-        if nc and nc != self.yaml["nc"]:
-            yolo_tasks.LOGGER.info(f"Overriding model.yaml nc={self.yaml['nc']} with nc={nc}")
-            self.yaml["nc"] = nc
-        self.model, self.save = yolo_tasks.parse_model(
-            yolo_tasks.deepcopy(self.yaml), ch=ch, verbose=verbose
-        )
-        self.names = {i: f"{i}" for i in range(self.yaml["nc"])}
-        self.inplace = self.yaml.get("inplace", True)
-        self.end2end = getattr(self.model[-1], "end2end", False)
-
-        for m in self.model:
-            if isinstance(m, yolo_tasks.Detect):
-                s = 256
-                m.inplace = self.inplace
-
-                def _forward(x, detect_layer=m):
-                    if self.end2end:
-                        return self.forward(x)["one2many"]
-                    return (
-                        self.forward(x)[0]
-                        if isinstance(
-                            detect_layer,
-                            (
-                                yolo_tasks.Segment,
-                                yolo_tasks.YOLOESegment,
-                                yolo_tasks.Pose,
-                                yolo_tasks.OBB,
-                            ),
-                        )
-                        else self.forward(x)
-                    )
-
-                self.model.eval()
-                m.training = True
-                m.stride = torch.tensor(
-                    [s / x.shape[-2] for x in _forward(torch.zeros(1, ch, s, s))]
-                )
-                self.stride = m.stride
-                self.model.train()
-                m.bias_init()
-            else:
-                self.stride = torch.Tensor([32])
-
-        yolo_tasks.initialize_weights(self)
-        if verbose:
-            self.info()
-            yolo_tasks.LOGGER.info("")
-
     yolo_tasks.parse_model = parse_model_patched
-    yolo_tasks.BaseModel._apply = base_apply_patched
     yolo_tasks.DetectionModel.__init__ = detection_init_patched
+    yolo_tasks.BaseModel._apply = base_apply_patched
     YOLO_HEAD_GRAFT_PATCHED = True
 
 
@@ -110338,6 +110115,15 @@ def _start_yolo_training_worker(job: YoloTrainingJob) -> None:
             job,
             f"Training device: {device_resolution.get('device_label') or device_arg or 'Ultralytics default'}",
         )
+        optimizer_args, optimizer_iterations = _yolo_optimizer_args_impl(
+            data_yaml, batch=config.get("batch"), epochs=config.get("epochs"), yaml_load_fn=yaml.safe_load
+        )
+        train_kwargs.update(optimizer_args)
+        _yolo_job_log(
+            job,
+            f"Optimizer: {optimizer_args['optimizer']} lr0={optimizer_args['lr0']} "
+            f"({optimizer_iterations} iterations; Ultralytics 8.3 auto rule)",
+        )
         train_kwargs.update(_yolo_build_aug_args_impl(config.get("augmentations")))
         train_kwargs = {k: v for k, v in train_kwargs.items() if v is not None}
         monitor_stop = threading.Event()
@@ -110735,6 +110521,15 @@ def _start_yolo_head_graft_worker(job: YoloHeadGraftJob) -> None:
                 job,
                 f"Training device: {device_resolution.get('device_label') or device_arg or 'Ultralytics default'}",
             )
+            optimizer_args, optimizer_iterations = _yolo_optimizer_args_impl(
+                data_yaml, batch=config.get("batch"), epochs=config.get("epochs"), yaml_load_fn=yaml.safe_load
+            )
+            train_kwargs.update(optimizer_args)
+            _yolo_head_graft_job_log(
+                job,
+                f"Optimizer: {optimizer_args['optimizer']} lr0={optimizer_args['lr0']} "
+                f"({optimizer_iterations} iterations; Ultralytics 8.3 auto rule)",
+            )
 
             try:
                 model = YOLO(str(head_yaml)).load(str(base_best))
@@ -110759,8 +110554,9 @@ def _start_yolo_head_graft_worker(job: YoloHeadGraftJob) -> None:
                             job, "Cancellation requested; stopping after current step"
                         )
 
+                # Not on_pretrain_routine_start: Ultralytics 8.3.249 and 8.4 run it
+                # before the trainer has built its model (trainer.model is a str).
                 model.add_callback("on_train_epoch_start", _freeze_bn)
-                model.add_callback("on_pretrain_routine_start", _freeze_bn)
                 model.add_callback("on_train_epoch_start", _cancel_guard)
                 model.add_callback("on_train_epoch_end", _cancel_guard)
                 train_kwargs["freeze"] = detect_idx
@@ -110802,7 +110598,8 @@ def _start_yolo_head_graft_worker(job: YoloHeadGraftJob) -> None:
                 http_exception_cls=HTTPException,
             )
             try:
-                merged = YOLO(str(merged_yaml)).load(str(base_best))
+                # Ultralytics cannot guess the task of a model ending in ConcatHead.
+                merged = YOLO(str(merged_yaml), task="detect").load(str(base_best))
                 new_model = YOLO(str(new_best))
                 new_detects = find_detect_modules_fn(new_model.model)
                 merged_detects = find_detect_modules_fn(merged.model)

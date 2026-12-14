@@ -1135,9 +1135,12 @@ body.annotation-focus-mode .class-scroll-indicator {
     margin-top: 10px;
 }
 
+/* min-height, not height: a line that wraps in a narrow panel pushes the next
+   row down instead of overlapping it. */
 #imageInformation, #bboxInformation {
-    height: 20px;
+    min-height: 20px;
     width: 100%;
+    overflow-wrap: anywhere;
 }
 
 .annotation-diversity-control {

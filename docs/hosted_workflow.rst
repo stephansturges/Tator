@@ -326,9 +326,10 @@ an open link can be cancelled. Password, role and access changes sign out
 existing sessions while preserving assignments and saved work.
 
 Each annotator's row also shows **Accepted into datasets**: how many images an
-administrator approved from their submissions (each image counted once), how
-many of those in the last 7 days, the date of the last one, how often their
-work was returned for changes, and the count per dataset.
+administrator approved from their submissions (each image counted once), the
+date of the last one, how often their work was returned for changes, and the
+count per dataset. It counts all time until **Reset count**, which starts it
+again from zero at that moment; reviews and history are kept.
 
 After ten wrong passwords for one username, signing in is paused for 15
 minutes. Setting a new password, by a link or by an administrator, ends that

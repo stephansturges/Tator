@@ -89,6 +89,10 @@ class AuthService:
                     at REAL NOT NULL, succeeded INTEGER NOT NULL DEFAULT 0)""",
                 "CREATE INDEX IF NOT EXISTS hosted_auth_attempt_time ON hosted_auth_attempts(at)",
                 "CREATE TABLE IF NOT EXISTS hosted_meta (key TEXT PRIMARY KEY,value TEXT NOT NULL)",
+                # People's accepted-image count starts again from the latest reset.
+                """CREATE TABLE IF NOT EXISTS hosted_work_count_resets (
+                    id INTEGER PRIMARY KEY, user_id TEXT NOT NULL REFERENCES hosted_users(id),
+                    reset_at REAL NOT NULL, actor_id TEXT NOT NULL)""",
             ):
                 db.execute(sql)
             columns = {row[1] for row in db.execute("PRAGMA table_info(hosted_users)")}
@@ -190,30 +194,44 @@ class AuthService:
                     WHERE i.state='submitted' AND (i.assignee_id IS NULL OR i.assignee_id<>s.actor_id)
                 ) GROUP BY who""").fetchall())
             # Completed work: images an administrator approved from this
-            # person's submission, i.e. accepted into the dataset. An image
+            # person's submission, i.e. accepted into the dataset, since the
+            # person's latest count reset (all time without one). An image
             # counts once however many times it was approved.
+            since = dict(db.execute("SELECT user_id, MAX(reset_at) FROM hosted_work_count_resets GROUP BY user_id").fetchall())
+            window = """FROM hosted_reviews r JOIN hosted_submissions s ON s.id=r.submission_id
+                    LEFT JOIN (SELECT user_id, MAX(reset_at) AS since FROM hosted_work_count_resets GROUP BY user_id) z ON z.user_id=s.actor_id"""
             accepted: dict[str, dict] = {}
-            for row in db.execute("""SELECT s.actor_id AS who, i.dataset_id, d.name, COUNT(DISTINCT r.image_id) AS n,
-                        COUNT(DISTINCT CASE WHEN r.created_at >= ? THEN r.image_id END) AS recent, MAX(r.created_at) AS last
-                    FROM hosted_reviews r JOIN hosted_submissions s ON s.id=r.submission_id
-                    JOIN hosted_images i ON i.id=r.image_id JOIN hosted_datasets d ON d.id=i.dataset_id
-                    WHERE r.action='approved' GROUP BY s.actor_id, i.dataset_id ORDER BY n DESC""", (now - 7 * 86400,)):
-                entry = accepted.setdefault(row["who"], {"accepted": 0, "accepted_last_7_days": 0, "last_accepted_at": None, "by_dataset": []})
-                entry["accepted"] += row["n"]; entry["accepted_last_7_days"] += row["recent"]
+            for row in db.execute(f"""SELECT s.actor_id AS who, i.dataset_id, d.name, COUNT(DISTINCT r.image_id) AS n, MAX(r.created_at) AS last
+                    {window} JOIN hosted_images i ON i.id=r.image_id JOIN hosted_datasets d ON d.id=i.dataset_id
+                    WHERE r.action='approved' AND r.created_at >= COALESCE(z.since, 0)
+                    GROUP BY s.actor_id, i.dataset_id ORDER BY n DESC"""):
+                entry = accepted.setdefault(row["who"], {"accepted": 0, "last_accepted_at": None, "by_dataset": []})
+                entry["accepted"] += row["n"]
                 entry["last_accepted_at"] = max(entry["last_accepted_at"] or 0, row["last"])
-                entry["by_dataset"].append({"dataset_id": row["dataset_id"], "name": row["name"], "accepted": row["n"], "accepted_last_7_days": row["recent"]})
-            returned = dict(db.execute("""SELECT s.actor_id, COUNT(*) FROM hosted_reviews r JOIN hosted_submissions s ON s.id=r.submission_id
-                    WHERE r.action='returned' GROUP BY s.actor_id""").fetchall())
+                entry["by_dataset"].append({"dataset_id": row["dataset_id"], "name": row["name"], "accepted": row["n"]})
+            returned = dict(db.execute(f"""SELECT s.actor_id, COUNT(*) {window}
+                    WHERE r.action='returned' AND r.created_at >= COALESCE(z.since, 0) GROUP BY s.actor_id""").fetchall())
             users = []
             for row in db.execute("SELECT * FROM hosted_users" + ("" if include_removed else " WHERE removed_at IS NULL") + " ORDER BY username"):
                 value = self._public(row)
                 value.update(link=links.get(row["id"]), self=row["id"] == actor.user_id, removed=row["removed_at"] is not None,
                              last_administrator=row["role"] == "admin" and not row["disabled"] and admins <= 1,
                              open_work=open_work.get(row["id"], 0),
-                             work={**accepted.get(row["id"], {"accepted": 0, "accepted_last_7_days": 0, "last_accepted_at": None, "by_dataset": []}),
-                                   "returned": returned.get(row["id"], 0)})
+                             work={**accepted.get(row["id"], {"accepted": 0, "last_accepted_at": None, "by_dataset": []}),
+                                   "returned": returned.get(row["id"], 0), "counted_since": since.get(row["id"])})
                 users.append(value)
             return users
+
+    def reset_work_count(self, actor: Actor, user_id: str) -> dict:
+        """Start this person's accepted-image count again from now.
+
+        Only the count's starting point moves: reviews and history are kept."""
+        with self.store.transaction() as db:
+            self.require_admin(actor, db)
+            self._account(db, user_id)
+            now = self.clock()
+            db.execute("INSERT INTO hosted_work_count_resets(user_id,reset_at,actor_id) VALUES (?,?,?)", (user_id, now, actor.user_id))
+            return {"user_id": user_id, "counted_since": now}
 
     def set_profile(self, actor: Actor, user_id: str, display_name) -> dict:
         display_name = _display_name(display_name)

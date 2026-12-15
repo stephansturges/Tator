@@ -14,6 +14,7 @@
     const recovery = el("aside", undefined, "hosted-tranche-recovery"); recovery.id = "trancheRecovery"; recovery.hidden = true; panel.before(recovery);
     const dialog = el("dialog"); dialog.id = "trancheDialog"; document.body.append(dialog);
     let sequence = 0, shown = false, current = null, members = [], selected = new Map(), cursor = null, pending = null, running = false, owner = "";
+    let selectionAnchor = null; // last ticked image: Shift+click selects the images in between
     let filter = "all", lifecycle = "open", query = "", assigneeFilter = "", listRows = [], listCursor = null, otherDatasets = [];
     const identity = () => app.session ? `${app.session.instance_id}:${app.session.user.user_id}` : "";
     const key = () => `tator.hosted.tranche-command:${identity()}`;
@@ -32,7 +33,7 @@
     // Say what changed, not only that a command was saved.
     function describe(operation, result) {
         if (operation.bulk_review) {
-            const rejected = result.images.filter(row => row.status === "rejected");
+            const rejected = result.images.filter(row => row.status !== "approved");
             return `${count(result.images.length - rejected.length, "image")} approved.${rejected.length ? ` ${skipped(rejected, operation.review_names)} The list below is refreshed.` : ""}`;
         }
         if (operation.image_command) return `${operation.label.replace(/^Withdraw /, "")} was withdrawn to Incoming as Not assigned.`;
@@ -78,7 +79,7 @@
         if (operation.bulk_review) {
             const ids = new Set(operation.body.images.map(row => row.image_id));
             if (!Array.isArray(result?.images) || result.images.length !== ids.size || new Set(result.images.map(row => row.image_id)).size !== ids.size
-                || result.images.some(row => !ids.has(row.image_id) || !["approved", "rejected"].includes(row.status))) throw new Error("The review reply was incomplete. Its exact selections are retained.");
+                || result.images.some(row => !ids.has(row.image_id) || !["approved", "rejected", "skipped"].includes(row.status))) throw new Error("The review reply was incomplete. Its exact selections are retained.");
             return;
         }
         if (operation.image_command) { if (result?.id !== operation.path.split("/")[2] || result.state !== "unassigned" || typeof result.current_version !== "string" || !Number.isInteger(result.generation)) throw new Error("The withdrawal reply was incomplete. The exact command is retained."); return; }
@@ -124,7 +125,7 @@
                 } else {
                     committed = result; if (operation.import_storage_key) sessionStorage.removeItem(operation.import_storage_key); const trancheId = result.tranche?.id || operation.tranche_id; persist(null); dialog.close();
                     const message = `${describe(operation, result)}${operation.import_summary?.excluded.length ? ` Not attached: ${operation.import_summary.excluded.join("; ")}.` : ""}`;
-                    const partial = operation.bulk_review && result.images.some(row => row.status === "rejected");
+                    const partial = operation.bulk_review && result.images.some(row => row.status !== "approved");
                     if (app.datasetId === operation.dataset_id) {
                         const target = `/?${new URLSearchParams({dataset: operation.dataset_id, view: admin() ? "tranches" : "mine", tranche: trancheId})}`;
                         if (target !== location.pathname + location.search) history.pushState(null, "", target);
@@ -299,7 +300,7 @@
         const tooMany = () => new Error(`More than 500 images are ${labels[state].toLowerCase()}. One change accepts at most 500; ${state === "awaiting_review" ? "use the Review view with this tranche selected to approve more at once, or " : ""}select a page at a time.`);
         if ((tranche.counts[state] || 0) > 500) throw tooMany();
         do {
-            const params = new URLSearchParams({state, limit: "500"}); if (next) params.set("cursor", next);
+            const params = new URLSearchParams({state, limit: "500", boxes: "true"}); if (next) params.set("cursor", next);
             const page = await app.api(`/tranches/${encodeURIComponent(tranche.id)}/members?${params}`);
             if (identity() !== authority || app.datasetId !== tranche.dataset_id || current?.id !== tranche.id || filter !== state) return;
             rows.push(...page.members.filter(m => m.image && m.state === state)); next = page.next_cursor;
@@ -353,7 +354,13 @@
             if (selected.size) {
                 const rows = [...selected.values()];
                 if (rows.every(image => image.state === "submitted")) selectionBar.append(button("Approve selected submissions", () => approveSelected(tranche), "primary"));
-                else if (rows.every(image => image.state !== "submitted")) selectionBar.append(button("Remove from tranche", () => removal(tranche)), button("Move to another tranche", () => move(tranche)));
+                else if (rows.every(image => image.state !== "submitted")) {
+                    const boxes = image => image.object_count ?? image.boxes?.length ?? 0;
+                    const labelled = rows.filter(image => image.state === "unassigned" && boxes(image) > 0), empty = rows.filter(image => image.state === "unassigned" && !boxes(image));
+                    if (labelled.length) selectionBar.append(button(`Approve selected (${labelled.length.toLocaleString()})`, () => approveNotAssigned(tranche, labelled, "labelled"), "primary"));
+                    if (empty.length) selectionBar.append(button(`Confirm ${empty.length.toLocaleString()} without boxes as background`, () => approveNotAssigned(tranche, empty, "background")));
+                    selectionBar.append(button("Remove from tranche", () => removal(tranche)), button("Move to another tranche", () => move(tranche)));
+                }
                 else selectionBar.append(el("span", "Select submitted images separately to approve them, or unfinished images to move them."));
             }
             panel.append(selectionBar);
@@ -373,7 +380,13 @@
                 if (image.boxes?.length) app.drawBoxes?.(link, image); // the same outlines as the workspace grid
                 if (admin() && EDITABLE.includes(member.state)) {
                     const check = el("input"); check.type = "checkbox"; check.checked = selected.has(image.id); check.setAttribute("aria-label", `Select ${member.filename}`);
-                    check.onchange = () => { if (check.checked) selected.set(image.id, image); else selected.delete(image.id); renderDetail(); }; card.append(check);
+                    check.onclick = event => {
+                        const selectable = members.filter(m => m.can_view && m.image && EDITABLE.includes(m.state));
+                        const at = selectable.findIndex(m => m.image_id === image.id), from = selectable.findIndex(m => m.image_id === selectionAnchor);
+                        const range = event.shiftKey && from >= 0 && at >= 0 ? selectable.slice(Math.min(at, from), Math.max(at, from) + 1) : [member];
+                        for (const m of range) { if (check.checked) selected.set(m.image_id, m.image); else selected.delete(m.image_id); }
+                        selectionAnchor = image.id; renderDetail();
+                    }; card.append(check);
                 }
                 if (admin() && member.state === "awaiting_review") card.append(button("Withdraw to Incoming…", () => withdraw(image)));
             } else card.append(info);
@@ -424,6 +437,17 @@
         if (!rows.every(row => row.state === "submitted" && row.active_submission)) throw new Error("Select only images waiting for review.");
         if (!confirm(`Approve ${count(rows.length, "submitted image")} into the confirmed dataset? Only continue after checking their annotations.`)) return;
         await command(`Review ${count(rows.length, "submission")}`, `/datasets/${tranche.dataset_id}/approve-images`, {editor_id: crypto.randomUUID(), images: rows.map(image => ({image_id: image.id, expected_version: image.current_version, generation: image.generation, operation_id: crypto.randomUUID()}))}, {bulk_review: true, tranche_id: tranche.id, review_names: Object.fromEntries(rows.map(row => [row.id, row.filename]))});
+    }
+    // Not assigned images of this tranche, approved with their current boxes
+    // (or confirmed as background) straight into the confirmed dataset.
+    async function approveNotAssigned(tranche, rows, mode) {
+        checkSelection(rows);
+        if (!confirm(mode === "labelled"
+            ? `Approve ${count(rows.length, "image")} with ${rows.length === 1 ? "its" : "their"} current boxes into the confirmed dataset? Only continue after checking the annotations.`
+            : `Confirm ${count(rows.length, "image")} without boxes as background (no target objects) and approve ${rows.length === 1 ? "it" : "them"}?`)) return;
+        await command(`Approve ${count(rows.length, "image")}`, `/datasets/${tranche.dataset_id}/confirm-incoming`, {editor_id: crypto.randomUUID(), mode, tranche_id: tranche.id,
+            images: rows.map(image => ({image_id: image.id, expected_version: image.current_version, generation: image.generation, operation_id: crypto.randomUUID()}))},
+            {bulk_review: true, tranche_id: tranche.id, review_names: Object.fromEntries(rows.map(row => [row.id, row.filename]))});
     }
     async function pickIncoming(tranche) {
         const f = form("Add Not assigned Incoming images"), grid = el("div", undefined, "tranche-picker"), chosen = new Map();

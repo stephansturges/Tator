@@ -1547,7 +1547,8 @@ class HostedStore(TrancheMixin):
         "background": "Confirmed from Incoming as a background image with no target objects, as a bulk administrator action.",
     }
 
-    def confirm_incoming_image(self, actor: Actor, ctx: MutationContext, *, dataset_id: str, mode: str) -> dict[str, Any]:
+    def confirm_incoming_image(self, actor: Actor, ctx: MutationContext, *, dataset_id: str, mode: str,
+                               tranche_id: str | None = None) -> dict[str, Any]:
         """Approve one idle, not-assigned Incoming image from the Incoming grid.
 
         This is the administrator's explicit bulk action, one receipt per image.
@@ -1556,7 +1557,9 @@ class HostedStore(TrancheMixin):
         admission applies: the exact version and generation, no live editor
         lease, and a complete review version (marking it complete is part of
         this explicit action). Images in a tranche, with an open import decision,
-        or whose labels do not fit the chosen action are refused unchanged.
+        or whose labels do not fit the chosen action are refused unchanged,
+        unless ``tranche_id`` names the tranche the image is a Not assigned
+        member of (the administrator approving from that tranche's view).
         """
         if mode not in self.INCOMING_CONFIRMATION_MODES:
             raise DomainError("invalid_bulk_mode", 422)
@@ -1568,7 +1571,9 @@ class HostedStore(TrancheMixin):
             if con.execute("SELECT 1 FROM hosted_archived_images WHERE image_id=?", (ctx.image_id,)).fetchone():
                 raise DomainError("image_not_found", 404)
             self._expected(image, ctx.expected_version, ctx.generation)
-            if image["state"] != "unassigned" or self._member(con, ctx.image_id):
+            member = self._member(con, ctx.image_id)
+            if image["state"] != "unassigned" or (member and (tranche_id is None or member["tranche_id"] != tranche_id)) \
+                    or (tranche_id is not None and not member):
                 raise DomainError("image_not_assignable", 409)
             lease = con.execute("SELECT expires_at FROM hosted_editor_leases WHERE image_id=?", (ctx.image_id,)).fetchone()
             if lease and lease[0] > self.clock():
@@ -1597,7 +1602,8 @@ class HostedStore(TrancheMixin):
             return self._approve(con, actor, replace(ctx, expected_version=approved_version), image,
                                  self.INCOMING_CONFIRMATION_MODES[mode])
         return self._command(actor, ctx.operation_id, "confirm_incoming",
-                             {"context": asdict(ctx), "dataset_id": dataset_id, "mode": mode}, run, admin=True)
+                             {"context": asdict(ctx), "dataset_id": dataset_id, "mode": mode,
+                              **({"tranche_id": tranche_id} if tranche_id else {})}, run, admin=True)
 
     def _approve(self, con: sqlite3.Connection, actor: Actor, ctx: MutationContext,
                  image: sqlite3.Row, feedback: str) -> dict[str, Any]:

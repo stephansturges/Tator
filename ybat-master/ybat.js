@@ -4229,6 +4229,8 @@
     // Approval key for "every class on the image"; no class name can contain NUL.
     const BATCH_TWEAK_ALL_CLASSES = "\u0000all-classes";
     let batchTweakRunning = false;
+    // Slot-status checks and neighbour preloads held back while a W batch runs.
+    const samBatchDeferred = { neighbors: null, slotStatus: false };
 	    const batchTweakElements = {
 	        modal: null,
 	        backdrop: null,
@@ -24334,6 +24336,11 @@ async function cancelRfDetrTrainingJobRequest() {
     }
 
     function triggerNeighborSlotPreloads(currentName) {
+        if (batchTweakRunning && currentName) {
+            // A W batch shares the SAM worker's queue: preload neighbours after it.
+            samBatchDeferred.neighbors = currentName;
+            return;
+        }
         if (!samPreloadEnabled || !samSlotsEnabled || !currentName) {
             abortSlotPreload("next");
             abortSlotPreload("previous");
@@ -24659,6 +24666,10 @@ async function cancelRfDetrTrainingJobRequest() {
 
     async function refreshSamSlotStatus() {
         if (!samSlotsEnabled || !samPreloadEnabled) {
+            return;
+        }
+        if (batchTweakRunning) {
+            samBatchDeferred.slotStatus = true;
             return;
         }
         if (samSlotStatusPending) {
@@ -87437,7 +87448,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         return loadedToken || null;
     }
 
-    async function runMagicTweakForBbox(targetBbox, { updateSelection = false } = {}) {
+    async function runMagicTweakForBbox(targetBbox, { updateSelection = false, samReady = false } = {}) {
         if (datasetType === "seg") {
             setSamStatus("Tweak is only available in bbox mode.", { variant: "warn", duration: 3000 });
             return false;
@@ -87450,7 +87461,8 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         }
         const requestImageName = currentImage.name;
         try {
-            await ensureSamReadyForMagicTweak(requestImageName);
+            // A batch readies SAM once for its image, not again for every box.
+            if (!samReady) await ensureSamReadyForMagicTweak(requestImageName);
         } catch (error) {
             console.warn("SAM tweak preload failed; continuing with direct prompt", error);
             if (currentImage && currentImage.name === requestImageName) {
@@ -87559,7 +87571,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                     setSamStatus("Batch tweak stopped because active image changed.", { variant: "warn", duration: 3500 });
                     break;
                 }
-                const ok = await runMagicTweakForBbox(bbox, { updateSelection: false });
+                const ok = await runMagicTweakForBbox(bbox, { updateSelection: false, samReady: true });
                 if (ok) {
                     successCount += 1;
                 }
@@ -87578,6 +87590,10 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             setSamStatus(`Batch tweak failed: ${error.message || error}`, { variant: "error", duration: 5000 });
         } finally {
             batchTweakRunning = false;
+            const deferred = { ...samBatchDeferred };
+            samBatchDeferred.neighbors = null; samBatchDeferred.slotStatus = false;
+            if (deferred.neighbors && currentImage && currentImage.name === deferred.neighbors) triggerNeighborSlotPreloads(deferred.neighbors);
+            if (deferred.slotStatus) scheduleSamSlotStatusRefresh(true);
             if (batchTweakElements.confirm) {
                 batchTweakElements.confirm.disabled = false;
             }

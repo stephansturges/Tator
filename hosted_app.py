@@ -470,6 +470,10 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
     def create_user(body: NewUser, identity: Actor = Depends(admin)):
         return auth.create_user(identity, body.username, body.role, display_name=body.display_name, password=body.password)
 
+    @app.post("/api/hosted/users/{user_id}/work-count/reset")
+    def user_work_count_reset(user_id: str, identity: Actor = Depends(admin)):
+        return auth.reset_work_count(identity, user_id)
+
     @app.post("/api/hosted/users/{user_id}/profile")
     def user_profile(user_id: str, body: UserProfile, identity: Actor = Depends(admin)):
         return auth.set_profile(identity, user_id, body.display_name)

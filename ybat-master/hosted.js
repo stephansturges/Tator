@@ -659,12 +659,19 @@
             const status = node("p", accountStatus(user), "hosted-user-status");
             const work = user.work || {}, done = node("p", undefined, "hosted-user-work");
             done.append(node("strong", `Accepted into datasets: ${count(work.accepted || 0, "image")}`));
-            const extra = [`${work.accepted_last_7_days || 0} in the last 7 days`];
+            const extra = [work.counted_since ? `since the reset on ${new Date(work.counted_since * 1000).toLocaleString()}` : "all time"];
             if (work.last_accepted_at) extra.push(`last on ${new Date(work.last_accepted_at * 1000).toLocaleDateString()}`);
             if (work.returned) extra.push(`${count(work.returned, "return")} for changes`);
-            done.append(document.createTextNode(` · ${extra.join(" · ")}`));
+            done.append(document.createTextNode(` · ${extra.join(" · ")} `));
+            const resetCount = node("button", "Reset count"); resetCount.type = "button";
+            resetCount.title = "Start this count again from zero. Reviews and history are kept.";
+            resetCount.onclick = () => {
+                if (!window.confirm(`Reset ${label}'s accepted-image count to zero? It counts again from now. Their reviews and history are kept.`)) return;
+                action(resetCount, async () => { await api(`${path}/work-count/reset`, { method: "POST", body: {} }); await afterCommit(`${label}'s count starts again from zero.`, refreshUsers); });
+            };
+            done.append(resetCount);
             if ((work.by_dataset || []).length > 1 || (work.by_dataset || []).length === 1 && work.by_dataset[0].accepted) {
-                const list = node("small"); list.textContent = work.by_dataset.map(item => `${item.name}: ${item.accepted.toLocaleString()}${item.accepted_last_7_days ? ` (${item.accepted_last_7_days} this week)` : ""}`).join(" · ");
+                const list = node("small"); list.textContent = work.by_dataset.map(item => `${item.name}: ${item.accepted.toLocaleString()}`).join(" · ");
                 done.append(node("br"), list);
             }
             const fields = node("div", undefined, "hosted-inline-fields");

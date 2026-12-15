@@ -731,6 +731,7 @@
                     action(remove, async () => { await api(`${path}/remove`, { method: "POST" }); await afterCommit(`${label} was removed.`, refreshUsers); });
                 };
                 actions.append(remove);
+                if (user.open_work) actions.append(node("small", `Remove is unavailable while ${user.username} has ${user.open_work} open image${user.open_work === 1 ? "" : "s"}: in Tranches, recall or move their work, or close their tranche.`));
             }
             form.append(heading, status, fields, actions, passwordFields); $("userList").append(form);
         }

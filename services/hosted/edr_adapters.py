@@ -513,6 +513,8 @@ class DatasetEdrAdapter:
             http_exception_cls=HTTPException, http_503_code=503, trace_writer=self._record)
 
     def close(self):
+        from services.hosted.adapters import clear_decoded_cache
+        clear_decoded_cache()
         for adapter in [*self.detectors.values(), self.classifier, self.sam_prompts, self.qwen]:
             if adapter is not None:
                 adapter.close()

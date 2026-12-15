@@ -91966,6 +91966,8 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         fitView() { if (currentImage?.object) fitZoom(currentImage); },
         // Image pixel <-> canvas element pixel mapping, for overlays drawn above the canvas.
         viewTransform() { return currentImage?.object ? { scale, canvasX, canvasY, screenX, screenY } : null; },
+        // True while a W batch tweak refines boxes one after another.
+        batchRunning() { return batchTweakRunning; },
         hasSelection() { return selectedBboxes.size > 0 || currentBbox !== null; },
         deleteSelection() {
             if (!this.hasSelection() || !hostedDeleteSelection) return false;

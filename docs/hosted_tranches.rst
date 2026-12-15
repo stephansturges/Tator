@@ -102,6 +102,8 @@ Revise an assignment
 **Remove from tranche** sends the selected unfinished images back as Not assigned in
 Incoming and preserves their saved annotations. **Move to another tranche**
 reserves them in a Draft or assigns them to an Active destination's annotator.
+An administrator can also remove the open image from the annotation canvas with
+**Remove from tranche…**; the canvas then opens the tranche's next image.
 Both changes revoke the previous editing session, so a delayed save or inference
 result cannot overwrite the handoff. If a selected image changed after the
 selection was captured, refresh and review the selection before retrying. When

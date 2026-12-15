@@ -162,6 +162,9 @@
         "/yolo/predict_windowed": "detect_windowed", "/rfdetr/predict_windowed": "detect_windowed" };
     const activeTools = new Map();
     const batchRunning = () => Boolean(window.TatorHostedCanvas?.batchRunning?.());
+    const PIXEL_ONLY_TOOLS = new Set(["sam_point", "sam_point_multi", "sam_bbox", "sam_point_auto", "sam_point_multi_auto", "sam_bbox_auto", "classify_bbox",
+        "sam3_text", "sam3_text_auto", "sam3_visual", "detect_full", "detect_region", "detect_windowed"]);
+    const pixelToolRunning = () => batchRunning() || [...activeTools.values()].some(item => PIXEL_ONLY_TOOLS.has(item.operation));
     const jsonResponse = (value) => new Response(JSON.stringify(value), { status: 200, headers: { "content-type": "application/json" } });
     const node = (tag, text) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; return e; };
     const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
@@ -350,11 +353,12 @@
         const readOnly = ["sam_preload", "sam_state"].includes(operation);
         if (requestedImage !== imageId && !readOnly) throw new Error("Open this image before requesting its tools.");
         if (!readOnly && !window.TatorHosted.editable) throw new Error("Reconnect editing before using this tool.");
-        // These results depend only on the image pixels and the prompt. During
-        // a W batch the boxes are saved once at the end instead of before every
-        // box, which kept the version (and every request's authority) moving.
-        const pixelOnly = ["sam_point", "sam_point_multi", "sam_bbox", "sam_point_auto", "sam_point_multi_auto", "sam_bbox_auto", "classify_bbox"].includes(operation);
-        if (!readOnly && pixelOnly && batchRunning()) { if (saving) await saving.catch(() => {}); }
+        // SAM, class predictor and detector results depend only on the image
+        // pixels and the prompt, so they need no save first: saving before every
+        // click (or every box of a W batch) cost a round trip and a new version
+        // each time. Autosave waits while one runs (see pixelToolRunning), so the
+        // version each request is bound to stays current until its result.
+        if (!readOnly && PIXEL_ONLY_TOOLS.has(operation)) { if (saving) await saving.catch(() => {}); }
         else if (!readOnly && !await save({ manual: true })) throw new Error("Save this image before requesting its tools.");
         let accepted = ["point_x", "point_y", "positive_points", "negative_points", "bbox_left", "bbox_top", "bbox_width", "bbox_height", "local_refine", "uuid", "slot", "conf", "iou", "max_det", "slice_size", "overlap", "merge_iou", "text_prompt", "prompt", "threshold", "mask_threshold", "min_size", "max_results", "windowed", "window_size", "window_overlap", "simplify_epsilon", "bboxes", "bbox_labels"];
         if (operation === "edr_prepass") accepted = ["recipe_id"];
@@ -1848,8 +1852,8 @@
         if (editable && ready && !busy && !handoff) {
             // Tool results arrive without a click or key: record them as their own undo step.
             noteEdit();
-            // A W batch saves once when it finishes (see toolFetch).
-            if (batchRunning()) return;
+            // A W batch, or a SAM/detector request in flight, saves once it finishes (see toolFetch).
+            if (pixelToolRunning()) return;
             if (saving && pending) { try { journal({ pending, latest: draft() }); } catch (error) { report(error); } }
             else save().catch(() => {});
         }

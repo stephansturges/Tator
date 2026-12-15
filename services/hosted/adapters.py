@@ -35,6 +35,14 @@ def _box(payload, width, height):
 
 
 _decoded_cache = []  # [key, PIL image] of the last decoded request image
+_DECODED_CACHE_MAX_PIXELS = 25_000_000  # ~75 MB RGB; larger images are decoded each time
+
+
+def clear_decoded_cache():
+    """Free the cached pixels (an adapter closing, or its worker going idle)."""
+    if _decoded_cache:
+        _decoded_cache[1].close()
+    _decoded_cache.clear()
 
 
 def _image(payload, config):
@@ -74,7 +82,9 @@ def _image(payload, config):
     except BaseException:
         image.close()
         raise
-    _decoded_cache[:] = [cache_key, image.copy()]
+    clear_decoded_cache()
+    if image.width * image.height <= _DECODED_CACHE_MAX_PIXELS:
+        _decoded_cache[:] = [cache_key, image.copy()]
     return image, digest
 
 
@@ -421,6 +431,7 @@ class UserToolAdapter:
             image.close()
 
     def close(self):
+        clear_decoded_cache()
         if self.sam3_chain is not None:
             self.sam3_chain.close()
             self.sam3_chain = None
@@ -541,6 +552,7 @@ class DatasetDetectorAdapter:
             image.close()
 
     def close(self):
+        clear_decoded_cache()
         self.model = None
 
 
@@ -583,6 +595,7 @@ class DatasetPipelineAdapter:
         return self.detector.execute(operation, payload, context)
 
     def close(self):
+        clear_decoded_cache()
         for adapter in (self.detector, self.edr):
             if adapter:
                 adapter.close()

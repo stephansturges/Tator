@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 import fcntl
 from html import escape
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlencode, urlsplit
 
 from fastapi import Depends, FastAPI, File, Form, Request, UploadFile
@@ -185,6 +185,7 @@ class Save(Mutation):
 class Review(Mutation):
     feedback: str = Field(default="", max_length=10000)
     annotator_id: str | None = None
+    marks: list[dict[str, Any]] | None = Field(default=None, max_length=50)
 
 
 class ImportConflictChoice(Mutation):
@@ -750,7 +751,7 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
 
     @app.post("/api/hosted/images/{image_id}/return")
     def return_image(image_id: str, body: Review, identity: Actor = Depends(admin)):
-        return store.return_image(identity, body.context(image_id), feedback=body.feedback)
+        return store.return_image(identity, body.context(image_id), feedback=body.feedback, marks=body.marks)
 
     @app.post("/api/hosted/images/{image_id}/override")
     def override(image_id: str, body: Review, identity: Actor = Depends(admin)):

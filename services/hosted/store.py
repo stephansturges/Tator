@@ -78,6 +78,33 @@ def _text(value: Any, field: str, maximum: int = 1000) -> str:
     return value.strip()
 
 
+REVIEW_MARK_LIMIT = 50
+
+
+def _review_marks(value: Any, width: Any, height: Any) -> list[dict[str, Any]]:
+    """Numbered review marks in image pixels, clipped to the image."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > REVIEW_MARK_LIMIT:
+        raise DomainError("invalid_review_marks", 422, {"limit": REVIEW_MARK_LIMIT})
+    marks = []
+    for item in value:
+        try:
+            x, y, w, h = (float(item[key]) for key in ("x", "y", "w", "h"))
+        except (TypeError, KeyError, ValueError):
+            raise DomainError("invalid_review_marks", 422) from None
+        if not all(math.isfinite(v) for v in (x, y, w, h)):
+            raise DomainError("invalid_review_marks", 422)
+        x0, y0, x1, y1 = x, y, x + w, y + h
+        if width and height:
+            x0, x1 = max(0.0, min(x0, float(width))), max(0.0, min(x1, float(width)))
+            y0, y1 = max(0.0, min(y0, float(height))), max(0.0, min(y1, float(height)))
+        if x1 - x0 < 1 or y1 - y0 < 1:
+            raise DomainError("invalid_review_marks", 422)
+        marks.append({"n": len(marks) + 1, "x": round(x0, 1), "y": round(y0, 1), "w": round(x1 - x0, 1), "h": round(y1 - y0, 1)})
+    return marks
+
+
 class HostedStore(TrancheMixin):
     def __init__(self, db_path: str | Path, *, clock: Callable[[], float] = time.time,
                  lease_seconds: float = 120) -> None:
@@ -333,8 +360,12 @@ class HostedStore(TrancheMixin):
             migrate_store(con, now=self.clock())
             # An annotator's own submission status filters by actor.
             con.execute("CREATE INDEX IF NOT EXISTS hosted_submissions_actor ON hosted_submissions(actor_id)")
+            # Numbered marks an administrator drew on the image when returning
+            # it: review guidance only, never annotations.
+            con.execute("CREATE TABLE IF NOT EXISTS hosted_review_marks (review_id TEXT PRIMARY KEY REFERENCES hosted_reviews(id), "
+                        "marks_json TEXT NOT NULL)")
             for table in ("hosted_annotation_versions", "hosted_class_versions", "hosted_dataset_setting_versions", "hosted_submissions",
-                          "hosted_reviews", "hosted_receipts", "hosted_events", "hosted_snapshots",
+                          "hosted_reviews", "hosted_review_marks", "hosted_receipts", "hosted_events", "hosted_snapshots",
                           "hosted_import_conflicts", "hosted_import_conflict_decisions"):
                 for verb in ("UPDATE", "DELETE"):
                     con.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_immutable_{verb.lower()} "
@@ -809,7 +840,16 @@ class HostedStore(TrancheMixin):
                     ("" if actor.role == "admin" else "AND EXISTS(SELECT 1 FROM hosted_submissions s WHERE s.id=r.submission_id AND s.actor_id=?) ") +
                     "ORDER BY r.rowid DESC LIMIT 1", (image_id,) if actor.role == "admin" else (image_id, actor.user_id)).fetchone()
                 result["review_feedback"] = dict(review) if review else None
+                if review:
+                    result["review_feedback"]["marks"] = self._marks_for(con, review["id"])
             return result
+
+    @staticmethod
+    def _marks_for(con: sqlite3.Connection, review_id: str) -> list[dict[str, Any]]:
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hosted_review_marks'").fetchone():
+            return []
+        row = con.execute("SELECT marks_json FROM hosted_review_marks WHERE review_id=?", (review_id,)).fetchone()
+        return json.loads(row[0]) if row else []
 
     def list_images(self, actor: Actor, dataset_id: str | None = None, state: str | None = None,
                     *, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
@@ -1578,14 +1618,18 @@ class HostedStore(TrancheMixin):
         con.execute("INSERT INTO hosted_reviews VALUES (?,?,?,?,?,?,?,?)", (review_id, image["id"], image["active_submission"], image["current_version"], action, feedback, actor.user_id, self.clock()))
         return review_id
 
-    def return_image(self, actor: Actor, ctx: MutationContext, feedback: str) -> dict[str, Any]:
+    def return_image(self, actor: Actor, ctx: MutationContext, feedback: str, marks: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         def run(con: sqlite3.Connection) -> dict[str, Any]:
             image = self._guard(con, actor, ctx)
             if image["state"] != "submitted":
                 raise DomainError("image_not_returnable", 409)
             self._annotator(con, image["assignee_id"])
             text = _text(feedback, "feedback", 20000)
+            media = con.execute("SELECT width,height FROM hosted_media WHERE sha256=?", (image["media_hash"],)).fetchone()
+            checked = _review_marks(marks, media["width"] if media else None, media["height"] if media else None)
             review_id = self._review(con, actor, image, "returned", text)
+            if checked:
+                con.execute("INSERT INTO hosted_review_marks VALUES (?,?)", (review_id, _json(checked)))
             # The annotator confirms again after fixing: the returned copy keeps
             # its objects and metadata but is no longer marked checked or empty.
             # The submitted version stays in history with the review.
@@ -1595,9 +1639,12 @@ class HostedStore(TrancheMixin):
                                           parent=image["current_version"], kind="returned")
                 con.execute("UPDATE hosted_images SET current_version=? WHERE id=?", (unchecked, ctx.image_id))
             self._handoff(con, ctx.image_id, "returned", assignee=image["assignee_id"], assignment=image["assignment_id"], actor_id=actor.user_id)
-            self._event(con, actor, image["dataset_id"], ctx.image_id, "returned", {"review_id": review_id, "feedback": text})
+            self._event(con, actor, image["dataset_id"], ctx.image_id, "returned", {"review_id": review_id, "feedback": text, **({"marks": len(checked)} if checked else {})})
             return self._image_result(con, ctx.image_id)
-        return self._command(actor, ctx.operation_id, "return", {"context": asdict(ctx), "feedback": feedback}, run, admin=True)
+        payload = {"context": asdict(ctx), "feedback": feedback}
+        if marks:
+            payload["marks"] = marks
+        return self._command(actor, ctx.operation_id, "return", payload, run, admin=True)
 
     def override(self, actor: Actor, ctx: MutationContext, reason: str = "") -> dict[str, Any]:
         def run(con: sqlite3.Connection) -> dict[str, Any]:
@@ -1766,6 +1813,8 @@ class HostedStore(TrancheMixin):
                     for field in ("annotations_json", "data_json"):
                         if field in value:
                             value[field.removesuffix("_json")] = json.loads(value.pop(field))
+                    if key == "reviews":
+                        value["marks"] = self._marks_for(con, value["id"])
                     values.append(value)
                 result[key] = values
             return result

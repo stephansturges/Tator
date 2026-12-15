@@ -85,6 +85,11 @@ image with no objects is valid: use **No objects to label** before submission.
 
 Administrators may annotate and approve a Draft's reserved image directly.
 That image counts as approved without inventing an annotator submission.
+In the tranche's image grid, tick one image and Shift-click another to select
+every image in between. For selected Not assigned images, **Approve selected**
+approves those with boxes as they are, and **Confirm … without boxes as
+background** approves the empty ones; images that changed or are open for
+editing are skipped and listed.
 Inside a tranche, filter to **Waiting for review**, select the reviewed images and
 choose **Approve selected submissions**. When the filter has more images than the
 page shows, **Select all waiting for review** (or the filter's other state)

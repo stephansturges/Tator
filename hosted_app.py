@@ -157,6 +157,8 @@ class BulkIncoming(BaseModel):
     editor_id: str = Field(min_length=8, max_length=128)
     mode: Literal["labelled", "background"]
     images: list[BulkReviewItem] = Field(min_length=1, max_length=1000)
+    # From a tranche's own view: its Not assigned members may be approved.
+    tranche_id: str | None = Field(default=None, max_length=128)
 
 
 class Editor(BaseModel):
@@ -660,7 +662,7 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         for row in body.images:
             ctx = MutationContext(row.image_id, row.expected_version, row.generation, body.editor_id, row.operation_id)
             try:
-                results.append({"image_id": row.image_id, "status": "approved", "result": store.confirm_incoming_image(identity, ctx, dataset_id=dataset_id, mode=body.mode)})
+                results.append({"image_id": row.image_id, "status": "approved", "result": store.confirm_incoming_image(identity, ctx, dataset_id=dataset_id, mode=body.mode, tranche_id=body.tranche_id)})
             except DomainError as error:
                 results.append({"image_id": row.image_id, "status": "skipped", "error": error.code, "detail": error.detail})
         return {"images": results}

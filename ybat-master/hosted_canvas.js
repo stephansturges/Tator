@@ -914,6 +914,24 @@
         const title = $("hostedTrancheTitle"), guidance = $("hostedTrancheInstructions");
         if (title) { title.textContent = tranche ? `${tranche.name} · ${tranche.lifecycle === "draft" ? `${tranche.counts.not_assigned} in Draft` : `${tranche.counts.to_finish + tranche.counts.changes_requested} to finish`} · ${tranche.counts.awaiting_review} awaiting review` : ""; title.hidden = !tranche; }
         if (guidance) { guidance.textContent = tranche?.instructions || ""; guidance.hidden = !tranche?.instructions; }
+        if ($("hostedRemoveFromTranche")) $("hostedRemoveFromTranche").hidden = !tranche || tranche.lifecycle === "closed";
+    }
+    // Takes this image out of its tranche (back to Incoming as Not assigned),
+    // then continues with the next image of the tranche.
+    async function removeFromTranche() {
+        if (!tranche) throw new Error("This image is not in a tranche.");
+        if (!confirm(`Remove “${record.filename}” from the tranche “${tranche.name}”? It goes back to Incoming as Not assigned, with its boxes kept. To take it out of the dataset altogether, use Archive image… instead.`)) return;
+        if (!await save({ manual: true })) throw new Error("Save before removing this image from the tranche.");
+        // The tranche change needs the image free of editors, at its current version.
+        const released = await api(`${base}/release`, context());
+        editable = false;
+        const latest = released?.id ? released : await api(base);
+        const current = (await queue.authorize(imageId)).tranche || tranche; updateTranche(current);
+        await api(`/api/hosted/tranches/${encodeURIComponent(current.id)}/members/remove`, { expected_revision: current.revision,
+            image_ids: [imageId], expected: { [imageId]: { expected_version: latest.current_version, generation: latest.generation } },
+            reason: "Removed from the tranche by an administrator from the annotation canvas.", operation_id: uuid() });
+        status(`Removed from ${current.name} · back in Incoming as Not assigned.`);
+        await leave(true);
     }
     async function step(delta = 1) {
         // Next/Previous pressed while the list is loading or a save finishes
@@ -1365,6 +1383,11 @@
                 if (!confirm("Remove this image from the annotator's work? Their saved annotations are preserved; their editing access ends immediately.")) return;
                 await api(`${base}/override`, { ...context(), feedback: "Administrator recovered the image from the assignment." }); location.assign(`/annotate?${new URLSearchParams({image: imageId, queue: "unallocated"})}`);
             });
+        }
+        if (boot.user.role === "admin") {
+            const removeButton = addButton(feedbackPanel, "hostedRemoveFromTranche", "Remove from tranche…", removeFromTranche);
+            removeButton.title = "Take this image out of its tranche and back to Incoming (Not assigned), then open the next image.";
+            removeButton.hidden = !tranche || tranche.lifecycle === "closed";
         }
         addButton(feedbackPanel, "hostedClassRequest", "Request a class", () => $("hostedClassDialog").showModal());
         const dialog = node("dialog"); dialog.id = "hostedClassDialog";

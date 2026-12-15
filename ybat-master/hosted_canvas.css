@@ -124,3 +124,7 @@ body.hosted-canvas:not(.theme-dark) .training-help{color:var(--t-muted)}
 #hostedReviewMarks text{fill:#fff;font:700 13px/1 var(--f-ui,system-ui,sans-serif)}
 .hosted-review-markbar{display:flex;gap:.5rem;flex-wrap:wrap}
 .hosted-review-marks-toggle{display:flex;flex-direction:row;align-items:center;gap:.4rem;font-weight:400;font-size:.9rem}
+#hostedMarkingBanner{position:fixed;z-index:41;max-width:min(520px,60vw);padding:6px 10px;border-radius:2px;background:#ff3b30;color:#fff;font:600 13px/1.3 var(--f-ui,system-ui,sans-serif);pointer-events:none;box-shadow:0 2px 8px rgba(0,0,0,.35)}
+#hostedMarkingBanner[hidden]{display:none}
+#hostedMarkHint{flex-basis:100%;color:var(--t-muted)}
+.hosted-review-note strong{display:block;margin-bottom:4px}.hosted-review-note p{margin:0;white-space:pre-wrap}

@@ -532,13 +532,18 @@ The submitted version stays in history.
 Before returning an image, **Mark a problem** lets the administrator drag red,
 numbered boxes on it: each mark adds its number on a new line of the feedback
 (``1. ``, ``2. ``…) so the explanation for each place can be typed or dictated
-there, with the computer's own dictation. **Undo mark** removes the last mark
-and its empty line; zoom and pan keep working while marking. The marks travel
-with **Return for changes** (at most 50, kept within the image) and stay in the
-image's review history. When the annotator opens the returned image, the marks
-are drawn over it with the numbered feedback beside it, and a checkbox hides
-them. Marks are review guidance only: they are never annotations and never
-reach exports or training.
+there, with the computer's own dictation. While marking, a red banner sits on
+the image and every drag draws a mark; it never adds or moves an annotation
+box. **Undo mark** removes the last mark and its empty line; zoom and pan keep
+working while marking. Marks and notes not yet sent are kept in the browser for
+that image, so leaving it or reloading does not lose them, and **Approve** is
+refused while marks are drafted. The marks travel with **Return for changes**
+(at most 50, kept within the image) and stay in the image's review history.
+When the annotator opens the returned image, the marks are drawn over it with
+the numbered feedback beside it; the checkbox under the feedback, or the **H**
+key, hides and shows them so the boxes underneath can be edited. Marks never
+catch clicks. Marks are review guidance only: they are never annotations and
+never reach exports or training.
 
 After approval, administrator edits saved on the confirmed image create
 new canonical annotation versions; earlier snapshots keep their earlier versions.

@@ -521,6 +521,8 @@ class RuntimeSupervisor:
             entry.queue.append(record["id"])
             entry.wanted = True
             self._persist_locked()
+            # Wake the owner's loop now instead of at its next 0.1 s check.
+            self._condition.notify_all()
             self._event_locked("request_queued", request_id=record["id"], actor_id=context.actor_id)
             return record["id"]
 

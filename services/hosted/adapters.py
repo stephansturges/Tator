@@ -34,6 +34,9 @@ def _box(payload, width, height):
     return box
 
 
+_decoded_cache = []  # [key, PIL image] of the last decoded request image
+
+
 def _image(payload, config):
     from .media import MAX_MEDIA_BYTES, decode_encoded, validate_working_view
     from .errors import DomainError
@@ -56,6 +59,11 @@ def _image(payload, config):
     digest = hashlib.sha256(raw).hexdigest()
     if digest != payload.get("media_sha256"):
         raise ValueError("hosted_media_identity_changed")
+    # Box after box on one image (a W batch) reuses the decoded pixels: the
+    # bytes were just hashed, so the same digest means the same picture.
+    cache_key = (digest, json.dumps(payload.get("working_media"), sort_keys=True, default=str), payload.get("source_media_hash"))
+    if _decoded_cache and _decoded_cache[0] == cache_key:
+        return _decoded_cache[1].copy(), digest
     image, info = decode_encoded(raw)
     try:
         if payload.get('working_media'):
@@ -66,6 +74,7 @@ def _image(payload, config):
     except BaseException:
         image.close()
         raise
+    _decoded_cache[:] = [cache_key, image.copy()]
     return image, digest
 
 

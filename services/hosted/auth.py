@@ -189,12 +189,29 @@ class AuthService:
                     SELECT s.actor_id FROM hosted_images i JOIN hosted_submissions s ON s.id=i.active_submission
                     WHERE i.state='submitted' AND (i.assignee_id IS NULL OR i.assignee_id<>s.actor_id)
                 ) GROUP BY who""").fetchall())
+            # Completed work: images an administrator approved from this
+            # person's submission, i.e. accepted into the dataset. An image
+            # counts once however many times it was approved.
+            accepted: dict[str, dict] = {}
+            for row in db.execute("""SELECT s.actor_id AS who, i.dataset_id, d.name, COUNT(DISTINCT r.image_id) AS n,
+                        COUNT(DISTINCT CASE WHEN r.created_at >= ? THEN r.image_id END) AS recent, MAX(r.created_at) AS last
+                    FROM hosted_reviews r JOIN hosted_submissions s ON s.id=r.submission_id
+                    JOIN hosted_images i ON i.id=r.image_id JOIN hosted_datasets d ON d.id=i.dataset_id
+                    WHERE r.action='approved' GROUP BY s.actor_id, i.dataset_id ORDER BY n DESC""", (now - 7 * 86400,)):
+                entry = accepted.setdefault(row["who"], {"accepted": 0, "accepted_last_7_days": 0, "last_accepted_at": None, "by_dataset": []})
+                entry["accepted"] += row["n"]; entry["accepted_last_7_days"] += row["recent"]
+                entry["last_accepted_at"] = max(entry["last_accepted_at"] or 0, row["last"])
+                entry["by_dataset"].append({"dataset_id": row["dataset_id"], "name": row["name"], "accepted": row["n"], "accepted_last_7_days": row["recent"]})
+            returned = dict(db.execute("""SELECT s.actor_id, COUNT(*) FROM hosted_reviews r JOIN hosted_submissions s ON s.id=r.submission_id
+                    WHERE r.action='returned' GROUP BY s.actor_id""").fetchall())
             users = []
             for row in db.execute("SELECT * FROM hosted_users" + ("" if include_removed else " WHERE removed_at IS NULL") + " ORDER BY username"):
                 value = self._public(row)
                 value.update(link=links.get(row["id"]), self=row["id"] == actor.user_id, removed=row["removed_at"] is not None,
                              last_administrator=row["role"] == "admin" and not row["disabled"] and admins <= 1,
-                             open_work=open_work.get(row["id"], 0))
+                             open_work=open_work.get(row["id"], 0),
+                             work={**accepted.get(row["id"], {"accepted": 0, "accepted_last_7_days": 0, "last_accepted_at": None, "by_dataset": []}),
+                                   "returned": returned.get(row["id"], 0)})
                 users.append(value)
             return users
 

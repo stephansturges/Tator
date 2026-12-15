@@ -172,6 +172,22 @@ def test_assignment_submission_return_correction_preserves_exact_versions_and_re
     assert not store.own_submission_status(BOB)
 
 
+def test_return_keeps_numbered_review_marks_for_the_annotator(store):
+    ds = dataset(store)
+    one = imported(store, ds, "one")
+    store.assign(ADMIN, ds["id"], [one["id"]], ALICE.user_id, "batch", expected([one]))
+    lease = store.acquire_editor(ALICE, one["id"], "tab")
+    store.submit(ALICE, ctx(store.save(ALICE, ctx(lease, "save"), objects(ds), complete=True), "submit"))
+    review = store.acquire_editor(ADMIN, one["id"], "tab")
+    error("invalid_review_marks", lambda: store.return_image(ADMIN, ctx(review, "bad"), "1. car", [{"x": 1, "y": 1, "w": 0, "h": 5}]))
+    store.return_image(ADMIN, ctx(review, "return"), "1. Missed car\n2. Wrong class",
+                       [{"x": 10, "y": 12, "w": 20, "h": 8}, {"x": -5, "y": 0, "w": 15, "h": 10}])
+    marks = [{"n": 1, "x": 10.0, "y": 12.0, "w": 20.0, "h": 8.0}, {"n": 2, "x": 0.0, "y": 0.0, "w": 10.0, "h": 10.0}]
+    assert store.image(ALICE, one["id"], include_review=True)["review_feedback"]["marks"] == marks
+    assert store.history(ALICE, one["id"])["reviews"][0]["marks"] == marks
+    assert store.image(ALICE, one["id"])["state"] == "returned"
+
+
 def test_annotator_preserves_human_review_evidence_but_cannot_forge_acceptance(store):
     from services.hosted.instruction_review import InstructionReviewApply, InstructionReviews
     from services.hosted.caption_export import _effective_review

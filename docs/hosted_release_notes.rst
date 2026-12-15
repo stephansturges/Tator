@@ -38,6 +38,11 @@ Annotation canvas
 Workspace and tranches
 ~~~~~~~~~~~~~~~~~~~~~~
 
+* Review: **Mark a problem** draws red numbered boxes on a submitted image;
+  each number starts a line of the feedback, and the marks go back with
+  **Return for changes**. The annotator sees them over the returned image and
+  can hide them. See :doc:`hosted_workflow`.
+* People: a blocked **Remove** looks disabled and says which open work stops it.
 * Administrators archive an image from its grid tile (**Archive**), several with
   **Archive selected**, or from the canvas. See :doc:`hosted_workflow`.
 * The image tiles of an opened tranche draw each image's boxes, as the workspace

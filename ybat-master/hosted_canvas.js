@@ -961,6 +961,7 @@
         history.replaceState(null, "", queue.url(imageId));
         $("hostedComplete").checked = record.complete; $("hostedNegative").checked = record.negative;
         if ($("hostedFeedback")) $("hostedFeedback").value = "";
+        reviewMarks.reset();
         document.querySelector(".hosted-canvas-title strong").textContent = record.filename;
         if ($("hostedStateLine")) $("hostedStateLine").textContent = `${dataset.name} · ${stateText()} · ${stateOwner()}`;
         document.querySelectorAll(".hosted-review-note").forEach((item) => item.remove());
@@ -1043,7 +1044,10 @@
         }
         if (!await save({ manual: true })) throw new Error("Save before handing over this image.");
         const body = context();
-        if (kind === "return") { body.feedback = $("hostedFeedback").value.trim(); if (!body.feedback) throw new Error("Explain what needs changing before returning the image."); }
+        if (kind === "return") {
+            body.feedback = $("hostedFeedback").value.trim(); if (!body.feedback) throw new Error("Explain what needs changing before returning the image.");
+            if (reviewMarks.drafted.length) body.marks = reviewMarks.drafted.map(({x, y, w, h}) => ({x, y, w, h}));
+        }
         if (kind === "archive") body.reason = "Archived by an administrator from the annotation canvas.";
         handoff = true; update();
         const operation = { path: `${base}/${kind}`, body };
@@ -1091,9 +1095,120 @@
         return true;
     }
     function addButton(parent, id, label, callback) { const button = node("button", label); button.type = "button"; button.id = id; button.onclick = () => run(button, callback); parent.append(button); return button; }
+    // Numbered red review marks: drawn by an administrator on a submitted
+    // image and sent with "Return for changes"; shown to the annotator over
+    // the returned image. They are guidance only and never annotations.
+    const reviewMarks = (() => {
+        const SVG = "http://www.w3.org/2000/svg";
+        let layer = null, frame = 0, visible = true, drawing = false, drag = null, painted = "";
+        const state = {drafted: [], shown: []};
+        const view = () => {
+            const canvas = $("canvas"), t = window.TatorHostedCanvas?.viewTransform?.();
+            if (!canvas || !t) return null;
+            const bounds = canvas.getBoundingClientRect();
+            const ratio = canvas.width ? bounds.width / canvas.width : 1;
+            return {bounds, toScreen: (x, y) => [((x - t.canvasX) * t.scale + t.screenX) * ratio, ((y - t.canvasY) * t.scale + t.screenY) * ratio],
+                    toImage: (cx, cy) => [((cx - bounds.left) / ratio - t.screenX) / t.scale + t.canvasX, ((cy - bounds.top) / ratio - t.screenY) / t.scale + t.canvasY]};
+        };
+        function ensureLayer() {
+            if (layer) return layer;
+            layer = document.createElementNS(SVG, "svg"); layer.id = "hostedReviewMarks"; layer.setAttribute("aria-hidden", "true");
+            layer.addEventListener("pointerdown", event => {
+                if (!drawing || event.button !== 0) return;
+                const v = view(); if (!v) return;
+                event.preventDefault(); layer.setPointerCapture(event.pointerId);
+                const [x, y] = v.toImage(event.clientX, event.clientY); drag = {x0: x, y0: y, x1: x, y1: y};
+            });
+            layer.addEventListener("pointermove", event => {
+                if (!drag) return; const v = view(); if (!v) return;
+                [drag.x1, drag.y1] = v.toImage(event.clientX, event.clientY);
+            });
+            const finish = () => {
+                if (!drag) return;
+                const x = Math.min(drag.x0, drag.x1), y = Math.min(drag.y0, drag.y1), w = Math.abs(drag.x1 - drag.x0), h = Math.abs(drag.y1 - drag.y0);
+                drag = null;
+                const t = window.TatorHostedCanvas?.viewTransform?.();
+                if (!t || w * t.scale < 6 || h * t.scale < 6 || state.drafted.length >= 50) return;
+                state.drafted.push({x, y, w, h});
+                const text = $("hostedFeedback");
+                if (text) { text.value = `${text.value.replace(/\s*$/, "")}${text.value.trim() ? "\n" : ""}${state.drafted.length}. `; text.focus(); text.setSelectionRange(text.value.length, text.value.length); }
+                sync();
+            };
+            layer.addEventListener("pointerup", finish); layer.addEventListener("pointercancel", () => { drag = null; });
+            // Zoom and pan keep working while marking.
+            layer.addEventListener("wheel", event => {
+                event.preventDefault();
+                $("canvas")?.dispatchEvent(new WheelEvent("wheel", event));
+            }, {passive: false});
+            document.body.append(layer);
+            return layer;
+        }
+        function box(group, mark, n, draft) {
+            const [x0, y0] = mark.v.toScreen(mark.x, mark.y), [x1, y1] = mark.v.toScreen(mark.x + mark.w, mark.y + mark.h);
+            const rect = document.createElementNS(SVG, "rect");
+            Object.entries({x: x0, y: y0, width: Math.max(1, x1 - x0), height: Math.max(1, y1 - y0), class: draft ? "draft" : ""}).forEach(([k, v]) => rect.setAttribute(k, v));
+            group.append(rect);
+            if (n) {
+                const tag = document.createElementNS(SVG, "g"); tag.setAttribute("transform", `translate(${x0},${Math.max(0, y0 - 22)})`);
+                const bg = document.createElementNS(SVG, "rect"); bg.setAttribute("class", "tag"); bg.setAttribute("width", String(n).length * 9 + 12); bg.setAttribute("height", 20);
+                const label = document.createElementNS(SVG, "text"); label.setAttribute("x", 6); label.setAttribute("y", 15); label.textContent = n;
+                tag.append(bg, label); group.append(tag);
+            }
+        }
+        function paint() {
+            frame = 0;
+            const marks = drawing || state.drafted.length ? state.drafted : state.shown;
+            const active = (marks.length || drag) && visible;
+            if (!layer) return;
+            layer.classList.toggle("drawing", drawing);
+            layer.style.display = active || drawing ? "" : "none";
+            if (!(active || drawing)) { painted = ""; return; }
+            const v = view(); if (!v) { schedule(); return; }
+            const t = window.TatorHostedCanvas.viewTransform();
+            const signature = JSON.stringify([t, v.bounds.left, v.bounds.top, v.bounds.width, v.bounds.height, marks, drag, visible]);
+            if (signature === painted) { schedule(); return; }
+            painted = signature;
+            Object.assign(layer.style, {left: `${v.bounds.left}px`, top: `${v.bounds.top}px`, width: `${v.bounds.width}px`, height: `${v.bounds.height}px`});
+            const group = document.createElementNS(SVG, "g");
+            if (visible) marks.forEach((mark, index) => box(group, {...mark, v}, mark.n || index + 1, false));
+            if (drag) box(group, {x: Math.min(drag.x0, drag.x1), y: Math.min(drag.y0, drag.y1), w: Math.abs(drag.x1 - drag.x0), h: Math.abs(drag.y1 - drag.y0), v}, 0, true);
+            layer.replaceChildren(group);
+            schedule();
+        }
+        // Follows zoom, pan and layout changes while marks are on screen.
+        function schedule() { if (!frame) frame = requestAnimationFrame(paint); }
+        function sync() {
+            const mode = $("hostedMarkMode"), undo = $("hostedUndoMark");
+            if (mode) { mode.setAttribute("aria-pressed", String(drawing)); mode.textContent = drawing ? "Stop marking" : "Mark a problem"; mode.classList.toggle("primary", drawing); }
+            if (undo) { undo.disabled = !state.drafted.length; undo.textContent = state.drafted.length ? `Undo mark ${state.drafted.length}` : "Undo last mark"; }
+            ensureLayer(); schedule();
+        }
+        return {
+            get drafted() { return state.drafted; },
+            get drawing() { return drawing; },
+            setDrawing(value) { drawing = Boolean(value) && boot.user.role === "admin" && record?.state === "submitted"; visible = true; sync(); },
+            undo() {
+                const n = state.drafted.length; if (!n) return;
+                state.drafted.pop();
+                const text = $("hostedFeedback");
+                if (text) text.value = text.value.replace(new RegExp(`(^|\\n)${n}\\.\\s*$`), "");
+                sync();
+            },
+            show(marks) { state.shown = marks.map(mark => ({...mark})); visible = true; sync(); },
+            setVisible(value) { visible = Boolean(value); sync(); },
+            reset() { state.drafted = []; state.shown = []; drawing = false; drag = null; sync(); },
+        };
+    })();
     function showFeedback(feedback) {
         const notes = $("hostedReviewNotes"); notes.replaceChildren();
         if (feedback) { const note = node("p", `Administrator feedback: ${feedback.feedback}`); note.className = "hosted-review-note"; notes.append(note); }
+        const marks = feedback && ["returned", "assigned"].includes(record.state) && Array.isArray(feedback.marks) ? feedback.marks : [];
+        reviewMarks.show(marks);
+        if (marks.length) {
+            const toggle = node("label"); toggle.className = "hosted-review-marks-toggle";
+            const box = node("input"); box.type = "checkbox"; box.checked = true; box.onchange = () => reviewMarks.setVisible(box.checked);
+            toggle.append(box, node("span", `Show the ${marks.length} numbered review mark${marks.length === 1 ? "" : "s"} on the image`)); notes.append(toggle);
+        }
     }
     async function refreshFeedback() {
         if (Object.prototype.hasOwnProperty.call(record, "review_feedback")) {
@@ -1169,7 +1284,13 @@
             });
         }
         if (boot.user.role === "admin" && record.state === "submitted") {
-            const feedback = node("textarea"); feedback.id = "hostedFeedback"; feedback.rows = 2; feedback.placeholder = "What needs changing?"; feedback.setAttribute("aria-label", "Feedback for the annotator"); feedbackPanel.append(feedback);
+            const markBar = node("div"); markBar.className = "hosted-review-markbar";
+            const markButton = node("button", "Mark a problem"); markButton.type = "button"; markButton.id = "hostedMarkMode";
+            markButton.title = "Drag on the image to draw a numbered red box; its number is added to the feedback. Click again to stop marking.";
+            markButton.setAttribute("aria-pressed", "false"); markButton.onclick = () => reviewMarks.setDrawing(!reviewMarks.drawing);
+            const undoMark = node("button", "Undo last mark"); undoMark.type = "button"; undoMark.id = "hostedUndoMark"; undoMark.disabled = true; undoMark.onclick = () => reviewMarks.undo();
+            markBar.append(markButton, undoMark); feedbackPanel.append(markBar);
+            const feedback = node("textarea"); feedback.id = "hostedFeedback"; feedback.rows = 4; feedback.placeholder = "What needs changing? Mark problems on the image and explain each number."; feedback.setAttribute("aria-label", "Feedback for the annotator"); feedbackPanel.append(feedback);
             addButton(feedbackPanel, "hostedReturn", "Return for changes", () => transition("return"));
         }
         const takeover = addButton(feedbackPanel, "hostedTakeover", "Take over my other editing tab", async () => { if (confirm("Stop editing in your other tab and continue here? Unsent changes there will not overwrite this tab.")) await acquire(true); });

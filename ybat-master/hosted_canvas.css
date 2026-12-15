@@ -115,3 +115,12 @@ body.hosted-canvas:not(.theme-dark) .training-help{color:var(--t-muted)}
 .hosted-diversity-compare,.hosted-diversity-objects{grid-column:1/-1;margin:0}.hosted-diversity-compare select{max-width:100%}.hosted-diversity-objects input[type=range]{width:100%}.hosted-diversity-objects small{display:block;color:var(--muted)}
 /* Annotator layout: from 1100 px the expanded panel keeps its own column, so it never covers the image; narrower tablets minimize it with the − button. */
 @media(min-width:1100px){.hosted-canvas:not(.hosted-panel-minimized) #tabLabeling .right{right:calc(348px + 16px)}}
+/* Numbered review marks: red boxes an administrator draws when returning an image. */
+#hostedReviewMarks{position:fixed;z-index:40;pointer-events:none;overflow:visible}
+#hostedReviewMarks.drawing{pointer-events:auto;cursor:crosshair}
+#hostedReviewMarks rect{fill:none;stroke:#ff3b30;stroke-width:3;vector-effect:non-scaling-stroke}
+#hostedReviewMarks rect.draft{stroke-dasharray:6 4}
+#hostedReviewMarks rect.tag{fill:#ff3b30;stroke:none}
+#hostedReviewMarks text{fill:#fff;font:700 13px/1 var(--f-ui,system-ui,sans-serif)}
+.hosted-review-markbar{display:flex;gap:.5rem;flex-wrap:wrap}
+.hosted-review-marks-toggle{display:flex;flex-direction:row;align-items:center;gap:.4rem;font-weight:400;font-size:.9rem}

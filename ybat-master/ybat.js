@@ -91964,6 +91964,8 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         freeze(value = true) { annotationSourceState.readOnly = value; syncLabelingSourceControls(); },
         // View and selection helpers for the hosted panel, keys and touch.
         fitView() { if (currentImage?.object) fitZoom(currentImage); },
+        // Image pixel <-> canvas element pixel mapping, for overlays drawn above the canvas.
+        viewTransform() { return currentImage?.object ? { scale, canvasX, canvasY, screenX, screenY } : null; },
         hasSelection() { return selectedBboxes.size > 0 || currentBbox !== null; },
         deleteSelection() {
             if (!this.hasSelection() || !hostedDeleteSelection) return false;

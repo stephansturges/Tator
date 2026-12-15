@@ -657,6 +657,16 @@
             const form = node("form", undefined, "hosted-user"), heading = node("div", undefined, "hosted-user-heading");
             heading.append(node("strong", user.display_name || user.username), node("small", `@${user.username} · ${user.role === "admin" ? "Administrator" : "Annotator"}`));
             const status = node("p", accountStatus(user), "hosted-user-status");
+            const work = user.work || {}, done = node("p", undefined, "hosted-user-work");
+            done.append(node("strong", `Accepted into datasets: ${count(work.accepted || 0, "image")}`));
+            const extra = [`${work.accepted_last_7_days || 0} in the last 7 days`];
+            if (work.last_accepted_at) extra.push(`last on ${new Date(work.last_accepted_at * 1000).toLocaleDateString()}`);
+            if (work.returned) extra.push(`${count(work.returned, "return")} for changes`);
+            done.append(document.createTextNode(` · ${extra.join(" · ")}`));
+            if ((work.by_dataset || []).length > 1 || (work.by_dataset || []).length === 1 && work.by_dataset[0].accepted) {
+                const list = node("small"); list.textContent = work.by_dataset.map(item => `${item.name}: ${item.accepted.toLocaleString()}${item.accepted_last_7_days ? ` (${item.accepted_last_7_days} this week)` : ""}`).join(" · ");
+                done.append(node("br"), list);
+            }
             const fields = node("div", undefined, "hosted-inline-fields");
             const name = node("input"); name.value = user.display_name || ""; name.maxLength = 100; name.placeholder = user.username; name.setAttribute("aria-label", `Name shown for ${user.username}`);
             const role = node("select"); role.setAttribute("aria-label", "Role");
@@ -733,7 +743,7 @@
                 actions.append(remove);
                 if (user.open_work) actions.append(node("small", `Remove is unavailable while ${user.username} has ${user.open_work} open image${user.open_work === 1 ? "" : "s"}: in Tranches, recall or move their work, or close their tranche.`));
             }
-            form.append(heading, status, fields, actions, passwordFields); $("userList").append(form);
+            form.append(heading, status, ...(user.role === "annotator" || work.accepted ? [done] : []), fields, actions, passwordFields); $("userList").append(form);
         }
     }
     async function openReturned(submission) {

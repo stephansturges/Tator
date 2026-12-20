@@ -171,6 +171,60 @@ The archive directory is not off-site. Copy archives to separate storage on
 your own schedule, and restore one into an empty directory now and then (see
 below) to prove that they work.
 
+Incremental copy on another machine
+-----------------------------------
+
+A full archive holds every image again each time, and needs that much free
+space on the server while it is written. When neither the server nor the
+machine that keeps the copy has room for two full archives, pull an
+incremental copy instead. ``tools/hosted_backup_pull.py`` runs on the other
+machine (standard library only, Python 3.9 or later, so the macOS system Python
+will do). Each run:
+
+1. runs ``python -m tools.hosted_recovery snapshot`` on the server over SSH.
+   The snapshot is a consistent database copy plus hard links to exactly the
+   files it references, taken under the same artifact lock as a backup, so it
+   costs one database copy of disk space on the server;
+2. copies only the files the machine does not have yet, as tar over SSH, and
+   checks each file's SHA-256 against its name as it arrives;
+3. copies the database gzip-compressed, checks its size and SHA-256 against the
+   snapshot's manifest, then removes the snapshot from the server;
+4. keeps the newest ``TATOR_PULL_KEEP`` snapshots and deletes files that no
+   kept snapshot needs, and writes ``status.json``.
+
+The copy (``blobs/<sha256>`` once each, ``snapshots/<name>/manifest.json`` and
+``database.sqlite3.gz``) is **not encrypted**: keep it on an encrypted disk
+such as a FileVault volume. An interrupted run keeps the files it finished; the
+next run carries on. A failed run writes the error to ``status.json`` and, on
+macOS, shows a notification.
+
+Set it up on the machine that keeps the copy:
+
+#. The machine must reach the server with ``ssh -o BatchMode=yes`` (a key, no
+   prompt). Create an existing folder for snapshots on the server, on the same
+   filesystem as the state.
+#. Copy ``deployment/hosted/backup-pull.env.example`` to
+   ``~/.config/tator/backup-pull.env`` and fill it in.
+#. Run once by hand. The first run copies everything, so it takes a while; it
+   refuses to start without room for the new files plus a margin::
+
+       python3 tools/hosted_backup_pull.py run --config ~/.config/tator/backup-pull.env
+
+#. Schedule it daily (macOS launchd; the tool copies itself into the copy's
+   ``.tool`` folder and logs to ``pull.log`` there). A Mac that was asleep at
+   that time runs it when it wakes::
+
+       python3 tools/hosted_backup_pull.py install-schedule --at 03:30 --config ~/.config/tator/backup-pull.env
+       python3 tools/hosted_backup_pull.py status --config ~/.config/tator/backup-pull.env
+
+To restore, run this from a checkout on the machine that holds the copy, or on
+a server you copied the folder to. It runs the same checks, authority reset and
+publication as an archive restore::
+
+    python -m tools.hosted_recovery restore-mirror \
+      --mirror ~/TatorBackups --snapshot tator-snapshot-YYYYMMDDTHHMMSSZ \
+      --destination /new/empty/state-root
+
 Restore into an empty destination
 ---------------------------------
 

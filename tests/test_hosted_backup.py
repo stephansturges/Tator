@@ -394,3 +394,52 @@ def test_real_age_encryption_roundtrip_and_wrong_identity(state, tmp_path, reuse
     with pytest.raises(BackupError):
         restore_encrypted_backup(damaged, tmp_path / "damaged-root", identity=identity, restore_hook=revoke, artifact_cache=state[1] if reuse else None)
     assert not (tmp_path / "damaged-root").exists()
+
+
+def test_pulled_mirror_is_incremental_prunes_and_restores(state, tmp_path, monkeypatch):
+    """Snapshot -> pull (local transport, no SSH) -> second pull copies only the
+    new blob -> pruning drops the old snapshot's blob -> restore verifies all."""
+    from services.hosted.backup import create_snapshot, restore_mirror_snapshot
+    from tools import hosted_backup_pull as pull
+
+    database, store, ref = state
+    snapshots = tmp_path / "server-snapshots"
+    snapshots.mkdir()
+    settings = pull.Settings({
+        "TATOR_PULL_HOST": "", "TATOR_PULL_REMOTE_PYTHON": "unused", "TATOR_PULL_REMOTE_RELEASE": "unused",
+        "TATOR_PULL_REMOTE_STATE": "unused", "TATOR_PULL_REMOTE_SNAPSHOTS": str(snapshots),
+        "TATOR_PULL_DIR": str(tmp_path / "mirror"), "TATOR_PULL_KEEP": "1", "TATOR_PULL_MIN_FREE_GB": "0",
+        "TATOR_PULL_NOTIFY": "0",
+    })
+    monkeypatch.setattr(pull, "take_snapshot", lambda _: str(create_snapshot(database, store, snapshots, references=references).path))
+    assert pull.run(settings) == 0
+    first = json.loads((tmp_path / "mirror" / "status.json").read_text())
+    assert first["ok"] and first["new_files"] == 1 and not list(snapshots.iterdir())
+
+    replaced = store.put_bytes(b"replacement-image-pixels")
+    with sqlite3.connect(database) as connection:
+        connection.execute("DELETE FROM media")
+        connection.execute("INSERT INTO media VALUES(?,?)", (replaced.sha256, replaced.size_bytes))
+        connection.execute("INSERT INTO receipts VALUES('operation2','v1')")
+    connection.close()
+    import time as clock
+    clock.sleep(1.1)  # snapshot names have one-second resolution
+    assert pull.run(settings) == 0
+    second = json.loads((tmp_path / "mirror" / "status.json").read_text())
+    assert second["new_files"] == 1 and second["snapshots_kept"] == 1 and second["removed_snapshots"] == [first["snapshot"]]
+    assert sorted(path.name for path in (tmp_path / "mirror" / "blobs").iterdir()) == [replaced.sha256]
+
+    restored = restore_mirror_snapshot(tmp_path / "mirror", second["snapshot"], tmp_path / "restored", restore_hook=revoke)
+    assert ArtifactStore(restored.artifacts_root).verify(replaced) == replaced
+    with sqlite3.connect(restored.database_path) as connection:
+        assert connection.execute("SELECT count(*) FROM receipts").fetchone() == (2,)
+        assert connection.execute("SELECT * FROM sessions").fetchall() == []
+    connection.close()
+
+    # A damaged blob in the mirror stops the restore and publishes nothing.
+    blob = tmp_path / "mirror" / "blobs" / replaced.sha256
+    blob.chmod(0o600)
+    blob.write_bytes(b"x" * replaced.size_bytes)
+    with pytest.raises(BackupError):
+        restore_mirror_snapshot(tmp_path / "mirror", second["snapshot"], tmp_path / "restored-again", restore_hook=revoke)
+    assert not (tmp_path / "restored-again").exists()

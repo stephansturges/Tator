@@ -260,6 +260,59 @@ def _link_pin(artifacts: ArtifactStore, reference: ArtifactRef | str, pins: Path
     return ArtifactRef(digest, size)
 
 
+def _capture(database_path: str | Path, artifacts: ArtifactStore,
+             references: Callable[[sqlite3.Connection], Iterable[object]],
+             capture_root: Path) -> tuple[Path, ArtifactRef, dict[str, ArtifactRef]]:
+    """Copy one consistent database into capture_root and hard-link its exact
+    references into capture_root/pins, under the artifact lock (see
+    create_encrypted_backup). Returns the copy, its reference and the pins."""
+    pins = capture_root / "pins"
+    pins.mkdir(mode=0o700)
+    snapshot = capture_root / "database.sqlite3"
+    pinned: dict[str, ArtifactRef] = {}
+    with artifacts.exclusive():
+        source_path = Path(database_path).absolute()
+        if source_path.is_symlink() or not source_path.is_file():
+            raise BackupError("Backup source must be an existing regular SQLite database.")
+        with contextlib.closing(sqlite3.connect(source_path.as_uri() + "?mode=ro", uri=True)) as source:
+            with contextlib.closing(sqlite3.connect(snapshot)) as captured:
+                # One step reads one consistent snapshot. A stepped copy
+                # restarts whenever another connection commits, which on a
+                # busy server can keep it (and this lock) going for ever.
+                source.backup(captured, pages=-1)
+                captured.commit()
+                captured.row_factory = sqlite3.Row
+                for value in references(captured):
+                    reference = _reference(value)
+                    digest = reference.sha256 if isinstance(reference, ArtifactRef) else validate_digest(reference)
+                    previous = pinned.get(digest)
+                    if previous is not None:
+                        if isinstance(reference, ArtifactRef) and reference != previous:
+                            raise BackupError("Conflicting artifact reference sizes.")
+                        continue
+                    pinned[digest] = _link_pin(artifacts, reference, pins)
+    with contextlib.closing(sqlite3.connect(snapshot)) as captured:
+        _integrity(captured)
+    with open_regular(snapshot) as handle:
+        os.fsync(handle.fileno())
+    fsync_directory(capture_root)
+    return snapshot, _file_ref(snapshot), pinned
+
+
+def _manifest_bytes(database: ArtifactRef, pinned: Mapping[str, ArtifactRef], metadata: Mapping | None) -> bytes:
+    manifest = {
+        "format": FORMAT, "version": FORMAT_VERSION, "created_at": time.time(),
+        "database": database.as_dict(),
+        "artifacts": [ref.as_dict() for ref in sorted(pinned.values(), key=lambda ref: ref.sha256)],
+        "metadata": dict(metadata or {}),
+    }
+    manifest_bytes = json.dumps(manifest, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    _manifest(manifest, RestoreLimits())
+    if len(manifest_bytes) > RestoreLimits().max_manifest_bytes:
+        raise BackupError("Backup manifest exceeds the supported restore limit.")
+    return manifest_bytes
+
+
 def create_encrypted_backup(
     database_path: str | Path,
     artifacts: ArtifactStore,
@@ -288,47 +341,9 @@ def create_encrypted_backup(
     capture_root: Path | None = None
     try:
         capture_root = Path(tempfile.mkdtemp(prefix="backup-", dir=artifacts.staging))
+        snapshot, database, pinned = _capture(database_path, artifacts, references, capture_root)
         pins = capture_root / "pins"
-        pins.mkdir(mode=0o700)
-        snapshot = capture_root / "database.sqlite3"
-        pinned: dict[str, ArtifactRef] = {}
-        with artifacts.exclusive():
-            source_path = Path(database_path).absolute()
-            if source_path.is_symlink() or not source_path.is_file():
-                raise BackupError("Backup source must be an existing regular SQLite database.")
-            with contextlib.closing(sqlite3.connect(source_path.as_uri() + "?mode=ro", uri=True)) as source:
-                with contextlib.closing(sqlite3.connect(snapshot)) as captured:
-                    # One step reads one consistent snapshot. A stepped copy
-                    # restarts whenever another connection commits, which on a
-                    # busy server can keep it (and this lock) going for ever.
-                    source.backup(captured, pages=-1)
-                    captured.commit()
-                    captured.row_factory = sqlite3.Row
-                    for value in references(captured):
-                        reference = _reference(value)
-                        digest = reference.sha256 if isinstance(reference, ArtifactRef) else validate_digest(reference)
-                        previous = pinned.get(digest)
-                        if previous is not None:
-                            if isinstance(reference, ArtifactRef) and reference != previous:
-                                raise BackupError("Conflicting artifact reference sizes.")
-                            continue
-                        pinned[digest] = _link_pin(artifacts, reference, pins)
-        with contextlib.closing(sqlite3.connect(snapshot)) as captured:
-            _integrity(captured)
-        with open_regular(snapshot) as handle:
-            os.fsync(handle.fileno())
-        fsync_directory(capture_root)
-        database = _file_ref(snapshot)
-        manifest = {
-            "format": FORMAT, "version": FORMAT_VERSION, "created_at": time.time(),
-            "database": database.as_dict(),
-            "artifacts": [ref.as_dict() for ref in sorted(pinned.values(), key=lambda ref: ref.sha256)],
-            "metadata": dict(metadata or {}),
-        }
-        manifest_bytes = json.dumps(manifest, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-        _manifest(manifest, RestoreLimits())
-        if len(manifest_bytes) > RestoreLimits().max_manifest_bytes:
-            raise BackupError("Backup manifest exceeds the supported restore limit.")
+        manifest_bytes = _manifest_bytes(database, pinned, metadata)
 
         def write_archive(stream: BinaryIO) -> None:
             # Fixed short member names need no extended headers. GNU's base-256
@@ -358,6 +373,71 @@ def create_encrypted_backup(
         if capture_root is not None:
             shutil.rmtree(capture_root)
             fsync_directory(artifacts.staging)
+
+
+SNAPSHOT_NAME = re.compile(r"^tator-snapshot-\d{8}T\d{6}Z$")
+
+
+@dataclass(frozen=True)
+class SnapshotResult:
+    path: Path
+    artifact_count: int
+    artifact_bytes: int
+    database_sha256: str
+    database_bytes: int
+
+
+def create_snapshot(
+    database_path: str | Path,
+    artifacts: ArtifactStore,
+    output_dir: str | Path,
+    *,
+    references: Callable[[sqlite3.Connection], Iterable[object]],
+    metadata: Mapping | None = None,
+    keep: int = 1,
+) -> SnapshotResult:
+    """Capture a plaintext snapshot for pulling over SSH to another machine.
+
+    Writes output_dir/tator-snapshot-<UTC>/ with manifest.json (the recovery
+    archive manifest), database.sqlite3 and pins/<sha256>: hard links to the
+    referenced blobs, so the snapshot costs one database copy of disk space
+    and its blobs stay readable even if GC removes them meanwhile. Nothing is
+    encrypted here: the copy travels over SSH, and a machine that pulls it
+    keeps each blob once (see tools/hosted_backup_pull.py). After success,
+    older snapshots this function named in output_dir are removed, so at most
+    ``keep`` remain. output_dir must be on the artifact store's filesystem.
+    """
+    if type(keep) is not int or keep < 1:
+        raise BackupError("keep must be at least 1.")
+    root = Path(output_dir).absolute()
+    if root.is_symlink() or not root.is_dir():
+        raise BackupError("Snapshot directory must be an existing real directory.")
+    if root.stat().st_dev != artifacts.blobs.stat().st_dev:
+        raise BackupError("Snapshot directory must be on the same filesystem as the artifact store.")
+    destination = root / time.strftime("tator-snapshot-%Y%m%dT%H%M%SZ", time.gmtime())
+    if destination.exists() or destination.is_symlink():
+        raise BackupError("A snapshot with this name already exists; try again in a second.")
+    stage = Path(tempfile.mkdtemp(prefix=".tator-snapshot-", dir=root))
+    try:
+        _, database, pinned = _capture(database_path, artifacts, references, stage)
+        manifest = stage / "manifest.json"
+        with manifest.open("xb") as output:
+            output.write(_manifest_bytes(database, pinned, metadata))
+            output.flush()
+            os.fsync(output.fileno())
+        fsync_directory(stage)
+        os.rename(stage, destination)
+        fsync_directory(root)
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+    older = sorted(path for path in root.iterdir()
+                   if SNAPSHOT_NAME.fullmatch(path.name) and path.is_dir() and not path.is_symlink())
+    for path in older[:max(len(older) - keep, 0)]:
+        if path != destination:
+            shutil.rmtree(path)
+    return SnapshotResult(destination, len(pinned), sum(ref.size_bytes for ref in pinned.values()),
+                          database.sha256, database.size_bytes)
 
 
 def _manifest(value: object, limits: RestoreLimits) -> tuple[ArtifactRef, dict[str, ArtifactRef], dict]:
@@ -405,12 +485,105 @@ def restore_encrypted_backup(
     same filesystem. Every archive member still passes through put_stream;
     cache reuse saves permanent copies, not archive authentication or hashing.
     """
+    age = age or AgeTool()
+    age.check_available()
+    archive = Path(archive_path).absolute()
+    return _restore(lambda read_archive: age.decrypt_stream(identity, archive, read_archive),
+                    destination_root, restore_hook=restore_hook, database_name=database_name,
+                    limits=limits, artifact_cache=artifact_cache)
+
+
+MIRROR_BLOBS = "blobs"
+MIRROR_SNAPSHOTS = "snapshots"
+MIRROR_DATABASE = "database.sqlite3.gz"
+
+
+def restore_mirror_snapshot(
+    mirror_root: str | Path,
+    snapshot: str,
+    destination_root: str | Path,
+    *,
+    restore_hook: Callable[[sqlite3.Connection, dict], None],
+    database_name: str = "hosted.sqlite3",
+    limits: RestoreLimits | None = None,
+    artifact_cache: ArtifactStore | None = None,
+) -> RestoreResult:
+    """Restore one snapshot of a pulled mirror (tools/hosted_backup_pull.py).
+
+    The mirror holds blobs/<sha256> once each and snapshots/<name>/ with
+    manifest.json and database.sqlite3.gz. Its files are streamed as the same
+    tar an archive holds, through the same verification, hook and publication
+    as restore_encrypted_backup: every blob and the database are hashed again.
+    """
+    import gzip
+    import threading
+
+    root = Path(mirror_root).absolute()
+    if not SNAPSHOT_NAME.fullmatch(snapshot or ""):
+        raise BackupError("Name a snapshot such as tator-snapshot-20260101T030000Z.")
+    folder = root / MIRROR_SNAPSHOTS / snapshot
+    try:
+        manifest_bytes = (folder / "manifest.json").read_bytes()
+        database, refs, _ = _manifest(json.loads(manifest_bytes), limits or RestoreLimits())
+    except (OSError, ValueError) as error:
+        raise BackupError(f"Snapshot {snapshot} is missing or unreadable in the mirror.") from error
+
+    def source(read_archive: Callable[[BinaryIO], None]) -> None:
+        read_fd, write_fd = os.pipe()
+        failure: list[BaseException] = []
+
+        def write() -> None:
+            try:
+                with os.fdopen(write_fd, "wb") as output, \
+                        tarfile.open(fileobj=output, mode="w|", format=tarfile.GNU_FORMAT) as archive:
+                    info = tarfile.TarInfo("manifest.json")
+                    info.size, info.mode = len(manifest_bytes), 0o600
+                    archive.addfile(info, io.BytesIO(manifest_bytes))
+                    info = tarfile.TarInfo("database.sqlite3")
+                    info.size, info.mode = database.size_bytes, 0o600
+                    with gzip.open(folder / MIRROR_DATABASE, "rb") as stream:
+                        archive.addfile(info, stream)
+                    for digest, ref in refs.items():
+                        _tar_file(archive, f"artifacts/{digest}", root / MIRROR_BLOBS / digest, ref.size_bytes)
+            except BaseException as error:  # reported after the reader stops
+                failure.append(error)
+
+        writer = threading.Thread(target=write, name="mirror-restore-tar", daemon=True)
+        writer.start()
+
+        def writer_failure() -> None:
+            writer.join()
+            # A broken pipe only means the reader stopped first; its own error wins.
+            if failure and not isinstance(failure[0], BrokenPipeError):
+                raise BackupError(f"Mirror snapshot could not be read: {failure[0]}") from failure[0]
+
+        try:
+            with os.fdopen(read_fd, "rb") as stream:
+                read_archive(stream)
+                while stream.read(CHUNK_SIZE):
+                    pass
+        except BaseException:
+            writer_failure()  # a missing or damaged mirror file explains a truncated stream
+            raise
+        writer_failure()
+
+    return _restore(source, destination_root, restore_hook=restore_hook, database_name=database_name,
+                    limits=limits, artifact_cache=artifact_cache)
+
+
+def _restore(
+    source: Callable[[Callable[[BinaryIO], None]], None],
+    destination_root: str | Path,
+    *,
+    restore_hook: Callable[[sqlite3.Connection, dict], None],
+    database_name: str,
+    limits: RestoreLimits | None,
+    artifact_cache: ArtifactStore | None,
+) -> RestoreResult:
     if not callable(restore_hook):
         raise BackupError("A restore authority-revocation hook is required.")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", database_name) or database_name == "artifacts":
         raise BackupError("Database name must be a simple filename.")
-    age = age or AgeTool()
-    age.check_available()
     limits = limits or RestoreLimits()
     destination = Path(destination_root).absolute()
     if not destination.parent.is_dir() or destination.parent.is_symlink():
@@ -479,7 +652,7 @@ def restore_encrypted_backup(
                 if seen != set(expected):
                     raise BackupError("Recovery archive is missing referenced files.")
 
-        age.decrypt_stream(identity, Path(archive_path).absolute(), read_archive)
+        source(read_archive)
         database_path = stage / database_name
         with contextlib.closing(sqlite3.connect(database_path)) as connection:
             connection.execute("PRAGMA foreign_keys=ON")

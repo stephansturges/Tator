@@ -15,7 +15,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from services.hosted.artifacts import ArtifactStore
-from services.hosted.backup import AgeTool, create_encrypted_backup, restore_encrypted_backup
+from services.hosted.backup import (
+    AgeTool, create_encrypted_backup, create_snapshot, restore_encrypted_backup, restore_mirror_snapshot,
+)
 
 
 def callback(value: str):
@@ -68,6 +70,18 @@ def main(argv: list[str] | None = None) -> int:
     backup.add_argument("--keep", type=int, help="With --output-dir: after a successful backup keep only this many newest tator-hosted-*.age archives there")
     backup.add_argument("--recipient", required=True, help="Public age recipient; keep private identity separately on the Mac")
     backup.add_argument("--references", default="services.hosted.operations:recovery_artifact_references", help="Trusted operator override of the standard hosted artifact enumerator (module:function)")
+    snapshot = commands.add_parser("snapshot", help="Capture a plaintext snapshot (database copy plus hard-linked blobs) for another machine to pull over SSH")
+    snapshot.add_argument("--database", type=Path, required=True)
+    snapshot.add_argument("--artifacts", type=Path, required=True)
+    snapshot.add_argument("--output-dir", type=Path, required=True, help="Existing directory on the artifact store's filesystem")
+    snapshot.add_argument("--keep", type=int, default=1, help="Snapshots kept in --output-dir after this one succeeds (default 1)")
+    snapshot.add_argument("--references", default="services.hosted.operations:recovery_artifact_references", help="Trusted operator override of the standard hosted artifact enumerator (module:function)")
+    mirror = commands.add_parser("restore-mirror", help="Restore one snapshot of a pulled mirror into an absent or empty root")
+    mirror.add_argument("--mirror", type=Path, required=True, help="Folder kept by tools/hosted_backup_pull.py")
+    mirror.add_argument("--snapshot", required=True, help="Snapshot name, such as tator-snapshot-20260101T030000Z")
+    mirror.add_argument("--destination", type=Path, required=True)
+    mirror.add_argument("--database-name", default="hosted.sqlite3")
+    mirror.add_argument("--restore-hook", default="services.hosted.operations:prepare_restored_database", help="Trusted operator override of hosted schema validation and authority reset (module:function)")
     restore = commands.add_parser("restore", help="Restore into an absent or empty root while the destination server is stopped")
     restore.add_argument("--archive", type=Path, required=True)
     restore.add_argument("--destination", type=Path, required=True)
@@ -91,6 +105,16 @@ def main(argv: list[str] | None = None) -> int:
             ))
             if args.keep is not None:
                 result["removed_older_archives"] = prune_scheduled(args.output_dir, args.keep, output.absolute())
+        elif args.command == "snapshot":
+            result = dataclasses.asdict(create_snapshot(
+                args.database, ArtifactStore(args.artifacts), args.output_dir,
+                references=callback(args.references), keep=args.keep,
+            ))
+        elif args.command == "restore-mirror":
+            result = dataclasses.asdict(restore_mirror_snapshot(
+                args.mirror, args.snapshot, args.destination,
+                restore_hook=callback(args.restore_hook), database_name=args.database_name,
+            ))
         else:
             artifact_cache = None
             if args.reuse_artifacts is not None:

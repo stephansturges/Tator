@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import re
 import secrets
 import time
@@ -67,6 +68,8 @@ class AuthService:
         self.session_seconds = session_seconds
         self.hasher = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1)
         self._dummy_hash = self.hasher.hash(secrets.token_urlsafe(32))
+        # (initial version, submitted version) -> box work. Versions never change.
+        self._box_work_cache: dict[tuple[str, str], tuple[int, int, int, int]] = {}
         with store.transaction() as db:
             # Execute individually: executescript would implicitly commit an
             # existing transaction and defeat last-admin/bootstrap locking.
@@ -209,6 +212,26 @@ class AuthService:
                 entry["accepted"] += row["n"]
                 entry["last_accepted_at"] = max(entry["last_accepted_at"] or 0, row["last"])
                 entry["by_dataset"].append({"dataset_id": row["dataset_id"], "name": row["name"], "accepted": row["n"]})
+            # Boxes: from each accepted image's latest approved submission,
+            # compared with what the person was handed (the assignment's
+            # starting version, which may hold pre-labels).
+            latest: dict[tuple[str, str], tuple[str, str, str | None]] = {}
+            for row in db.execute(f"""SELECT s.actor_id AS who, r.image_id, i.dataset_id, s.version_id, m.initial_version
+                    {window} JOIN hosted_images i ON i.id=r.image_id
+                    LEFT JOIN hosted_assignment_members m ON m.assignment_id=s.assignment_id AND m.image_id=s.image_id
+                    WHERE r.action='approved' AND r.created_at >= COALESCE(z.since, 0) ORDER BY r.created_at"""):
+                latest[(row["who"], row["image_id"])] = (row["dataset_id"], row["version_id"], row["initial_version"])
+            boxes = self._box_work(db, [(initial, version) for _, version, initial in latest.values()])
+            for (who, _), (dataset_id, version, initial) in latest.items():
+                entry = accepted.get(who)
+                if entry is None:
+                    continue
+                total, drawn, edited, removed = boxes[(initial or "", version)]
+                for key, value in (("boxes", total), ("boxes_drawn", drawn), ("boxes_edited", edited), ("boxes_removed", removed)):
+                    entry[key] = entry.get(key, 0) + value
+                for item in entry["by_dataset"]:
+                    if item["dataset_id"] == dataset_id:
+                        item["boxes"] = item.get("boxes", 0) + total
             returned = dict(db.execute(f"""SELECT s.actor_id, COUNT(*) {window}
                     WHERE r.action='returned' AND r.created_at >= COALESCE(z.since, 0) GROUP BY s.actor_id""").fetchall())
             users = []
@@ -221,6 +244,32 @@ class AuthService:
                                    "returned": returned.get(row["id"], 0), "counted_since": since.get(row["id"])})
                 users.append(value)
             return users
+
+    def _box_work(self, db, pairs: list[tuple[str | None, str]]) -> dict[tuple[str, str], tuple[int, int, int, int]]:
+        """Boxes in each submitted version, and how many of them the person
+        drew (new), edited (moved, resized or reclassed) or removed, compared
+        with the starting version. Matching is by object id."""
+        wanted = {(initial or "", version) for initial, version in pairs}
+        missing = [pair for pair in wanted if pair not in self._box_work_cache]
+        ids = sorted({value for pair in missing for value in pair if value})
+        objects: dict[str, list] = {}
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            for row in db.execute(f"SELECT id, annotations_json FROM hosted_annotation_versions WHERE id IN ({','.join('?' * len(chunk))})", chunk):
+                try:
+                    value = json.loads(row["annotations_json"]).get("objects") or []
+                except (ValueError, AttributeError):
+                    value = []
+                objects[row["id"]] = [item for item in value if isinstance(item, dict)]
+        shape = lambda item: (item.get("class_id"), json.dumps(item.get("bbox")), json.dumps(item.get("polygon")))
+        for initial, version in missing:
+            before = {item.get("id"): shape(item) for item in objects.get(initial, [])}
+            after = objects.get(version, [])
+            drawn = sum(1 for item in after if item.get("id") not in before)
+            edited = sum(1 for item in after if item.get("id") in before and before[item.get("id")] != shape(item))
+            removed = len(before.keys() - {item.get("id") for item in after})
+            self._box_work_cache[(initial, version)] = (len(after), drawn, edited, removed)
+        return {pair: self._box_work_cache[pair] for pair in wanted}
 
     def reset_work_count(self, actor: Actor, user_id: str) -> dict:
         """Start this person's accepted-image count again from now.

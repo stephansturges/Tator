@@ -670,8 +670,15 @@
                 action(resetCount, async () => { await api(`${path}/work-count/reset`, { method: "POST", body: {} }); await afterCommit(`${label}'s count starts again from zero.`, refreshUsers); });
             };
             done.append(resetCount);
+            if (work.accepted) {
+                const boxes = node("span", undefined, "hosted-user-boxes");
+                boxes.append(node("strong", `Boxes: ${count(work.boxes || 0, "box", "boxes")} in accepted images`));
+                boxes.append(document.createTextNode(` · ${(work.boxes_drawn || 0).toLocaleString()} drawn · ${(work.boxes_edited || 0).toLocaleString()} edited · ${(work.boxes_removed || 0).toLocaleString()} removed`));
+                boxes.title = "Drawn, edited and removed compare what they submitted with what they were given, such as pre-labels.";
+                done.append(node("br"), boxes);
+            }
             if ((work.by_dataset || []).length > 1 || (work.by_dataset || []).length === 1 && work.by_dataset[0].accepted) {
-                const list = node("small"); list.textContent = work.by_dataset.map(item => `${item.name}: ${item.accepted.toLocaleString()}`).join(" · ");
+                const list = node("small"); list.textContent = work.by_dataset.map(item => `${item.name}: ${count(item.accepted, "image")}, ${count(item.boxes || 0, "box", "boxes")}`).join(" · ");
                 done.append(node("br"), list);
             }
             const fields = node("div", undefined, "hosted-inline-fields");

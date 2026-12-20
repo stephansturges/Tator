@@ -328,7 +328,11 @@ existing sessions while preserving assignments and saved work.
 Each annotator's row also shows **Accepted into datasets**: how many images an
 administrator approved from their submissions (each image counted once), the
 date of the last one, how often their work was returned for changes, and the
-count per dataset. It counts all time until **Reset count**, which starts it
+count per dataset. **Boxes** counts the boxes in those accepted images, taken
+from the person's last approved submission of each, and splits their work
+into boxes drawn (new), edited (moved, resized or given another class) and
+removed, compared with what the image held when it was assigned, such as
+pre-labels. Both counts run all time until **Reset count**, which starts them
 again from zero at that moment; reviews and history are kept.
 
 After ten wrong passwords for one username, signing in is paused for 15

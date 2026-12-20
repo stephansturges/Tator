@@ -658,7 +658,7 @@
             heading.append(node("strong", user.display_name || user.username), node("small", `@${user.username} · ${user.role === "admin" ? "Administrator" : "Annotator"}`));
             const status = node("p", accountStatus(user), "hosted-user-status");
             const work = user.work || {}, done = node("p", undefined, "hosted-user-work");
-            done.append(node("strong", `Accepted into datasets: ${count(work.accepted || 0, "image")}`));
+            done.append(node("strong", `Accepted into datasets: ${count(work.accepted || 0, "image")} · ${count(work.boxes || 0, "box", "boxes")}`));
             const extra = [work.counted_since ? `since the reset on ${new Date(work.counted_since * 1000).toLocaleString()}` : "all time"];
             if (work.last_accepted_at) extra.push(`last on ${new Date(work.last_accepted_at * 1000).toLocaleDateString()}`);
             if (work.returned) extra.push(`${count(work.returned, "return")} for changes`);
@@ -666,14 +666,13 @@
             const resetCount = node("button", "Reset count"); resetCount.type = "button";
             resetCount.title = "Start this count again from zero. Reviews and history are kept.";
             resetCount.onclick = () => {
-                if (!window.confirm(`Reset ${label}'s accepted-image count to zero? It counts again from now. Their reviews and history are kept.`)) return;
+                if (!window.confirm(`Reset ${label}'s image and box counts to zero? It counts again from now. Their reviews and history are kept.`)) return;
                 action(resetCount, async () => { await api(`${path}/work-count/reset`, { method: "POST", body: {} }); await afterCommit(`${label}'s count starts again from zero.`, refreshUsers); });
             };
             done.append(resetCount);
             if (work.accepted) {
                 const boxes = node("span", undefined, "hosted-user-boxes");
-                boxes.append(node("strong", `Boxes: ${count(work.boxes || 0, "box", "boxes")} in accepted images`));
-                boxes.append(document.createTextNode(` · ${(work.boxes_drawn || 0).toLocaleString()} drawn · ${(work.boxes_edited || 0).toLocaleString()} edited · ${(work.boxes_removed || 0).toLocaleString()} removed`));
+                boxes.textContent = `Their boxes: ${(work.boxes_drawn || 0).toLocaleString()} drawn · ${(work.boxes_edited || 0).toLocaleString()} edited · ${(work.boxes_removed || 0).toLocaleString()} removed`;
                 boxes.title = "Drawn, edited and removed compare what they submitted with what they were given, such as pre-labels.";
                 done.append(node("br"), boxes);
             }

@@ -89656,9 +89656,9 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 group: "Images",
                 label: "Previous image",
                 description: "Switch to the previous image.",
-                // In the hosted canvas Tab moves keyboard focus, so the panel
-                // and lists stay reachable without a mouse.
-                defaultBindings: hostedMode ? [makeBinding("ArrowLeft", "ArrowLeft")] : [makeBinding("Tab", "Tab"), makeBinding("ArrowLeft", "ArrowLeft")],
+                // Tab goes back an image everywhere, the hosted canvas
+                // included; Shift+Tab still moves keyboard focus.
+                defaultBindings: [makeBinding("Tab", "Tab"), makeBinding("ArrowLeft", "ArrowLeft")],
                 run: () => navigateImage(-1),
             },
             {
@@ -90779,7 +90779,17 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 return true;
             }
             if ((action.id === "image_next" || action.id === "image_previous") && isFocusedControlTarget(event.target)) {
-                return false;
+                // Tab does nothing useful on a panel button, so it still goes back
+                // an image there; only an open dialog keeps it for its controls.
+                if (!(action.id === "image_previous" && event.key === "Tab" && !isTextEditingTarget(event.target)
+                    && !(event.target instanceof Element && event.target.closest("dialog, [role=dialog], .modal")))) {
+                    return false;
+                }
+                if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+                    document.activeElement.blur();  // so Space next opens the next image, not this button
+                }
+                lastPointerDownTarget = null;
+                return true;
             }
             return !isTextEditingTarget(event.target);
         }

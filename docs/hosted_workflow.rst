@@ -410,9 +410,9 @@ first class has no key and the second to tenth use 2-9 and 0. Keys set in
 **Customize keyboard shortcuts** take precedence. Without a selected box, the
 class applies to the next box. Space and → open the next image
 and ← the previous one, only when focus is not on a button, checkbox, link,
-menu, the annotation panel or a dialog. In the hosted canvas Tab is not an
-image key: it moves between buttons and fields, so every control can be reached
-from the keyboard (Tab stays a previous-image key in the workbench).
+menu, the annotation panel or a dialog. Tab also opens the previous image, even
+after clicking a panel button (not while typing in a field or inside a dialog);
+Shift+Tab moves between buttons and fields.
 
 The top row of the annotation panel holds **Undo**, **Redo**, **Delete box** and
 **Help & keys**. Undo and redo cover the open image's boxes and polygons (each

@@ -1427,7 +1427,7 @@
             ["Polygons", "Press P or use Draw polygons, click each corner, and double-click to close the shape."],
             ["Zoom and pan", `Mouse wheel or pinch zooms; Shift + wheel, right-drag or two fingers pan. ${keyName("0")} fits the image again.`],
             ["Save", `Changes save automatically every few seconds; ${keyName("S")} or Save now saves at once.`],
-            ["Other images", "→ or Space opens the next image and ← the previous one without handing anything over, or click a name in the image list. Tab moves between buttons and fields."],
+            ["Other images", "→ or Space opens the next image and ← or Tab the previous one without handing anything over, or click a name in the image list. Shift+Tab moves between buttons and fields."],
             ["Choose a class", "Press the class's number key, shown beside its name under Classes, or step through the list with E and R. With a box selected, the key changes that box's class."],
             ["Finish an image", `Tick Annotations checked (C) or No objects to label, then ${finish} (${keyName("Enter")}).`],
         ]) { const item = node("li"); item.append(node("strong", `${what}: `), document.createTextNode(how)); basics.append(item); }

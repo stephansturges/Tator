@@ -17,6 +17,7 @@
     let key = `tator.hosted.draft:${boot.instance_id}:${boot.user.user_id}:${imageId}`;
     let record, dataset, editable = false, ready = false, pending = null, saving = null, lastSaved = "", busy = false, handoff = false, recoveryRequired = false, toolState = null, retentionCommand = null;
     let rejected = null, storageFailed = false, ownLeaseConflict = false;
+    let unsavedSince = null, unsavedImage = null; // See trackUnsaved.
     let queue = null, tranche = boot.tranche || null;
     let scopeLeft = Boolean(boot.scope_left), originScope = boot.requested_scope || boot.scope;
     const sameScope = (a, b) => a?.dataset_id === b?.dataset_id && (a?.tranche_id || null) === (b?.tranche_id || null) && a?.queue === b?.queue;
@@ -1400,6 +1401,7 @@
         const trancheTitle = node("strong"); trancheTitle.id = "hostedTrancheTitle"; title.append(trancheTitle);
         const statusPanel = node("div"); statusPanel.className = "hosted-canvas-status";
         const state = node("span", "Loading…"); state.id = "hostedSaveState"; state.setAttribute("role", "status"); statusPanel.append(state);
+        window.TatorHostedHealth?.mount(statusPanel, { local: unsavedHealth, editing: true, before: state });
         const content = node("div"); content.id = "hostedWorkflowControls";
         // Minimized is a small pill. The choice survives Submit & next, which
         // loads a new page, for the rest of this browser tab.
@@ -1949,10 +1951,27 @@
         if (document.hidden) pauseMediaPrefetch();
         else scheduleMediaPrefetch();
     });
+    // How long the open image has had changes the server does not have, for
+    // the health indicator (hosted_health.js).
+    function trackUnsaved() {
+        if (unsavedImage !== imageId) { unsavedImage = imageId; unsavedSince = null; }
+        let dirty = Boolean(pending);
+        try { dirty ||= JSON.stringify(draft()) !== lastSaved; } catch (_) { dirty = true; }
+        unsavedSince = dirty ? (unsavedSince ?? Date.now()) : null;
+    }
+    function unsavedHealth() {
+        if (!unsavedSince || unsavedImage !== imageId) return null;
+        const reason = pixelToolRunning() ? "An assistance tool is still running on this image, and autosave waits for it."
+            : rejected ? `The server refused the last save: ${rejected.message}`
+            : !editable ? "Editing this image is disconnected; use Reconnect editing."
+            : saving ? "A save is on its way to the server." : null;
+        return { unsavedSince, reason };
+    }
     setInterval(() => {
         if (editable && ready && !busy && !handoff) {
             // Tool results arrive without a click or key: record them as their own undo step.
             noteEdit();
+            trackUnsaved();
             // A W batch, or a SAM/detector request in flight, saves once it finishes (see toolFetch).
             if (pixelToolRunning()) return;
             if (saving && pending) { try { journal({ pending, latest: draft() }); } catch (error) { report(error); } }

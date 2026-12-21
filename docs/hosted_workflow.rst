@@ -362,6 +362,11 @@ First day: annotator
 3. Draw or correct annotations, edit captions, and use available assistance as
    needed. Changes save automatically; **Save now** requests an immediate save.
    Check the save status before handing work over or closing the tab.
+   The server health pill above it is green when the server is answering and
+   everything has reached it. Amber means assistance tools or the server need
+   attention, or changes have waited 20 seconds. Red means work is at risk: the
+   server is not answering or nothing has saved for a minute. Keep the tab open
+   then, because unsaved edits stay in it. Click the pill for the reason.
 4. Inspect the complete image. Select **Annotations checked** for finished labels,
    or **No objects to label** for a reviewed negative image with no objects.
    An empty annotation alone is not a reviewed negative example. Drawing a box

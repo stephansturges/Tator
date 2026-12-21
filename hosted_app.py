@@ -32,6 +32,7 @@ from starlette.concurrency import run_in_threadpool
 from services.hosted.artifacts import ArtifactError, ArtifactStore
 from services.hosted.auth import AuthService
 from services.hosted.errors import DomainError
+from services.hosted import gpu_health
 from services.hosted.maintenance import Maintenance
 from services.hosted.store import HostedStore
 from services.hosted.operations_api import install_operations_api
@@ -418,13 +419,20 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         disk = maintenance.disk()
         status = "unavailable" if database != "ok" else "ok" if disk["state"] == "ok" else "degraded"
         body = {"status": status, "mode": "hosted"}
-        is_admin = False
+        identity = None
         if request.cookies.get(COOKIE) and database == "ok":
             try:
-                is_admin = actor(request).role == "admin"
+                identity = actor(request)
             except (DomainError, sqlite3.Error):
-                is_admin = False
-        if is_admin:
+                identity = None
+        if identity is not None:
+            # Every signed-in page shows these as its server health indicator.
+            tools = getattr(app.state, "tools", None)
+            runtime = getattr(tools, "_runtime", None)
+            workers = runtime.snapshot() if runtime is not None else {"phase": "not started"}
+            gpu = gpu_health.headroom(owner["pid"] for owner in workers.get("owners", ()) if owner.get("pid"))
+            body["checks"] = health_checks(disk, gpu, workers)
+        if identity is not None and identity.role == "admin":
             wal = Path(str(store.path) + "-wal")
             body["database"] = {"state": database, "size_bytes": store.path.stat().st_size,
                                 "wal_bytes": wal.stat().st_size if wal.exists() else 0}
@@ -432,10 +440,32 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
             last = maintenance.last_run
             body["maintenance"] = {"last_run_at": last.get("at"), "seconds": last.get("total_seconds"),
                                    "errors": last.get("errors", {})} if last else {"last_run_at": None}
-            tools = getattr(app.state, "tools", None)
-            runtime = getattr(tools, "_runtime", None)
-            body["workers"] = runtime.snapshot() if runtime is not None else {"phase": "not started"}
+            body["workers"] = workers
+            body["gpu"] = gpu
         return JSONResponse(body, status_code=503 if database != "ok" else 200)
+
+    def health_checks(disk, gpu, workers):
+        gib = 1024 ** 3
+        checks = {"database": {"state": "ok"}}
+        checks["disk"] = {"state": "ok"} if disk["state"] == "ok" else {"state": "warning", "detail": (
+            f"The server's disk is nearly full ({disk['free_bytes'] / gib:.1f} GB free). Saving still works; "
+            + ("uploads and server jobs are paused." if disk["state"] == "critical" else "an administrator should free space."))}
+        memory = gpu_health.available_memory_bytes()
+        checks["memory"] = {"state": "ok"} if memory is None or memory >= gib else {"state": "warning", "detail":
+            f"The server is nearly out of memory ({memory / gib:.1f} GB free), so it may be slow or stop answering."}
+        failed = sorted({owner["error"] for owner in workers.get("owners", ()) if owner.get("error")})
+        if workers.get("phase") == "failed":
+            checks["assist"] = {"state": "warning", "detail": "The assistance tools stopped. An administrator needs to restart the server."}
+        elif gpu and gpu["state"] == "starved":
+            checks["assist"] = {"state": "warning", "detail": (
+                f"Another program is using the GPU: {gpu['available_mib'] / 1024:.1f} GB of {gpu['total_mib'] / 1024:.0f} GB is left "
+                f"and SAM and the detectors need about {gpu['minimum_mib'] / 1024:.0f} GB. Assisted tools and preloads fail, "
+                "and autosave waits while one is running.")}
+        elif failed:
+            checks["assist"] = {"state": "warning", "detail": "An assistance model failed on its last attempt; it restarts with the next request."}
+        else:
+            checks["assist"] = {"state": "ok"}
+        return checks
 
     @app.post("/api/hosted/login")
     def login(body: Credentials, request: Request):
@@ -939,11 +969,11 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         html = re.sub(r'<script src="plotly-[^"\n]+"></script>', '', html, count=1)
         # The legacy pruning panel is hidden here; /pruning loads its own copy.
         html = re.sub(r'<script src="dataset_pruning\.js[^"\n]*"></script>', '', html, count=1)
-        html = html.replace('<script src="canvas.min.js', '<script>window.TatorHostedBoot=' + bootstrap + ';</script>\n<script src="/hosted_media_prefetch.js"></script>\n<script src="/hosted_queue.js"></script>\n<script src="/hosted_canvas.js"></script>\n<script src="/hosted_tools_ui.js"></script>\n<script src="canvas.min.js', 1)
+        html = html.replace('<script src="canvas.min.js', '<script>window.TatorHostedBoot=' + bootstrap + ';</script>\n<script src="/hosted_media_prefetch.js"></script>\n<script src="/hosted_queue.js"></script>\n<script src="/hosted_health.js"></script>\n<script src="/hosted_canvas.js"></script>\n<script src="/hosted_tools_ui.js"></script>\n<script src="canvas.min.js', 1)
         # Hide the unmanaged legacy tabs before first paint, then render the
         # role-aware navigation to hosted, snapshot-bound destinations.
         html = html.replace("<body>", '<body class="hosted-canvas">', 1)
-        return html.replace("</head>", '<link rel="stylesheet" href="/hosted_canvas.css"><link rel="stylesheet" href="/hosted_admin_nav.css"><script src="/hosted_admin_nav.js" defer></script><script src="/hosted_caption_ui.js" defer></script><script src="/hosted_caption_review.js" defer></script><script src="/hosted_paid_batches_ui.js" defer></script><script src="/hosted_import_conflicts_ui.js" defer></script><script src="/hosted_history_ui.js" defer></script><script src="/hosted_instruction_review.js" defer></script></head>', 1)
+        return html.replace("</head>", '<link rel="stylesheet" href="/hosted_canvas.css"><link rel="stylesheet" href="/hosted_health.css"><link rel="stylesheet" href="/hosted_admin_nav.css"><script src="/hosted_admin_nav.js" defer></script><script src="/hosted_caption_ui.js" defer></script><script src="/hosted_caption_review.js" defer></script><script src="/hosted_paid_batches_ui.js" defer></script><script src="/hosted_import_conflicts_ui.js" defer></script><script src="/hosted_history_ui.js" defer></script><script src="/hosted_instruction_review.js" defer></script></head>', 1)
 
     @app.api_route("/fonts/{font_name}", methods=["GET", "HEAD"])
     def font(font_name: str, request: Request):

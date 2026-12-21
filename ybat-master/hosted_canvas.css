@@ -14,8 +14,8 @@ body.hosted-canvas{display:flex;flex-direction:column;height:100vh;height:100dvh
 /* Minimized: a small pill with the save state and the expand button. */
 .hosted-canvas-panel.is-minimized{width:auto;max-width:min(320px,calc(100vw - 32px));flex-direction:row-reverse;align-items:center;gap:8px;padding:5px 6px 5px 12px;border-radius:999px}
 .hosted-canvas-panel.is-minimized :is(.hosted-canvas-title,#hostedBack,#themeToggleButton){display:none!important}
-.hosted-canvas-panel.is-minimized .hosted-canvas-status{display:block;min-width:0;flex:1 1 auto;overflow:hidden}
-.hosted-canvas-panel.is-minimized .hosted-canvas-status>:not(#hostedSaveState){display:none}
+.hosted-canvas-panel.is-minimized .hosted-canvas-status{display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;overflow:hidden}
+.hosted-canvas-panel.is-minimized .hosted-canvas-status>:not(#hostedSaveState,.hosted-health){display:none}
 .hosted-canvas-panel.is-minimized #hostedSaveState{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .hosted-canvas-panel.is-minimized #hostedPanelToggle{width:28px;height:28px;font-size:18px;border-radius:999px}
 /* Annotation is not offered on phones; tablets from 768 px keep the canvas. */

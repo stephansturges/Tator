@@ -367,9 +367,27 @@ not_committed``, so the browser keeps the unsaved work. A busy database answers
 
 **Health.** ``GET /health`` costs one database read and a cached disk check.
 Anyone gets ``{"status": "ok" | "degraded" | "unavailable", "mode": "hosted"}``
-(HTTP 503 when the database cannot be read). A signed-in administrator also
-gets database and WAL size, free disk and reserve, the last maintenance run
-and the model worker runtime state.
+(HTTP 503 when the database cannot be read). Any signed-in user also gets
+``checks``: ``database``, ``disk``, ``memory`` (warning below 1 GB of free
+RAM) and ``assist``, each ``ok`` or ``warning`` with a plain-language
+``detail``. ``assist`` warns when the model workers' last attempt failed, or
+when other programs leave less than ``TATOR_HOSTED_GPU_MIN_FREE_MB`` (default
+6144) free on every GPU the service can see; its own workers count as free.
+GPU memory is read with ``nvidia-smi`` every 15 seconds at most, and a host
+without it reports nothing. A signed-in administrator also gets database and
+WAL size, free disk and reserve, the last maintenance run, the model worker
+runtime state and the GPU figures.
+
+**Health indicator.** Every signed-in page polls ``/health`` every 10 seconds
+(every 3 seconds while it gets no answer) and shows a pill: in the workspace
+header, and above the save state in the annotation panel. Click it for the
+details. It is green when all is well. It turns amber for an assist, memory or disk warning,
+an answer slower than 3 seconds, or an open image with changes that have not
+reached the server for 20 seconds (with the reason, for example an
+assistance tool still running, since autosave waits for it). It turns red
+when the device is offline, two checks in a row get no answer or a 503, or
+changes have not been saved for a minute. When the annotation panel is
+minimized it shows only the dot, unless the state is red.
 
 **Concurrency.** The service is one Uvicorn process. Database connections are
 reused per thread, and writers of that process queue on an in-process lock

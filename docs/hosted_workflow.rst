@@ -372,6 +372,12 @@ First day: annotator
    image without boxes needs **No objects to label**. If the server still refuses
    the handoff, the message says why and editing continues on your saved work;
    reopening the image does not retry the refused submission.
+   Moving on with Space or → hands nothing over, but for three seconds a note at
+   the top right asks **Submit previous image?**. **Yes** ticks that image
+   **Annotations checked** (an image without boxes **No objects to label**) and
+   submits it, while you carry on with the next image. If you do nothing, the note
+   fades and the image stays with you. ← and Tab never offer it. An image with
+   boxes that is also ticked **No objects to label** is not offered.
 6. Follow **Submitted work · all datasets** in the workspace. A returned image
    reappears in its tranche with feedback. Its boxes are kept, but **Annotations
    checked** (or **No objects to label**) is cleared. Correct it, check it again

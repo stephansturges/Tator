@@ -128,3 +128,13 @@ body.hosted-canvas:not(.theme-dark) .training-help{color:var(--t-muted)}
 #hostedMarkingBanner[hidden]{display:none}
 #hostedMarkHint{flex-basis:100%;color:var(--t-muted)}
 .hosted-review-note strong{display:block;margin-bottom:4px}.hosted-review-note p{margin:0;white-space:pre-wrap}
+#hostedSubmitOffers{position:fixed;top:calc(var(--hosted-nav-height,0px) + 12px);right:max(16px,env(safe-area-inset-right));z-index:1050;display:flex;flex-direction:column;align-items:flex-end;gap:8px;pointer-events:none}
+.hosted-submit-offer{pointer-events:auto;display:grid;grid-template-columns:auto auto;align-items:center;gap:4px 12px;max-width:360px;padding:10px 12px;border:1px solid var(--border-color,var(--t-line-strong));border-radius:2px;background:var(--panel-bg,#142331);color:var(--text-color,#f1f5f9);box-shadow:0 8px 32px var(--t-shadow,#0005);font:13px/1.4 var(--f-ui,system-ui);opacity:1;transition:opacity .4s ease}
+.hosted-submit-offer.hosted-fading{opacity:0}
+.hosted-submit-offer small{grid-column:1/-1;color:var(--t-muted);overflow-wrap:anywhere}
+.hosted-submit-offer button{padding:5px 14px;border:1px solid var(--t-line-strong);border-radius:2px;background:var(--t-ok-bg);color:var(--t-text);font:inherit;font-weight:700;cursor:pointer}
+.hosted-submit-offer button:focus-visible{outline:2px solid var(--t-accent);outline-offset:2px}
+.hosted-submit-offer[data-error=true]{border-color:var(--t-red)}.hosted-submit-offer[data-error=true] span{color:var(--t-red)}
+html.theme-pipboy .hosted-submit-offer{background:var(--pip-panel);border-color:var(--pip-border);color:var(--pip-green);font-family:var(--pip-font)}
+html.theme-pipboy .hosted-submit-offer button{background:color-mix(in srgb,var(--pip-green) 22%,transparent);border-color:var(--pip-border-strong);color:var(--pip-green-strong)}
+@media(prefers-reduced-motion:reduce){.hosted-submit-offer{transition:none}}

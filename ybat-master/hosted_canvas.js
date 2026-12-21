@@ -247,6 +247,8 @@
     // An expired session or a lost image keeps the draft in this tab, so
     // leaving needs no browser warning; reopening the image offers recovery.
     let leavingWithDraft = false, lostImage = false;
+    // Images left behind whose handoff was asked for from the offer after moving on.
+    const submittingLeft = new Set();
     function offerSignIn() {
         const parent = $("hostedSaveState")?.parentElement;
         if (!parent || $("hostedSignIn")) return;
@@ -938,8 +940,83 @@
         // waits briefly for it instead of being silently dropped.
         for (let waited = 0; busy && !handoff && waited < 5000; waited += 50) await new Promise(resolve => setTimeout(resolve, 50));
         if (!queue || busy || handoff) return;
-        try { const target = await queue.neighbor(imageId, delta); if (target) await navigate(target.id); else status(delta > 0 ? "You reached the end of this queue." : "You reached the beginning of this queue."); }
+        const offer = delta > 0 ? leftImageOffer() : null;
+        try {
+            const target = await queue.neighbor(imageId, delta);
+            if (!target) { status(delta > 0 ? "You reached the end of this queue." : "You reached the beginning of this queue."); return; }
+            await navigate(target.id);
+            if (offer && imageId !== offer.id && !leavingWithDraft) offerLeftSubmit(offer);
+        }
         catch (error) { report(error); }
+    }
+    // Moving on to the next image (→ or Space) offers, for three seconds, to
+    // hand the image just left in for review. Yes ticks it “Annotations
+    // checked” (an image without boxes “No objects to label”) and submits it;
+    // letting the offer fade hands nothing over.
+    function leftImageOffer() {
+        if (boot.user.role !== "annotator" || !ready || !editable || handoff || lostImage || !["assigned", "returned"].includes(record?.state)) return null;
+        const left = draft(), boxes = left.annotations?.objects?.length || 0;
+        // Boxes ticked as empty cannot be submitted; the person sorts that out first.
+        if (boxes && left.negative) return null;
+        return { id: imageId, filename: record.filename, empty: !boxes };
+    }
+    function offerLeftSubmit(offer) {
+        let stack = $("hostedSubmitOffers");
+        if (!stack) { stack = node("div"); stack.id = "hostedSubmitOffers"; stack.setAttribute("aria-live", "polite"); document.body.append(stack); }
+        // A newer offer replaces one that was not taken.
+        stack.querySelectorAll(".hosted-submit-offer:not([data-busy])").forEach(item => item.remove());
+        const toast = node("div"), text = node("span", offer.empty ? "Submit previous image as “No objects to label”?" : "Submit previous image?"), yes = node("button", "Yes"), name = node("small", offer.filename);
+        toast.className = "hosted-submit-offer"; yes.type = "button";
+        toast.append(text, yes, name); stack.append(toast);
+        let timer = 0;
+        const fade = (after) => { clearTimeout(timer); timer = setTimeout(() => { toast.classList.add("hosted-fading"); timer = setTimeout(() => toast.remove(), 400); }, after); };
+        // Moving the pointer onto the offer holds it; one that merely appears
+        // under a resting pointer still fades.
+        toast.onpointermove = () => { if (!toast.dataset.busy) { clearTimeout(timer); toast.classList.remove("hosted-fading"); } };
+        toast.onpointerleave = () => { if (!toast.dataset.busy) fade(1200); };
+        yes.onclick = async () => {
+            toast.dataset.busy = "true"; clearTimeout(timer); toast.classList.remove("hosted-fading");
+            // Without the button, the keys go on moving between images.
+            yes.remove(); text.textContent = "Submitting previous image…";
+            try { await submitLeftImage(offer); text.textContent = "Previous image submitted for review."; fade(1500); }
+            catch (error) { toast.dataset.error = "true"; text.textContent = `Previous image not submitted: ${leftSubmitProblem(error)}`; fade(8000); }
+        };
+        fade(2600);
+    }
+    function leftSubmitProblem(error) {
+        if (error.offline) return "the connection was lost. Open it again to check.";
+        if (error.code === "editor_lease_conflict") return "it is open in another tab.";
+        if (["image_not_editable", "image_not_found", "image_not_submittable"].includes(error.code)) return "it is no longer assigned to you.";
+        if (["annotation_version_changed", "ownership_changed", "editor_lease_expired"].includes(error.code)) return "it changed meanwhile. Open it again to check.";
+        return error.message || String(error);
+    }
+    async function submitLeftImage(offer) {
+        const path = `/api/hosted/images/${encodeURIComponent(offer.id)}`;
+        submittingLeft.add(offer.id);
+        let held = null;
+        try {
+            const fresh = await api(path);
+            if (!["assigned", "returned"].includes(fresh.state)) throw Object.assign(new Error(messages.image_not_submittable), {code: "image_not_submittable"});
+            // The image was saved and handed back on the way out; take it
+            // again for this tab, mark it checked and hand it in.
+            const lease = await api(`${path}/editor`, { editor_id: editorId, expected_version: fresh.current_version, generation: fresh.generation });
+            held = { expected_version: lease.current_version, generation: lease.generation, editor_id: editorId };
+            const objects = lease.annotations?.objects || [];
+            if (objects.length && lease.negative) throw new Error(messages.negative_has_objects);
+            if (!lease.complete || (!objects.length && !lease.negative)) {
+                const saved = await api(`${path}/save`, { ...held, operation_id: uuid(), annotations: lease.annotations, complete: true, negative: !objects.length });
+                if (saved?.id !== offer.id || typeof saved.current_version !== "string") throw new Error("the server reply was incomplete. Open it again to check.");
+                held.expected_version = saved.current_version;
+            }
+            const done = await api(`${path}/submit`, { ...held, operation_id: uuid() });
+            held = null;
+            if (done?.id !== offer.id || done.state !== "submitted") throw new Error("the server reply was incomplete. Open it again to check.");
+            queue?.remove(offer.id); window.TatorHostedCanvas.removeQueue([offer.id]);
+            queue?.authorize(imageId).then(scoped => { if (scoped?.tranche) updateTranche(scoped.tranche); }, () => {});
+        } catch (error) {
+            if (held) api(`${path}/release`, { ...held, operation_id: uuid() }).catch(() => {});
+            throw error;
+        } finally { submittingLeft.delete(offer.id); }
     }
     // The panel's buttons depend on the role and, for the administrator, on
     // the image's state. Moving to an image with the same controls stays on
@@ -1043,6 +1120,7 @@
         if (!queue || scopeLeft || recoveryRequired) throw new Error("Recover the retained draft or open its current work queue before changing images.");
         if (busy || handoff) throw new Error("Wait for the current save or handoff before changing images.");
         if (targetId === imageId) return;
+        if (submittingLeft.has(targetId)) throw new Error("That image is being submitted for review.");
         if ([...activeTools.values()].some((item) => !["sam_preload", "sam_state"].includes(item.operation))) throw new Error("Wait for the current annotation tool, or cancel it before changing images.");
         busy = true; pauseMediaPrefetch(targetId); update();
         try {
@@ -1427,7 +1505,7 @@
             ["Polygons", "Press P or use Draw polygons, click each corner, and double-click to close the shape."],
             ["Zoom and pan", `Mouse wheel or pinch zooms; Shift + wheel, right-drag or two fingers pan. ${keyName("0")} fits the image again.`],
             ["Save", `Changes save automatically every few seconds; ${keyName("S")} or Save now saves at once.`],
-            ["Other images", "→ or Space opens the next image and ← or Tab the previous one without handing anything over, or click a name in the image list. Shift+Tab moves between buttons and fields."],
+            ["Other images", "→ or Space opens the next image and ← or Tab the previous one, or click a name in the image list. Moving on hands nothing over, but an annotator going to the next image sees “Submit previous image?” at the top right for three seconds; Yes submits it. Shift+Tab moves between buttons and fields."],
             ["Choose a class", "Press the class's number key, shown beside its name under Classes, or step through the list with E and R. With a box selected, the key changes that box's class."],
             ["Finish an image", `Tick Annotations checked (C) or No objects to label, then ${finish} (${keyName("Enter")}).`],
         ]) { const item = node("li"); item.append(node("strong", `${what}: `), document.createTextNode(how)); basics.append(item); }

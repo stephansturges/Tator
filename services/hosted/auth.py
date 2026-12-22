@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import re
 import secrets
 import time
@@ -70,6 +71,7 @@ class AuthService:
         self._dummy_hash = self.hasher.hash(secrets.token_urlsafe(32))
         # (initial version, submitted version) -> box work. Versions never change.
         self._box_work_cache: dict[tuple[str, str], tuple[int, int, int, int]] = {}
+        self._box_total_cache: dict[str, int] = {}
         with store.transaction() as db:
             # Execute individually: executescript would implicitly commit an
             # existing transaction and defeat last-admin/bootstrap locking.
@@ -105,6 +107,11 @@ class AuthService:
                 db.execute("ALTER TABLE hosted_users ADD COLUMN display_name TEXT")
             if "removed_at" not in columns:
                 db.execute("ALTER TABLE hosted_users ADD COLUMN removed_at REAL")
+            # Pay per box for an annotator's handed-in work; NULL means unpaid.
+            if "box_rate" not in columns:
+                db.execute("ALTER TABLE hosted_users ADD COLUMN box_rate REAL")
+            if "box_currency" not in columns:
+                db.execute("ALTER TABLE hosted_users ADD COLUMN box_currency TEXT")
             if "password_state" not in columns:
                 db.execute("ALTER TABLE hosted_users ADD COLUMN password_state TEXT NOT NULL DEFAULT 'set'")
                 # Before this column, a known password came only from bootstrap
@@ -234,16 +241,95 @@ class AuthService:
                         item["boxes"] = item.get("boxes", 0) + total
             returned = dict(db.execute(f"""SELECT s.actor_id, COUNT(*) {window}
                     WHERE r.action='returned' AND r.created_at >= COALESCE(z.since, 0) GROUP BY s.actor_id""").fetchall())
+            handed_in = self._handed_in(db)
             users = []
             for row in db.execute("SELECT * FROM hosted_users" + ("" if include_removed else " WHERE removed_at IS NULL") + " ORDER BY username"):
                 value = self._public(row)
+                paid = handed_in.get(row["id"], self._no_handed_in())
                 value.update(link=links.get(row["id"]), self=row["id"] == actor.user_id, removed=row["removed_at"] is not None,
                              last_administrator=row["role"] == "admin" and not row["disabled"] and admins <= 1,
                              open_work=open_work.get(row["id"], 0),
+                             box_rate=row["box_rate"], box_currency=row["box_currency"] or "EUR",
                              work={**accepted.get(row["id"], {"accepted": 0, "last_accepted_at": None, "by_dataset": []}),
-                                   "returned": returned.get(row["id"], 0), "counted_since": since.get(row["id"])})
+                                   "returned": returned.get(row["id"], 0), "counted_since": since.get(row["id"]),
+                                   "handed_in": {**paid, "value": self._worth(paid["boxes"], row["box_rate"])}})
                 users.append(value)
             return users
+
+    @staticmethod
+    def _no_handed_in() -> dict:
+        return {"images": 0, "boxes": 0, "waiting": 0, "last_at": None}
+
+    @staticmethod
+    def _worth(boxes: int, rate) -> float | None:
+        return round(boxes * rate, 6) if rate else None
+
+    def _handed_in(self, db, user_id: str | None = None) -> dict[str, dict]:
+        """Paid work: the boxes in the images each person handed in since their
+        latest count reset. An image counts once, at its latest submission. One
+        returned for changes stops counting until it is handed in again; one
+        waiting for review counts already (``waiting`` says how many)."""
+        rows = db.execute(f"""SELECT who, version_id, created_at,
+                    sid IN (SELECT submission_id FROM hosted_reviews WHERE action='approved' AND submission_id IS NOT NULL) AS approved
+                FROM (SELECT s.actor_id AS who, s.version_id, s.created_at, s.id AS sid,
+                             ROW_NUMBER() OVER (PARTITION BY s.actor_id, s.image_id ORDER BY s.created_at DESC, s.rowid DESC) AS n
+                      FROM hosted_submissions s{" WHERE s.actor_id=?" if user_id else ""}) latest
+                LEFT JOIN (SELECT user_id, MAX(reset_at) AS since FROM hosted_work_count_resets GROUP BY user_id) z ON z.user_id=latest.who
+                WHERE n=1 AND created_at >= COALESCE(z.since, 0)
+                  AND sid NOT IN (SELECT submission_id FROM hosted_reviews WHERE action='returned' AND submission_id IS NOT NULL)""",
+                          (user_id,) if user_id else ()).fetchall()
+        totals = self._box_totals(db, [row["version_id"] for row in rows])
+        work: dict[str, dict] = {}
+        for row in rows:
+            entry = work.setdefault(row["who"], self._no_handed_in())
+            entry["images"] += 1
+            entry["boxes"] += totals[row["version_id"]]
+            entry["waiting"] += 0 if row["approved"] else 1
+            entry["last_at"] = max(entry["last_at"] or 0, row["created_at"])
+        return work
+
+    def _box_totals(self, db, versions: list[str]) -> dict[str, int]:
+        """Objects in each annotation version. Versions never change."""
+        missing = sorted({version for version in versions if version not in self._box_total_cache})
+        for start in range(0, len(missing), 500):
+            chunk = missing[start:start + 500]
+            for row in db.execute(f"SELECT id, annotations_json FROM hosted_annotation_versions WHERE id IN ({','.join('?' * len(chunk))})", chunk):
+                try:
+                    value = json.loads(row["annotations_json"]).get("objects") or []
+                except (ValueError, AttributeError):
+                    value = []
+                self._box_total_cache[row["id"]] = sum(1 for item in value if isinstance(item, dict))
+        return {version: self._box_total_cache.get(version, 0) for version in versions}
+
+    def earnings(self, actor: Actor) -> dict:
+        """What the signed-in annotator's handed-in boxes are worth since their
+        latest count reset, at the price per box an administrator set."""
+        with self.store.read_connection() as db:
+            row = db.execute("SELECT role,box_rate,box_currency FROM hosted_users WHERE id=? AND removed_at IS NULL", (actor.user_id,)).fetchone()
+            if row is None:
+                raise DomainError("user_not_found", 404)
+            rate = row["box_rate"] if row["role"] == "annotator" else None
+            if not rate:
+                return {"user_id": actor.user_id, "rate": None}
+            work = self._handed_in(db, actor.user_id).get(actor.user_id, self._no_handed_in())
+            since = db.execute("SELECT MAX(reset_at) FROM hosted_work_count_resets WHERE user_id=?", (actor.user_id,)).fetchone()[0]
+            return {"user_id": actor.user_id, "rate": rate, "currency": row["box_currency"] or "EUR", **work,
+                    "value": self._worth(work["boxes"], rate), "counted_since": since}
+
+    def set_box_rate(self, actor: Actor, user_id: str, rate, currency: str | None) -> dict:
+        """The price per box of this person's handed-in work; None or 0 stops paying."""
+        if rate is not None:
+            if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate) or not 0 <= rate <= 1000:
+                raise DomainError("invalid_box_rate", 422, "Use a price per box from 0 to 1000.")
+            rate = round(float(rate), 6) or None
+        currency = (currency or "EUR").strip().upper()
+        if not re.fullmatch(r"[A-Z]{3}", currency):
+            raise DomainError("invalid_currency", 422, "Use a three-letter currency code, such as EUR.")
+        with self.store.transaction() as db:
+            self.require_admin(actor, db)
+            self._account(db, user_id)
+            db.execute("UPDATE hosted_users SET box_rate=?,box_currency=? WHERE id=?", (rate, currency, user_id))
+        return {"user_id": user_id, "box_rate": rate, "box_currency": currency}
 
     def _box_work(self, db, pairs: list[tuple[str | None, str]]) -> dict[tuple[str, str], tuple[int, int, int, int]]:
         """Boxes in each submitted version, and how many of them the person
@@ -272,7 +358,7 @@ class AuthService:
         return {pair: self._box_work_cache[pair] for pair in wanted}
 
     def reset_work_count(self, actor: Actor, user_id: str) -> dict:
-        """Start this person's accepted-image count again from now.
+        """Start this person's accepted-image count and earnings again from now.
 
         Only the count's starting point moves: reviews and history are kept."""
         with self.store.transaction() as db:

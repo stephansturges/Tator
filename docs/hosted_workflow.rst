@@ -335,6 +335,16 @@ removed, compared with what the image held when it was assigned, such as
 pre-labels. Both counts run all time until **Reset count**, which starts them
 again from zero at that moment; reviews and history are kept.
 
+**Pay per box** sets an annotator's price per box and its currency; leave it
+empty for no pay. Their row then shows **Handed in**: the images they
+submitted since the last reset, the boxes in them and what those earned. An
+image counts once, at its latest hand-in, as soon as it is submitted, so images
+still waiting for review are included and listed. One returned for changes
+stops counting until it is handed in again. Every box in a handed-in image
+counts, including pre-labels they kept. The annotator sees the same total roll
+up after each hand-in. **Reset count** also starts the earnings again from zero,
+for example after paying them.
+
 After ten wrong passwords for one username, signing in is paused for 15
 minutes. Setting a new password, by a link or by an administrator, ends that
 pause for the account, so a reset works at once. A disabled account that enters
@@ -383,6 +393,14 @@ First day: annotator
    submits it, while you carry on with the next image. If you do nothing, the note
    fades and the image stays with you. ← and Tab never offer it. An image with
    boxes that is also ticked **No objects to label** is not offered.
+
+   When an administrator pays you per box, each hand-in plays a short slot
+   machine at the top right: your total since the last reset rolls up to its new
+   value, lands with a cash-register sound and a shower of coins, and on a phone
+   vibrates. Handing in several images in a row adds a streak, and passing a
+   round figure (1, 2, 5, 10, 20, 50 …) hits a jackpot. The coin chip under the
+   save status keeps the total in view; click it to see it roll again. The
+   speaker button on the toast turns sound and vibration off in this browser.
 6. Follow **Submitted work · all datasets** in the workspace. A returned image
    reappears in its tranche with feedback. Its boxes are kept, but **Annotations
    checked** (or **No objects to label**) is cleared. Correct it, check it again

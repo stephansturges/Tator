@@ -1013,6 +1013,7 @@
             held = null;
             if (done?.id !== offer.id || done.state !== "submitted") throw new Error("the server reply was incomplete. Open it again to check.");
             queue?.remove(offer.id); window.TatorHostedCanvas.removeQueue([offer.id]);
+            try { window.TatorHostedEarnings?.submitted(objects.length); } catch (_) { /* The toast never affects the hand-in. */ }
             queue?.authorize(imageId).then(scoped => { if (scoped?.tranche) updateTranche(scoped.tranche); }, () => {});
         } catch (error) {
             if (held) api(`${path}/release`, { ...held, operation_id: uuid() }).catch(() => {});
@@ -1159,6 +1160,8 @@
         if (kind === "archive") body.reason = "Archived by an administrator from the annotation canvas.";
         handoff = true; update();
         const operation = { path: `${base}/${kind}`, body };
+        // The earnings toast is a bonus: it never stands in the way of moving on.
+        const handedIn = () => { try { if (kind === "submit") window.TatorHostedEarnings?.submitted((window.TatorHostedCanvas.snapshot().objects || []).length); } catch (_) { /* Ignored. */ } };
         pending = operation;
         journal({ pending: operation, latest: draft() });
         const recoveryUrl = new URL(location.href); recoveryUrl.searchParams.set("recovery", operation.body.operation_id);
@@ -1166,7 +1169,7 @@
         try {
             try { checkedResult(operation, await api(operation.path, operation.body)); }
             catch (error) { await settleRejectedTransition(operation, error); throw error; }
-            pending = null; clearJournal(); editable = false; if (kind !== "archive") reviewMarks.clearDraft(); await leave(kind !== "archive");
+            pending = null; clearJournal(); editable = false; if (kind !== "archive") reviewMarks.clearDraft(); handedIn(); await leave(kind !== "archive");
         }
         catch (error) {
             // A transport failure says nothing about whether the server committed.
@@ -1177,7 +1180,7 @@
                     try { checkedResult(operation, await api(operation.path, operation.body)); }
                     catch (error) { await settleRejectedTransition(operation, error); throw error; }
                 }
-                pending = null; clearJournal(); editable = false; if (kind !== "archive") reviewMarks.clearDraft(); await leave(kind !== "archive");
+                pending = null; clearJournal(); editable = false; if (kind !== "archive") reviewMarks.clearDraft(); handedIn(); await leave(kind !== "archive");
             });
             if (error.offline) error.message = "The connection was lost while handing over this image. Your work is kept; when the connection returns, use “Check handoff result”.";
             throw error;
@@ -1402,6 +1405,8 @@
         const statusPanel = node("div"); statusPanel.className = "hosted-canvas-status";
         const state = node("span", "Loading…"); state.id = "hostedSaveState"; state.setAttribute("role", "status"); statusPanel.append(state);
         window.TatorHostedHealth?.mount(statusPanel, { local: unsavedHealth, editing: true, before: state });
+        // A paid annotator's running total; it rolls up after each hand-in.
+        window.TatorHostedEarnings?.mount(boot.user.role === "annotator" ? statusPanel : null);
         const content = node("div"); content.id = "hostedWorkflowControls";
         // Minimized is a small pill. The choice survives Submit & next, which
         // loads a new page, for the rest of this browser tab.

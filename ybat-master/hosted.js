@@ -112,6 +112,7 @@
         document.querySelectorAll("dialog[open]").forEach((dialog) => dialog.close());
         $("invitationLink").value = ""; $("invitation").hidden = true;
         $("workspace").hidden = true; $("loginPanel").hidden = false; $("logout").hidden = true; $("people").hidden = true; $("accountName").textContent = "";
+        window.TatorHostedEarnings?.mount(null);
         window.dispatchEvent(new Event("tator:hosted-session"));
     }
     function invitationView() {
@@ -584,6 +585,7 @@
         $("invitePanel").hidden = true; $("logout").hidden = false;
         $("accountName").textContent = `${state.session.user.username} · ${state.session.user.role === "admin" ? "Administrator" : "Annotator"}`; $("logout").title = `Signed in as ${$("accountName").textContent}`;
         const isAdmin = state.session.user.role === "admin";
+        window.TatorHostedEarnings?.mount(isAdmin ? null : document.querySelector(".hosted-account"), { before: $("accountName") });
         $("submissionPanel").hidden = isAdmin; $("classes").textContent = isAdmin ? "Classes" : "Classes & requests";
         $("createDataset").hidden = !isAdmin; $("people").hidden = !isAdmin; $("views").replaceChildren(); $("viewCounts").replaceChildren();
         for (const [key, label] of isAdmin ? [["confirmed", "Confirmed"], ["incoming", "Incoming"], ["tranches", "Tranches"], ["submitted", "Review"]] : [["mine", "My tranches"]]) {
@@ -631,6 +633,11 @@
         await applyRoute(route);
         if (sequence === state.workspaceSequence) window.dispatchEvent(new Event("tator:hosted-workspace"));
     }
+    const PAY_CURRENCIES = ["EUR", "USD", "GBP", "CHF", "CAD", "AUD", "INR", "PHP"];
+    function money(value, currency, digits = 2) {
+        try { return new Intl.NumberFormat(undefined, { style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: digits }).format(value); }
+        catch (_) { return `${currency} ${Number(value).toFixed(2)}`; }
+    }
     function personLabel(user) { return user?.display_name ? `${user.display_name} (${user.username})` : user?.username || ""; }
     function passwordLink(token, user, purpose = "invite") {
         const label = personLabel(user);
@@ -665,9 +672,9 @@
             if (work.returned) extra.push(`${count(work.returned, "return")} for changes`);
             done.append(document.createTextNode(` · ${extra.join(" · ")} `));
             const resetCount = node("button", "Reset count"); resetCount.type = "button";
-            resetCount.title = "Start this count again from zero. Reviews and history are kept.";
+            resetCount.title = "Start the counts and earnings again from zero. Reviews and history are kept.";
             resetCount.onclick = () => {
-                if (!window.confirm(`Reset ${label}'s image and box counts to zero? It counts again from now. Their reviews and history are kept.`)) return;
+                if (!window.confirm(`Reset ${label}'s image and box counts${user.box_rate ? " and earnings" : ""} to zero? It counts again from now. Their reviews and history are kept.`)) return;
                 action(resetCount, async () => { await api(`${path}/work-count/reset`, { method: "POST", body: {} }); await afterCommit(`${label}'s count starts again from zero.`, refreshUsers); });
             };
             done.append(resetCount);
@@ -681,6 +688,14 @@
                 const list = node("small"); list.textContent = work.by_dataset.map(item => `${item.name}: ${count(item.accepted, "image")}, ${count(item.boxes || 0, "box", "boxes")}`).join(" · ");
                 done.append(node("br"), list);
             }
+            const handed = work.handed_in;
+            if (user.role === "annotator" && handed && (handed.images || user.box_rate)) {
+                const line = node("span", undefined, "hosted-user-earned");
+                const worth = user.box_rate ? ` · earned ${money(handed.value || 0, user.box_currency)} at ${money(user.box_rate, user.box_currency, 6)} per box` : "";
+                line.textContent = `Handed in: ${count(handed.images, "image")} · ${count(handed.boxes, "box", "boxes")}${worth}${handed.waiting ? ` · ${handed.waiting.toLocaleString()} waiting for review` : ""}`;
+                line.title = "Each image counts once, at its latest hand-in since the reset, including images still waiting for review. One returned for changes counts again when it is handed in again.";
+                done.append(node("br"), line);
+            }
             const fields = node("div", undefined, "hosted-inline-fields");
             const name = node("input"); name.value = user.display_name || ""; name.maxLength = 100; name.placeholder = user.username; name.setAttribute("aria-label", `Name shown for ${user.username}`);
             const role = node("select"); role.setAttribute("aria-label", "Role");
@@ -689,6 +704,18 @@
             const accessLabel = node("label", undefined, "hosted-checkbox"), disabled = node("input"); disabled.type = "checkbox"; disabled.checked = Boolean(user.disabled);
             accessLabel.append(disabled, document.createTextNode("Disable access"));
             fields.append(labelled("Name shown in Tator", name), labelled("Role", role), accessLabel);
+            // Pay per box: the annotator then sees their earnings roll up after each hand-in.
+            const rate = node("input"), currency = node("select"), rateValue = () => rate.value.trim() === "" ? null : Number(rate.value);
+            if (user.role === "annotator") {
+                rate.type = "number"; rate.min = "0"; rate.max = "1000"; rate.step = "any"; rate.inputMode = "decimal"; rate.placeholder = "Not paid";
+                rate.value = user.box_rate ?? ""; rate.setAttribute("aria-label", `Pay per box for ${user.username}`);
+                currency.setAttribute("aria-label", "Currency");
+                for (const code of new Set([user.box_currency || "EUR", ...PAY_CURRENCIES])) { const option = node("option", code); option.value = code; currency.append(option); }
+                currency.value = user.box_currency || "EUR";
+                const pay = node("span", undefined, "hosted-pay-field"); pay.append(rate, currency);
+                fields.append(labelled("Pay per box", pay));
+            }
+            const rateChanged = () => user.role === "annotator" && (rateValue() !== (user.box_rate ?? null) || currency.value !== (user.box_currency || "EUR"));
             const protectedAccount = user.self || user.last_administrator;
             if (protectedAccount) {
                 role.disabled = disabled.disabled = true;
@@ -696,18 +723,21 @@
             }
             const actions = node("div", undefined, "hosted-actions"), save = node("button", "Save changes");
             save.type = "submit"; save.disabled = true;
-            const changed = () => { save.disabled = name.value.trim() === (user.display_name || "") && role.value === user.role && disabled.checked === Boolean(user.disabled); };
-            name.oninput = changed; role.onchange = changed; disabled.onchange = changed;
+            const changed = () => { save.disabled = name.value.trim() === (user.display_name || "") && role.value === user.role && disabled.checked === Boolean(user.disabled) && !rateChanged(); };
+            name.oninput = changed; role.onchange = changed; disabled.onchange = changed; rate.oninput = changed; currency.onchange = changed;
             form.onsubmit = (event) => {
                 event.preventDefault();
                 const nextName = name.value.trim(), nextRole = role.value, nextDisabled = disabled.checked;
                 const accessChanged = nextRole !== user.role || nextDisabled !== Boolean(user.disabled);
+                const pay = rateValue();
+                if (rateChanged() && (pay !== null && (!Number.isFinite(pay) || pay < 0 || pay > 1000))) { notice("Use a price per box from 0 to 1000, or leave it empty for no pay.", true); return; }
                 if (accessChanged && !window.confirm(`Change ${label}'s ${nextDisabled !== Boolean(user.disabled) ? "access" : "role"}? ${nextDisabled ? "They lose access immediately." : "They will be signed out."} Saved work and assignments stay as they are.`)) return;
                 action(save, async () => {
                     try {
                         // Access first: it can be refused (changed account, last administrator).
                         if (accessChanged) await api(path, { method: "PATCH", body: { role: nextRole, disabled: nextDisabled, expected_role: user.role, expected_disabled: Boolean(user.disabled) } });
                         if (nextName !== (user.display_name || "")) await api(`${path}/profile`, { method: "POST", body: { display_name: nextName || null } });
+                        if (rateChanged()) await api(`${path}/box-rate`, { method: "POST", body: { rate: pay, currency: currency.value } });
                     } catch (error) { await refreshUsers().catch(() => {}); throw error; }
                     await afterCommit(`Saved ${nextName || user.username}.`, refreshUsers);
                 });

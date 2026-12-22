@@ -80,6 +80,11 @@ class UserProfile(BaseModel):
     display_name: str | None = Field(default=None, max_length=200)
 
 
+class BoxRate(BaseModel):
+    rate: float | None = None
+    currency: str = Field(default="EUR", max_length=3)
+
+
 class UserPassword(BaseModel):
     password: str = Field(max_length=1024)
 
@@ -503,6 +508,14 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
     @app.post("/api/hosted/users/{user_id}/work-count/reset")
     def user_work_count_reset(user_id: str, identity: Actor = Depends(admin)):
         return auth.reset_work_count(identity, user_id)
+
+    @app.post("/api/hosted/users/{user_id}/box-rate")
+    def user_box_rate(user_id: str, body: BoxRate, identity: Actor = Depends(admin)):
+        return auth.set_box_rate(identity, user_id, body.rate, body.currency)
+
+    @app.get("/api/hosted/me/earnings")
+    def my_earnings(identity: Actor = Depends(actor)):
+        return auth.earnings(identity)
 
     @app.post("/api/hosted/users/{user_id}/profile")
     def user_profile(user_id: str, body: UserProfile, identity: Actor = Depends(admin)):
@@ -969,11 +982,11 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         html = re.sub(r'<script src="plotly-[^"\n]+"></script>', '', html, count=1)
         # The legacy pruning panel is hidden here; /pruning loads its own copy.
         html = re.sub(r'<script src="dataset_pruning\.js[^"\n]*"></script>', '', html, count=1)
-        html = html.replace('<script src="canvas.min.js', '<script>window.TatorHostedBoot=' + bootstrap + ';</script>\n<script src="/hosted_media_prefetch.js"></script>\n<script src="/hosted_queue.js"></script>\n<script src="/hosted_health.js"></script>\n<script src="/hosted_canvas.js"></script>\n<script src="/hosted_tools_ui.js"></script>\n<script src="canvas.min.js', 1)
+        html = html.replace('<script src="canvas.min.js', '<script>window.TatorHostedBoot=' + bootstrap + ';</script>\n<script src="/hosted_media_prefetch.js"></script>\n<script src="/hosted_queue.js"></script>\n<script src="/hosted_health.js"></script>\n<script src="/hosted_earnings.js"></script>\n<script src="/hosted_canvas.js"></script>\n<script src="/hosted_tools_ui.js"></script>\n<script src="canvas.min.js', 1)
         # Hide the unmanaged legacy tabs before first paint, then render the
         # role-aware navigation to hosted, snapshot-bound destinations.
         html = html.replace("<body>", '<body class="hosted-canvas">', 1)
-        return html.replace("</head>", '<link rel="stylesheet" href="/hosted_canvas.css"><link rel="stylesheet" href="/hosted_health.css"><link rel="stylesheet" href="/hosted_admin_nav.css"><script src="/hosted_admin_nav.js" defer></script><script src="/hosted_caption_ui.js" defer></script><script src="/hosted_caption_review.js" defer></script><script src="/hosted_paid_batches_ui.js" defer></script><script src="/hosted_import_conflicts_ui.js" defer></script><script src="/hosted_history_ui.js" defer></script><script src="/hosted_instruction_review.js" defer></script></head>', 1)
+        return html.replace("</head>", '<link rel="stylesheet" href="/hosted_canvas.css"><link rel="stylesheet" href="/hosted_health.css"><link rel="stylesheet" href="/hosted_earnings.css"><link rel="stylesheet" href="/hosted_admin_nav.css"><script src="/hosted_admin_nav.js" defer></script><script src="/hosted_caption_ui.js" defer></script><script src="/hosted_caption_review.js" defer></script><script src="/hosted_paid_batches_ui.js" defer></script><script src="/hosted_import_conflicts_ui.js" defer></script><script src="/hosted_history_ui.js" defer></script><script src="/hosted_instruction_review.js" defer></script></head>', 1)
 
     @app.api_route("/fonts/{font_name}", methods=["GET", "HEAD"])
     def font(font_name: str, request: Request):

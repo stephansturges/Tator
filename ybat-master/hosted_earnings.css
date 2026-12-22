@@ -1,0 +1,92 @@
+/* Earnings toast, coins and wallet chip (hosted_earnings.js). The toast keeps its
+   own slot-machine look in every theme. */
+#tatorEarningsDock{position:fixed;top:calc(var(--hosted-nav-height,0px) + 12px);right:max(16px,env(safe-area-inset-right));z-index:1060;pointer-events:none}
+#tatorEarningsFx{position:fixed;inset:0;z-index:1070;pointer-events:none;overflow:hidden;perspective:600px}
+/* The "Submit previous image?" offer moves below a visible toast. */
+#hostedSubmitOffers{transition:top .3s ease}
+body:has(#tatorEarningsDock .te-toast:not(.te-out)) #hostedSubmitOffers{top:calc(var(--hosted-nav-height,0px) + 32px + 168px)}
+
+.te-toast{pointer-events:auto;position:relative;width:272px;padding:16px 14px 11px;border-radius:14px;cursor:pointer;color:#fff3d6;user-select:none;
+  background:radial-gradient(120% 90% at 50% 0%,#3d2c0f 0%,#1b1308 55%,#0d0904 100%);
+  box-shadow:0 0 0 2px #8a6420,0 0 0 4px #24190a,0 0 0 5px #d4a84a,0 18px 50px rgba(0,0,0,.55),0 0 42px rgba(255,190,60,.2);
+  font:600 13px/1.3 "Schibsted Grotesk",system-ui,-apple-system,sans-serif;transform-origin:85% 0;opacity:0;transform:translateY(-14px) scale(.7) rotate(-4deg)}
+.te-toast.te-shown{animation:te-in .55s cubic-bezier(.2,1.5,.4,1) forwards}
+.te-toast.te-out{animation:te-out .42s ease-in forwards}
+@keyframes te-in{to{opacity:1;transform:none}}
+@keyframes te-out{from{opacity:1;transform:none}to{opacity:0;transform:translateX(48px) scale(.92)}}
+/* A sweep of light across the cabinet when the reels land. */
+.te-toast::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;
+  background:linear-gradient(115deg,transparent 35%,rgba(255,240,200,.38) 50%,transparent 65%) no-repeat;background-size:250% 100%;background-position:150% 0}
+.te-win.te-toast::before{animation:te-shine 1s ease-out .05s}
+@keyframes te-shine{0%{opacity:1;background-position:150% 0}100%{opacity:1;background-position:-60% 0}}
+.te-jackpot-on.te-toast{box-shadow:0 0 0 2px #8a6420,0 0 0 4px #24190a,0 0 0 5px #ffd76a,0 18px 50px rgba(0,0,0,.55),0 0 70px rgba(255,200,70,.55)}
+
+/* Marquee bulbs: they chase while the reels spin and flash on a win. */
+.te-lights{position:absolute;left:14px;right:14px;top:-4px;display:flex;justify-content:space-between;pointer-events:none}
+.te-lights i{width:7px;height:7px;border-radius:50%;background:#5a4316;box-shadow:inset 0 0 2px #000}
+.te-spinning .te-lights i{animation:te-chase .45s steps(1) infinite}
+.te-spinning .te-lights i:nth-child(3n+2){animation-delay:-.15s}
+.te-spinning .te-lights i:nth-child(3n){animation-delay:-.3s}
+@keyframes te-chase{0%{background:#ffe9a8;box-shadow:0 0 8px 2px #ffcf4d}33%,100%{background:#5a4316;box-shadow:inset 0 0 2px #000}}
+.te-win .te-lights i{background:#ffe9a8;box-shadow:0 0 8px 2px #ffcf4d;animation:te-blink .2s steps(1) 8 alternate}
+.te-win .te-lights i:nth-child(odd){animation-delay:.1s}
+@keyframes te-blink{50%{background:#5a4316;box-shadow:none}}
+
+.te-head{display:flex;align-items:center;gap:8px;min-height:26px}
+.te-title{font-size:11px;letter-spacing:.24em;text-transform:uppercase;color:#e8c46a}
+.te-streak{padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;letter-spacing:.04em;color:#2a0d00;background:linear-gradient(90deg,#ffd36b,#ff7a3a 60%,#ff4d4d);box-shadow:0 0 10px rgba(255,110,50,.6);animation:te-flame .9s ease-in-out infinite alternate}
+@keyframes te-flame{to{box-shadow:0 0 18px rgba(255,140,50,.95);transform:scale(1.06)}}
+button.te-mute,button.te-mute:not(:disabled):hover{margin-left:auto;width:26px;height:26px;padding:5px;border:0;border-radius:50%;background:rgba(255,236,190,.08);color:#e8c46a;cursor:pointer;line-height:0}
+button.te-mute:not(:disabled):hover{background:rgba(255,236,190,.18);color:#fff3d6}
+.te-mute svg{width:100%;height:100%;display:block}
+.te-mute:focus-visible{outline:2px solid #ffd76a;outline-offset:2px}
+
+/* The reel window: cream drums with a red pay line, like a fruit machine. */
+.te-window{position:relative;margin:8px 0 6px;padding:7px 8px;border-radius:9px;background:linear-gradient(#090603,#1d150a 50%,#090603);box-shadow:inset 0 2px 8px #000,inset 0 0 0 1px #6e5320;overflow:hidden}
+.te-win .te-window{animation:te-flash .9s ease-out,te-thud .36s ease-out}
+@keyframes te-flash{0%{box-shadow:inset 0 2px 8px #000,inset 0 0 0 1px #ffd76a,inset 0 0 26px rgba(255,210,90,.7)}100%{box-shadow:inset 0 2px 8px #000,inset 0 0 0 1px #6e5320,inset 0 0 0 rgba(255,210,90,0)}}
+@keyframes te-thud{0%{transform:none}25%{transform:translate(-3px,2px) rotate(-.6deg)}50%{transform:translate(3px,-1px) rotate(.5deg)}75%{transform:translate(-1px,1px)}100%{transform:none}}
+.te-reels{position:relative;z-index:1;display:flex;justify-content:center;align-items:center;gap:2px;font:700 32px/1.15 "IBM Plex Mono",ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums}
+.te-reel{position:relative;display:inline-block;height:1.15em;width:.78em;overflow:hidden;border-radius:4px;background:linear-gradient(90deg,#d9c79c,#fffaf0 30%,#fffaf0 70%,#d9c79c);box-shadow:0 0 0 1px #3b2a0c}
+.te-reel::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(rgba(20,10,0,.6),rgba(20,10,0,0) 30%,rgba(255,255,255,.16) 50%,rgba(20,10,0,0) 70%,rgba(20,10,0,.6))}
+.te-strip{display:block;will-change:transform}
+.te-digit{display:block;height:1.15em;text-align:center;color:#33150a}
+.te-sym{padding:0 .04em;color:#ffd76a;text-shadow:0 0 10px rgba(255,200,80,.6)}
+.te-payline{position:absolute;z-index:0;left:6px;right:6px;top:50%;height:2px;margin-top:-1px;pointer-events:none;background:linear-gradient(90deg,transparent,rgba(255,59,59,.45) 12%,rgba(255,59,59,.45) 88%,transparent)}
+.te-payline::before,.te-payline::after{content:"";position:absolute;top:-5px;border:6px solid transparent}
+.te-payline::before{left:-6px;border-left-color:#ff4b3b}
+.te-payline::after{right:-6px;border-right-color:#ff4b3b}
+.te-win .te-payline{background:linear-gradient(90deg,transparent,#ff4b3b 12%,#ff4b3b 88%,transparent);box-shadow:0 0 10px #ff4b3b}
+
+.te-jackpot{margin:0 0 5px;text-align:center;font:800 14px/1.2 "Schibsted Grotesk",system-ui,sans-serif;letter-spacing:.1em;text-transform:uppercase;
+  background:linear-gradient(90deg,#ff5f6d,#ffc371,#fff27a,#7affc0,#6ad7ff,#c08cff,#ff5f6d);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:te-rainbow 1.2s linear infinite}
+@keyframes te-rainbow{to{background-position:-200% 0}}
+.te-foot{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.te-delta{font:800 16px/1.2 "IBM Plex Mono",ui-monospace,monospace;color:#9dff7a;text-shadow:0 0 12px rgba(120,255,90,.55);opacity:0}
+.te-delta.te-pop{animation:te-pop .7s cubic-bezier(.2,1.6,.4,1) forwards}
+@keyframes te-pop{from{opacity:0;transform:translateY(10px) scale(.5)}to{opacity:1;transform:none}}
+.te-note{font-size:11px;font-weight:500;color:#cdb98a;text-align:right}
+.te-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* Flying coins and sparkles (positioned by the script). */
+.te-coin{position:absolute;left:0;top:0;width:24px;height:24px;margin:-12px 0 0 -12px;border-radius:50%;display:grid;place-items:center;will-change:transform,opacity;
+  background:radial-gradient(circle at 35% 30%,#fff6c4 0 12%,#ffd34d 30%,#e0a419 62%,#9c6a00 100%);box-shadow:inset 0 0 0 2px #f9d465,inset 0 0 0 3px #a87300,0 2px 4px rgba(0,0,0,.35)}
+.te-coin b{font:800 12px/1 "Schibsted Grotesk",system-ui,sans-serif;color:#8a5a00;text-shadow:0 1px 0 #ffe9a0}
+.te-spark{position:absolute;left:0;top:0;width:11px;height:11px;margin:-5px 0 0 -5px;background:#fff7d1;clip-path:polygon(50% 0,62% 38%,100% 50%,62% 62%,50% 100%,38% 62%,0 50%,38% 38%);filter:drop-shadow(0 0 4px #ffd54d)}
+
+/* Wallet chip in the annotation panel and the workspace header. */
+button.te-chip,button.te-chip:not(:disabled):hover{display:inline-flex;align-items:center;gap:6px;width:auto;min-height:0;margin:0;padding:3px 10px 3px 4px;border:1px solid #b88a2c;border-radius:999px;
+  background:linear-gradient(#2c200b,#16100a);color:#ffe08a;font:700 12px/1.4 "IBM Plex Mono",ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums;cursor:pointer;box-shadow:inset 0 0 0 1px #000}
+button.te-chip:not(:disabled):hover{border-color:#ffd76a;box-shadow:inset 0 0 0 1px #000,0 0 12px rgba(255,200,80,.45)}
+.te-chip:focus-visible{outline:2px solid #ffd76a;outline-offset:2px}
+.hosted-canvas-status .te-chip{justify-self:start}
+.te-chip-coin{width:16px;height:16px;flex:none;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff6c4 0 12%,#ffd34d 30%,#e0a419 62%,#9c6a00 100%);box-shadow:inset 0 0 0 1.5px #f9d465}
+.te-chip.te-chip-bump{animation:te-bump .55s cubic-bezier(.2,1.8,.4,1)}
+@keyframes te-bump{40%{transform:scale(1.22);box-shadow:inset 0 0 0 1px #000,0 0 18px rgba(255,200,80,.85)}}
+
+@media(prefers-reduced-motion:reduce){
+  .te-toast.te-shown{animation:te-in .2s ease-out forwards}
+  .te-spinning .te-lights i,.te-win .te-lights i,.te-streak,.te-jackpot,.te-win .te-window,.te-win.te-toast::before,.te-chip.te-chip-bump{animation:none}
+  .te-delta.te-pop{animation:none;opacity:1}
+  #hostedSubmitOffers{transition:none}
+}

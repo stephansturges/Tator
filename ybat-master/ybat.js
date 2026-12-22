@@ -85630,8 +85630,14 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         yoloDragStartRealX: 0,
         yoloDragStartRealY: 0,
         yoloDragEndRealX: 0,
-        yoloDragEndRealY: 0
+        yoloDragEndRealY: 0,
+        clientX: null,
+        clientY: null
     };
+    // A box traced from the keyboard: {imageName, startedAt, keyDown}. The
+    // pointer sets its corners while mouse.buttonL stands in for the button.
+    let keyBoxTrace = null;
+    const keyBoxTraceHoldMs = 200;
 
     document.addEventListener("contextmenu", function (e) {
         e.preventDefault();
@@ -85827,6 +85833,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
     };
 
     const drawNewBbox = (context) => {
+        isKeyBoxTraceActive();  // Drops a trace left over from another image.
         const isSegDataset = datasetType === "seg";
         const segBboxMode = isSegDataset && !polygonDrawEnabled;
         if (mouse.shiftKeyActive || mouse.shiftSelectDrag || mouse.yoloKeyActive || mouse.yoloDragActive) {
@@ -86467,6 +86474,89 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         return true;
     }
 
+    function isKeyBoxTraceActive() {
+        if (keyBoxTrace && keyBoxTrace.imageName !== currentImage?.name) {
+            cancelKeyBoxTrace();
+        }
+        return !!keyBoxTrace;
+    }
+
+    function cancelKeyBoxTrace() {
+        if (!keyBoxTrace) {
+            return false;
+        }
+        keyBoxTrace = null;
+        mouse.buttonL = false;
+        setGlobalCursor("default");
+        return true;
+    }
+
+    // Read the pointer again: the image, zoom or pan may have changed since it moved.
+    function refreshPointerPosition() {
+        mouse.bounds = canvas.element.getBoundingClientRect();
+        mouse.x = mouse.clientX - mouse.bounds.left;
+        mouse.y = mouse.clientY - mouse.bounds.top;
+        mouse.realX = zoomXInv(mouse.x);
+        mouse.realY = zoomYInv(mouse.y);
+    }
+
+    // Returns "" when tracing started, otherwise why it did not.
+    function beginKeyBoxTrace() {
+        if (!currentImage || !canvas?.element || mouse.clientX === null || !canvas.element.matches(":hover")) {
+            return "Put the pointer on the image first, where the box should start.";
+        }
+        if (currentClass === null) {
+            return "Choose a class first.";
+        }
+        if (pointMode || multiPointMode) {
+            return "Turn off SAM point mode to trace a box.";
+        }
+        if (datasetType === "seg" && polygonDrawEnabled && !samMode) {
+            return "Turn off polygon drawing to trace a box.";
+        }
+        cancelPendingCornerResize();
+        refreshPointerPosition();
+        mouse.startRealX = mouse.realX;
+        mouse.startRealY = mouse.realY;
+        mouse.shiftKeyActive = false;
+        mouse.shiftSelectHit = false;
+        mouse.shiftSelectDrag = false;
+        currentBbox = null;
+        polygonDraft = null;
+        polygonDrag = null;
+        mouse.buttonL = true;
+        keyBoxTrace = { imageName: currentImage.name, startedAt: performance.now(), keyDown: true };
+        setGlobalCursor("crosshair");
+        return "";
+    }
+
+    function keyBoxTraceIsBigEnough() {
+        const threshold = getNewBboxDragThreshold();
+        return Math.abs(mouse.realX - mouse.startRealX) > threshold
+            && Math.abs(mouse.realY - mouse.startRealY) > threshold;
+    }
+
+    // Ends the trace exactly like releasing the mouse after a drag, so SAM and
+    // auto-class run as usual. Returns false when there was no box to make.
+    function finishKeyBoxTrace() {
+        if (!isKeyBoxTraceActive()) {
+            return false;
+        }
+        refreshPointerPosition();
+        if (!keyBoxTraceIsBigEnough()) {
+            cancelKeyBoxTrace();
+            return false;
+        }
+        keyBoxTrace = null;
+        currentBbox = null;
+        mouse.shiftSelectHit = false;
+        mouse.shiftSelectDrag = false;
+        trackPointer({ type: "mouseup", which: 1, clientX: mouse.clientX, clientY: mouse.clientY, shiftKey: false }).catch((error) => {
+            console.error("Finishing a traced box failed", error);
+        });
+        return true;
+    }
+
     const drawX = (context, x, y, width, height) => {
         if (drawCenterX === true) {
             const centerX = x + width / 2;
@@ -86550,6 +86640,11 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         canvas.element.addEventListener("mousedown", () => activateAnnotationWorkspaceHotkeys({ focusCanvas: true }), { capture: true });
         document.addEventListener("focusin", deactivateAnnotationWorkspaceHotkeys);
         document.addEventListener("mousedown", deactivateAnnotationWorkspaceHotkeys, true);
+        document.addEventListener("mousedown", (event) => {
+            if (event.target !== canvas.element) {
+                cancelKeyBoxTrace();
+            }
+        }, true);
         canvas.element.addEventListener("wheel", trackWheel, { passive: false });
         const trackPointerSafely = (event) => {
             trackPointer(event).catch((error) => {
@@ -86578,6 +86673,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         window.addEventListener("blur", () => {
             mouse.yoloKeyActive = false;
             mouse.yoloDragActive = false;
+            cancelKeyBoxTrace();
         });
     };
 
@@ -86615,6 +86711,8 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
 
     async function trackPointer(event) {
         mouse.bounds = canvas.element.getBoundingClientRect();
+        mouse.clientX = event.clientX;
+        mouse.clientY = event.clientY;
         mouse.x = event.clientX - mouse.bounds.left;
         mouse.y = event.clientY - mouse.bounds.top;
         const oldRealX = mouse.realX;
@@ -86622,6 +86720,22 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         mouse.realX = zoomXInv(mouse.x);
         mouse.realY = zoomYInv(mouse.y);
         mouse.shiftKeyActive = !!event.shiftKey;
+        if (isKeyBoxTraceActive()) {
+            // The first corner is set: a click ends the box, right-drag still
+            // pans, and leaving the canvas neither ends nor drops it.
+            mouse.shiftKeyActive = false;
+            if (event.which === 3 && event.type !== "mousemove") {
+                mouse.buttonR = event.type === "mousedown";
+            } else if (event.type === "mouseup" && event.which === 1) {
+                finishKeyBoxTrace();
+                return;
+            } else if (event.type === "mouseout") {
+                mouse.buttonR = false;
+            }
+            setGlobalCursor("crosshair");
+            panImage(oldRealX, oldRealY);
+            return;
+        }
         if (isAnnotationMutationBlocked() && event.type === "mousedown" && event.which === 1) {
             setSamStatus(annotationMutationBlockedMessage("Editing"), {
                 variant: "warn",
@@ -89696,6 +89810,17 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 run: () => finishAnnotationDrawing(),
             },
             {
+                id: "box_trace",
+                group: "Drawing",
+                label: "Trace a box",
+                description: "Start a box at the pointer without clicking. Move to the opposite corner and press the key again, or click; or hold the key while you move and let go. Esc cancels.",
+                defaultBindings: [makeBinding("KeyB", "B")],
+                yieldsDefault: true,
+                hold: true,
+                run: (event) => pressBoxTraceKey(event),
+                release: () => releaseBoxTraceKey(),
+            },
+            {
                 id: "drawing_toggle",
                 group: "Drawing",
                 label: "Toggle polygon drawing",
@@ -90131,6 +90256,13 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
 
         function defaultShortcutBindings(action) {
             const defaults = (action.defaultBindings || []).map(normalizeBinding).filter(Boolean);
+            if (action.yieldsDefault) {
+                // A key someone already gave to another action stays with it.
+                const custom = new Set(Object.entries(shortcutState.bindings)
+                    .filter(([id]) => id !== action.id)
+                    .flatMap(([, bindings]) => (bindings || []).map(bindingSignature)));
+                return defaults.filter((binding) => !custom.has(bindingSignature(binding)));
+            }
             if (!action.classDefault || !defaults.length) {
                 return defaults;
             }
@@ -90381,7 +90513,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 : `Next ${shortcutKeyListHtml("class_next")}; previous ${shortcutKeyListHtml("class_previous")}; load a labelmap or dataset first to configure direct class shortcuts.`;
             const groupRows = [
                 ["Images", `Next ${shortcutKeyListHtml("image_next")}; previous ${shortcutKeyListHtml("image_previous")}.`],
-                ["Drawing", `Start ${shortcutKeyListHtml("drawing_start")}; end ${shortcutKeyListHtml("drawing_finish")}; toggle polygon draw ${shortcutKeyListHtml("drawing_toggle")}; cancel/exit ${shortcutKeyListHtml("drawing_cancel")}.`],
+                ["Drawing", `Trace a box without clicking ${shortcutKeyListHtml("box_trace")} (press at one corner, move, then press again or click; or hold, move and let go); start ${shortcutKeyListHtml("drawing_start")}; end ${shortcutKeyListHtml("drawing_finish")}; toggle polygon draw ${shortcutKeyListHtml("drawing_toggle")}; cancel/exit ${shortcutKeyListHtml("drawing_cancel")}.`],
                 ["Classes", classShortcutText],
                 ["Selection", "Shift + click adds/removes positive selections; Shift + drag draws a positive selection box; Shift + Alt + click/drag marks SAM3 similarity negatives."],
                 ["Box edits", `Delete selected/current ${shortcutKeyListHtml("delete_selected_current")}; delete latest ${shortcutKeyListHtml("delete_latest")}; magic tweak ${shortcutKeyListHtml("magic_tweak")} (tap: refine the current box with SAM; double-tap: the selected boxes, or every box of the current class; triple-tap: every box of every class on the image; you confirm a batch first).`],
@@ -90588,6 +90720,43 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             return true;
         }
 
+        function pressBoxTraceKey(event) {
+            if (event?.repeat) {
+                return true;
+            }
+            if (isKeyBoxTraceActive()) {
+                if (!finishKeyBoxTrace()) {
+                    showShortcutToast("box_trace", "Too small for a box; nothing was drawn.");
+                }
+                return true;
+            }
+            if (mouse.buttonL) {
+                return true;  // The mouse is already drawing or moving a box.
+            }
+            if (!annotationEditableGuard("Draw box")) {
+                return true;
+            }
+            const refusal = beginKeyBoxTrace();
+            if (refusal) {
+                showShortcutToast("box_trace", refusal);
+            }
+            return true;
+        }
+
+        function releaseBoxTraceKey() {
+            if (!isKeyBoxTraceActive() || !keyBoxTrace.keyDown) {
+                return false;
+            }
+            keyBoxTrace.keyDown = false;
+            // Held while moving: letting go ends the box. After a tap it stays
+            // open until the second press or a click.
+            refreshPointerPosition();
+            if (performance.now() - keyBoxTrace.startedAt >= keyBoxTraceHoldMs && keyBoxTraceIsBigEnough()) {
+                finishKeyBoxTrace();
+            }
+            return true;
+        }
+
         function startAnnotationDrawing() {
             if (datasetType === "seg") {
                 setPolygonDrawEnabled(true);
@@ -90638,6 +90807,10 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         }
 
         function cancelAnnotationDrawingOrFocus() {
+            if (cancelKeyBoxTrace()) {
+                showShortcutToast("drawing_cancel", "Box cancelled.");
+                return true;
+            }
             if (annotationFocusMode) {
                 exitAnnotationFocusMode();
                 return true;

@@ -425,6 +425,14 @@ Folder-based Batch recovery (**Scan recoverable artifacts**, **Adopt artifact**)
 does not exist in hosted mode, and the remote Batch manager appears only for a
 dataset with a configured paid caption provider.
 
+A box can also be drawn without clicking. Press **B** with the pointer at one
+corner, move to the opposite corner and press **B** again, or click; or hold
+**B** while moving and let go. It always starts a new box, even on top of
+another one, and SAM and Auto Class treat it like a dragged box. You can zoom or
+right-drag to pan before setting the second corner. **Esc**, clicking outside
+the image or opening another image cancels it. The key is **Trace a box** in
+**Customize keyboard shortcuts**.
+
 Boxes are clipped to the image edge when you finish drawing, moving or resizing
 them (never shifted). A box or polygon with no area inside the image is removed
 from the canvas with a short note, so what you see is what is saved. Repeated

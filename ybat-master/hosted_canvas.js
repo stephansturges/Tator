@@ -1504,7 +1504,7 @@
         const finish = boot.user.role === "annotator" ? "Submit & next" : "Approve & next";
         const basics = node("ul"); basics.className = "hosted-help-basics";
         for (const [what, how] of [
-            ["Draw a box", "Choose a class under Classes, then drag on the image. On a touch screen, drag with one finger."],
+            ["Draw a box", "Choose a class under Classes, then drag on the image. Or press B at one corner, move to the opposite corner and press B again or click (holding B while you move works too); Esc cancels. On a touch screen, drag with one finger."],
             ["Select, move, resize", "Click or tap a box to select it. Drag it to move it, or drag a corner to resize it."],
             ["Change a box's class", "Select the box, then choose the class under Classes."],
             ["Delete", "Select the box, then press Delete, Backspace or X, or use Delete box. Q deletes the newest box."],

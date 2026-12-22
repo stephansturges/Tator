@@ -78,6 +78,9 @@ Annotator: your first hour
 Keys worth knowing (⌘ instead of Ctrl on a Mac):
 
 * Space or → next image, ← previous image.
+* B traces a box without clicking: press it at one corner, move, then press it
+  again or click. Holding B while you move and letting go works too; Esc
+  cancels.
 * Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo.
 * Ctrl+S save now; Ctrl+0 fit the image to the canvas.
 * C ticks or clears **Annotations checked**; Ctrl+Enter submits and opens the

@@ -437,6 +437,15 @@ class AnnotationEntityStore:
             finally:
                 connection.close()
 
+    @contextmanager
+    def read_connection(self) -> Iterator[sqlite3.Connection]:
+        """One connection for many get_record calls; it holds no transaction."""
+        connection = self._connect()
+        try:
+            yield connection
+        finally:
+            connection.close()
+
     @staticmethod
     def request_hash(payload: Mapping[str, Any]) -> str:
         encoded = json.dumps(

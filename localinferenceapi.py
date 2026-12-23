@@ -121269,49 +121269,65 @@ def _class_analysis_enrich_annotation_manifest(
     )
 
     store = _class_analysis_annotation_entity_store()
-    for raw in rows:
-        if not isinstance(raw, dict):
-            continue
-        source_identity = str(raw.get("annotation_source_identity") or "").strip()
-        label_lines = raw.get("label_lines")
-        if not source_identity or not isinstance(label_lines, list):
-            continue
-        current_lines = [str(line).strip() for line in label_lines if str(line).strip()]
-        try:
-            image_key = _class_analysis_annotation_image_key(raw)
-        except HTTPException:
-            continue
-        existing = store.get_record(source_identity, image_key)
-        if existing is None and not initialize:
-            raw["annotation_identity_status"] = "uninitialized"
-            continue
-        try:
-            record = (
-                migrate_legacy_annotation_record(
-                    source_identity=source_identity,
-                    source_lines=current_lines,
-                    current_lines=current_lines,
-                    existing_record=existing,
-                )
-                if initialize
-                else existing
+    conflict_keys = (
+        {
+            (row["source_identity"], row["image_key"])
+            for row in store.list_conflicts()
+        }
+        if initialize
+        else set()
+    )
+    with store.read_connection() as connection:
+        for raw in rows:
+            if not isinstance(raw, dict):
+                continue
+            source_identity = str(raw.get("annotation_source_identity") or "").strip()
+            label_lines = raw.get("label_lines")
+            if not source_identity or not isinstance(label_lines, list):
+                continue
+            current_lines = [str(line).strip() for line in label_lines if str(line).strip()]
+            try:
+                image_key = _class_analysis_annotation_image_key(raw)
+            except HTTPException:
+                continue
+            existing = store.get_record(
+                source_identity, image_key, connection=connection
             )
-            if record is None:
-                raise AnnotationIdentityConflict("annotation identity is not initialized")
-            bound_entities = bind_label_rows_to_entities(record, current_lines)
-        except AnnotationIdentityConflict as exc:
-            detail = str(exc)
-            if initialize:
-                store.mark_conflict(source_identity, image_key, detail)
-            raw["annotation_identity_status"] = "identity_conflict"
-            raw["annotation_identity_detail"] = detail
-            continue
-        if initialize:
-            store.put_record(source_identity, image_key, record)
-        raw["annotation_identity_status"] = "ready"
-        raw["annotation_entity_record_revision"] = record["record_revision"]
-        raw["annotation_entities"] = live_annotation_entities(record)
-        raw["annotation_entities_by_label_row"] = bound_entities
+            if existing is None and not initialize:
+                raw["annotation_identity_status"] = "uninitialized"
+                continue
+            try:
+                record = (
+                    migrate_legacy_annotation_record(
+                        source_identity=source_identity,
+                        source_lines=current_lines,
+                        current_lines=current_lines,
+                        existing_record=existing,
+                    )
+                    if initialize
+                    else existing
+                )
+                if record is None:
+                    raise AnnotationIdentityConflict("annotation identity is not initialized")
+                bound_entities = bind_label_rows_to_entities(record, current_lines)
+            except AnnotationIdentityConflict as exc:
+                detail = str(exc)
+                if initialize:
+                    store.mark_conflict(source_identity, image_key, detail)
+                    conflict_keys.add((source_identity, image_key))
+                raw["annotation_identity_status"] = "identity_conflict"
+                raw["annotation_identity_detail"] = detail
+                continue
+            # put_record also clears a recorded conflict, so an unchanged record
+            # may only be skipped when no conflict is stored for its image.
+            if initialize and (
+                record != existing or (source_identity, image_key) in conflict_keys
+            ):
+                store.put_record(source_identity, image_key, record)
+            raw["annotation_identity_status"] = "ready"
+            raw["annotation_entity_record_revision"] = record["record_revision"]
+            raw["annotation_entities"] = live_annotation_entities(record)
+            raw["annotation_entities_by_label_row"] = bound_entities
     return manifest
 
 
@@ -121319,22 +121335,6 @@ def _class_analysis_initialize_annotation_manifest_entities(manifest: Any) -> An
     """Initialize/reconcile entity metadata once at analysis start under one lock."""
     with _CLASS_ANALYSIS_ANNOTATION_ENTITY_LOCK:
         return _class_analysis_enrich_annotation_manifest(manifest, initialize=True)
-
-
-_get_transient_annotation_manifest_without_entities = get_transient_annotation_manifest
-_get_dataset_annotation_manifest_without_entities = get_dataset_annotation_manifest
-
-
-def get_transient_annotation_manifest(session_id: str):
-    return _class_analysis_enrich_annotation_manifest(
-        _get_transient_annotation_manifest_without_entities(session_id)
-    )
-
-
-def get_dataset_annotation_manifest(dataset_id: str):
-    return _class_analysis_enrich_annotation_manifest(
-        _get_dataset_annotation_manifest_without_entities(dataset_id)
-    )
 
 
 def _class_analysis_annotation_transaction_manifest(

@@ -87006,7 +87006,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         Object.keys(imgBxs).forEach((className) => {
             imgBxs[className].forEach((ann, idx) => {
                 if (found || ann.type !== "polygon" || !Array.isArray(ann.points)) return;
-                const distThreshold = Math.max(6, 10 / scale);
+                const distThreshold = 10 / scale;
                 // Prefer vertex hit
                 ann.points.forEach((pt, vIdx) => {
                     const dx = pt.x - x;
@@ -87122,7 +87122,8 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 return true;
             }
             if (event.which === 1) {
-                const hit = findPolygonAt(mouse.realX, mouse.realY);
+                // An open draft takes every click, also inside or next to another polygon.
+                const hit = !samActive && polygonDraft?.points?.length ? null : findPolygonAt(mouse.realX, mouse.realY);
                 if (hit) {
                     currentClass = hit.className || currentClass;
                     currentBbox = {

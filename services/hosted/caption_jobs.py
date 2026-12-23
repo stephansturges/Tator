@@ -225,7 +225,6 @@ class CaptionJobs:
         """Reuse native orchestration on CPU; only the gateway can dispatch."""
         from pathlib import Path
         from tempfile import TemporaryDirectory
-        from PIL import Image
         from services.hosted.caption_batch import canonical_case
         from services.hosted.caption_case import execute_caption_case
         from services.hosted.paid_caption import PaidCaptionRuntime

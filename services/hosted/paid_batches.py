@@ -14,13 +14,11 @@ from pathlib import Path
 import re
 import tempfile
 import threading
-import time
 from types import FunctionType, SimpleNamespace
 from typing import Literal
 import uuid
 
 import httpx
-from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
 from services.hosted.caption_batch import canonical_case

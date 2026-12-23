@@ -5,16 +5,13 @@ leases, stable objects and immutable versions replace legacy file writers.
 """
 from contextlib import contextmanager, closing
 from dataclasses import asdict
-import copy
 import hashlib
 import json
-from pathlib import Path
 import sqlite3
 import threading
 
 from .analysis import _lines
 from .analysis_views import AnalysisViews
-from .artifacts import ArtifactRef
 from .errors import DomainError
 from .store import _id, _json
 from .operations import _digest

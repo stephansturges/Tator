@@ -8,7 +8,6 @@ from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
-import shutil
 import sqlite3
 import tempfile
 

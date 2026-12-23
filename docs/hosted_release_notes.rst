@@ -1,6 +1,25 @@
 Release notes
 =============
 
+2026-12-23: version 1.2.0
+-------------------------
+
+* The full Data Quality Explorer page takes one correction after another. Before,
+  it refused every correction after the first, and bulk class changes were saved
+  but not shown. Deleting one box of an overlapping pair works, also when the
+  server's answer is lost.
+* Pruning: bulk approval works for **All analysis families** after a plan was
+  applied. Cards, buttons and the export manifest show the original file names.
+  The hosted page shows only what works there and links to a new analysis. A
+  review with **Keep** choices still opens after the dataset changed.
+* **Class predictor** always opens the hosted training, whose result annotators
+  can use. It offers a second recipe, **Stronger**, on servers that configure it,
+  shows progress, and installs its encoder files with the predictor.
+* **Tools & models** can set **No class predictor** for a dataset and remove a
+  predictor that no dataset uses.
+* The menu no longer lists YOLO, RF-DETR and Qwen training, SAM3 recipe mining,
+  the vocabulary explorer and detection recipes. Installed detectors still work.
+
 2026-12-23: version 1.1.0
 -------------------------
 

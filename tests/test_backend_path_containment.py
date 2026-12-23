@@ -15,7 +15,6 @@ from services.prompt_helper_presets import (
     _load_prompt_helper_preset_impl,
     _save_prompt_helper_preset_impl,
 )
-from services.sam3_runs import _run_dir_for_request_impl
 from utils.datasets import _iter_yolo_images
 from utils.io import _compute_dir_signature, _dir_size_bytes, _sanitize_yolo_run_id
 
@@ -46,79 +45,6 @@ def test_legacy_dataset_resolution_rejects_sibling_prefix_escape(tmp_path: Path)
 
     assert exc_info.value.status_code == 404
     assert exc_info.value.detail == "sam3_dataset_not_found"
-
-
-def test_sam3_run_lookup_rejects_sibling_prefix_escape(tmp_path: Path) -> None:
-    job_root = tmp_path / "sam3_runs"
-    escaped = tmp_path / "sam3_runs_evil" / "run1"
-    escaped.mkdir(parents=True)
-
-    with pytest.raises(HTTPException) as exc_info:
-        _run_dir_for_request_impl(
-            run_id="../sam3_runs_evil/run1",
-            variant="sam3",
-            job_root=job_root,
-            http_exception_cls=HTTPException,
-            http_400=400,
-            http_404=404,
-        )
-
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.detail == "invalid_run_id"
-
-
-def test_sam3_run_lookup_rejects_symlinked_job_root_without_target_delete(
-    tmp_path: Path,
-) -> None:
-    outside = tmp_path / "outside_sam3_runs"
-    (outside / "run1").mkdir(parents=True)
-    (outside / "run1" / "payload.bin").write_bytes(b"target")
-    job_root = tmp_path / "sam3_runs"
-    try:
-        job_root.symlink_to(outside, target_is_directory=True)
-    except OSError as exc:
-        pytest.skip(f"symlink unsupported: {exc}")
-
-    with pytest.raises(HTTPException) as exc_info:
-        _run_dir_for_request_impl(
-            run_id="run1",
-            variant="sam3",
-            job_root=job_root,
-            http_exception_cls=HTTPException,
-            http_400=400,
-            http_404=404,
-        )
-
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.detail == "invalid_run_id"
-    assert (outside / "run1" / "payload.bin").read_bytes() == b"target"
-
-
-def test_sam3_run_lookup_rejects_symlinked_job_root_parent_without_target_delete(
-    tmp_path: Path,
-) -> None:
-    outside = tmp_path / "outside_parent"
-    (outside / "sam3_runs" / "run1").mkdir(parents=True)
-    (outside / "sam3_runs" / "run1" / "payload.bin").write_bytes(b"target")
-    linked_parent = tmp_path / "linked_parent"
-    try:
-        linked_parent.symlink_to(outside, target_is_directory=True)
-    except OSError as exc:
-        pytest.skip(f"symlink unsupported: {exc}")
-
-    with pytest.raises(HTTPException) as exc_info:
-        _run_dir_for_request_impl(
-            run_id="run1",
-            variant="sam3",
-            job_root=linked_parent / "sam3_runs",
-            http_exception_cls=HTTPException,
-            http_400=400,
-            http_404=404,
-        )
-
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.detail == "invalid_run_id"
-    assert (outside / "sam3_runs" / "run1" / "payload.bin").read_bytes() == b"target"
 
 
 def test_yolo_run_lookup_rejects_normalized_alias(tmp_path: Path) -> None:

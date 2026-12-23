@@ -16,7 +16,6 @@ from services.detector_jobs import (
 from services.job_payloads import clamp_progress, json_sanitize
 from services.prompt_helper import _serialize_prompt_helper_job_impl
 from services.qwen_jobs import _qwen_job_update_impl, _serialize_qwen_job_impl
-from services.sam3_jobs import _sam3_job_update_impl, _serialize_sam3_job_impl
 from services.segmentation import _seg_job_update_impl, _serialize_seg_job_impl
 
 
@@ -58,9 +57,6 @@ def test_job_serializers_replace_nonfinite_payload_values():
     assert _serialize_qwen_job_impl(_job(config={"lr": float("-inf")}))["config"] == {
         "lr": None
     }
-    assert _serialize_sam3_job_impl(_job(result={"ap": float("nan")}))["result"] == {
-        "ap": None
-    }
     assert _serialize_yolo_job_impl(_job(metrics=[metric]))["metrics"] == [
         {"loss": None, "nested": [None, 0.25]}
     ]
@@ -87,7 +83,6 @@ def test_job_updates_ignore_nonfinite_progress():
         lambda job: _rfdetr_job_update_impl(job, progress=float("nan")),
         lambda job: _yolo_head_graft_job_update_impl(job, progress=float("nan")),
         lambda job: _qwen_job_update_impl(job, progress=float("nan"), max_logs=10),
-        lambda job: _sam3_job_update_impl(job, progress=float("nan"), max_logs=10),
         lambda job: _seg_job_update_impl(job, progress=float("nan"), max_logs=10),
     ]
     for call in update_calls:

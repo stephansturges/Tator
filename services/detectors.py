@@ -1383,36 +1383,6 @@ def _yolo_monitor_training_impl(
     stop_event.wait(wait_seconds)
 
 
-def _strip_checkpoint_optimizer_impl(
-    ckpt_path: Path,
-    *,
-    torch_module: Any,
-) -> Tuple[bool, int, int]:
-    """Remove optimizer/scheduler state from a torch checkpoint to shrink size."""
-    if ckpt_path.is_symlink():
-        return False, 0, 0
-    before = ckpt_path.stat().st_size if ckpt_path.exists() else 0
-    if not ckpt_path.exists() or before == 0:
-        return False, before, before
-    try:
-        payload = torch_module.load(ckpt_path, map_location="cpu")
-        removed = False
-        for key in ["optimizer", "optimizers", "lr_schedulers", "schedulers", "trainer"]:
-            if key in payload:
-                payload.pop(key, None)
-                removed = True
-        if not removed:
-            return False, before, before
-        tmp_path = ckpt_path.with_suffix(ckpt_path.suffix + ".tmp")
-        _prepare_output_file(tmp_path)
-        torch_module.save(payload, tmp_path)
-        tmp_size = tmp_path.stat().st_size
-        os.replace(tmp_path, ckpt_path)
-        return True, before, tmp_size
-    except Exception:
-        return False, before, before
-
-
 def _yolo_load_labelmap_impl(labelmap_path: Path | str | None) -> List[str]:
     if not labelmap_path:
         return []

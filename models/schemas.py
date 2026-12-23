@@ -1575,47 +1575,6 @@ class QwenTrainRequest(BaseModel):
         return values
 
 
-class Sam3TrainRequest(BaseModel):
-    dataset_id: str
-    run_name: Optional[str] = None
-    experiment_log_dir: Optional[str] = None
-    train_batch_size: Optional[int] = None
-    val_batch_size: Optional[int] = None
-    num_train_workers: Optional[int] = None
-    num_val_workers: Optional[int] = None
-    max_epochs: Optional[int] = None
-    resolution: Optional[int] = None
-    lr_scale: Optional[float] = None
-    gradient_accumulation_steps: Optional[int] = None
-    val_epoch_freq: Optional[int] = None
-    target_epoch_size: Optional[int] = None
-    scheduler_warmup: Optional[int] = None
-    scheduler_timescale: Optional[int] = None
-    num_gpus: Optional[int] = None
-    enable_inst_interactivity: Optional[bool] = None
-    balance_classes: Optional[bool] = None
-    balance_strategy: Optional[str] = None
-    balance_power: Optional[float] = None
-    balance_clip: Optional[float] = None
-    balance_beta: Optional[float] = None
-    balance_gamma: Optional[float] = None
-    train_limit: Optional[int] = None
-    val_limit: Optional[int] = None
-    log_freq: Optional[int] = None
-    log_every_batch: Optional[bool] = None
-    enable_segmentation_head: Optional[bool] = None
-    train_segmentation: Optional[bool] = None
-    freeze_language_backbone: Optional[bool] = None
-    language_backbone_lr: Optional[float] = None
-    prompt_variants: Optional[Dict[str, Any]] = None
-    prompt_randomize: Optional[bool] = None
-    val_score_thresh: Optional[float] = None
-    val_max_dets: Optional[int] = None
-    random_split: Optional[bool] = None
-    val_percent: Optional[float] = None
-    split_seed: Optional[int] = None
-
-
 class YoloTrainRequest(BaseModel):
     dataset_id: Optional[str] = None
     dataset_root: Optional[str] = None

@@ -856,28 +856,6 @@ def test_yolo_head_graft_cleans_run_dir_when_worker_start_fails(monkeypatch, tmp
     assert not yolo_root.exists() or list(yolo_root.iterdir()) == []
 
 
-def test_sam3_train_missing_dataset_rejects_before_config(monkeypatch):
-    with api.SAM3_TRAINING_JOBS_LOCK:
-        api.SAM3_TRAINING_JOBS.clear()
-
-    def missing_dataset(_dataset_id):
-        raise api.HTTPException(status_code=404, detail="sam3_dataset_not_found")
-
-    def should_not_build_config(*args, **kwargs):
-        raise AssertionError("SAM3 config should not be built for a missing dataset")
-
-    monkeypatch.setattr(api, "_resolve_sam3_dataset_meta", missing_dataset)
-    monkeypatch.setattr(api, "_build_sam3_config", should_not_build_config)
-    monkeypatch.setattr(api.threading, "Thread", _NoThread)
-
-    with pytest.raises(api.HTTPException) as exc_info:
-        api.create_sam3_training_job(api.Sam3TrainRequest(dataset_id="missing_dataset"))
-
-    assert exc_info.value.status_code == 404
-    assert exc_info.value.detail == "sam3_dataset_not_found"
-    assert api.SAM3_TRAINING_JOBS == {}
-
-
 def test_yolo_head_graft_preflight_rejects_before_queue(monkeypatch):
     with api.YOLO_HEAD_GRAFT_JOBS_LOCK:
         api.YOLO_HEAD_GRAFT_JOBS.clear()

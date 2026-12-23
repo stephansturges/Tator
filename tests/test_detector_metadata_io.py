@@ -17,7 +17,6 @@ from services.detectors import (
     _save_detector_default_impl,
     _save_rfdetr_active_impl,
     _save_yolo_active_impl,
-    _strip_checkpoint_optimizer_impl,
     _write_text_file,
     _yolo_write_run_meta_impl,
 )
@@ -444,29 +443,3 @@ def test_rfdetr_remap_replaces_symlink_dest_without_target_write(tmp_path: Path)
     assert not dest.is_symlink()
     assert json.loads(dest.read_text(encoding="utf-8"))["categories"][0]["id"] == 0
     assert outside.read_text(encoding="utf-8") == "external"
-
-
-def test_strip_checkpoint_optimizer_skips_symlinked_checkpoint(tmp_path: Path) -> None:
-    outside = tmp_path / "outside.pt"
-    outside.write_bytes(b"checkpoint")
-    ckpt = tmp_path / "checkpoint.pt"
-    try:
-        ckpt.symlink_to(outside)
-    except OSError as exc:
-        pytest.skip(f"symlink unsupported: {exc}")
-
-    class TorchStub:
-        @staticmethod
-        def load(*_args, **_kwargs):
-            raise AssertionError("must not load symlink target")
-
-        @staticmethod
-        def save(*_args, **_kwargs):
-            raise AssertionError("must not write symlink target")
-
-    stripped, before, after = _strip_checkpoint_optimizer_impl(ckpt, torch_module=TorchStub)
-
-    assert stripped is False
-    assert before == 0
-    assert after == 0
-    assert outside.read_bytes() == b"checkpoint"

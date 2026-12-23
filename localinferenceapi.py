@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import base64, hashlib, hmac, io, zipfile, uuid, os, tempfile, shutil, sqlite3, time, logging, subprocess, sys, json, re, signal, random, gc, queue, functools, math, stat, importlib, warnings
+import base64, hashlib, hmac, io, zipfile, uuid, os, tempfile, shutil, sqlite3, time, logging, subprocess, sys, json, re, random, gc, queue, functools, math, stat, importlib, warnings
 import copy
 import platform
 from importlib import metadata as importlib_metadata
@@ -95,7 +95,6 @@ from api.crop_zip import build_crop_zip_router
 from api.agent_mining import build_agent_mining_router
 from api.sam3_prompts import build_sam3_prompts_router
 from api.sam3_prompt_helper import build_sam3_prompt_helper_router
-from api.sam3_training import build_sam3_training_router
 from api.sam3_registry import build_sam3_registry_router
 from api.sam3_datasets import build_sam3_datasets_router
 from api.segmentation_build import build_segmentation_build_router
@@ -146,7 +145,6 @@ from models.schemas import (
     ActiveModelResponse,
     SegmentationBuildRequest,
     QwenTrainRequest,
-    Sam3TrainRequest,
     YoloTrainRequest,
     YoloHeadGraftRequest,
     YoloHeadGraftDryRunRequest,
@@ -184,7 +182,6 @@ from models.schemas import (
     AgentCascadeSaveRequest,
     AgentMiningRequest,
 )
-from omegaconf import OmegaConf
 import psutil
 
 try:
@@ -222,7 +219,6 @@ _sanitize_rfdetr_run_id_impl = _sanitize_yolo_run_id_impl
 from utils.network import _find_free_port_impl as _find_free_port_impl
 from utils.coco import (
     _ensure_coco_supercategory_impl,
-    _write_coco_annotations_impl,
     _encode_binary_mask_impl,
     _decode_binary_mask_impl,
     _mask_to_polygon_impl,
@@ -427,19 +423,7 @@ from services.qwen_generation import (
     _qwen_build_immediate_action_processor,
     _qwen_append_logits_processor,
 )
-from services.sam3_jobs import (
-    _sam3_job_append_metric_impl as _sam3_job_append_metric_impl,
-    _sam3_job_log_impl as _sam3_job_log_impl,
-    _sam3_job_update_impl as _sam3_job_update_impl,
-    _serialize_sam3_job_impl as _serialize_sam3_job_impl,
-)
-from services.sam3_runs import (
-    _active_run_paths_for_variant_impl as _active_run_paths_for_variant_impl,
-    _describe_run_dir_impl as _describe_run_dir_impl,
-    _list_sam3_runs_impl as _list_sam3_runs_impl,
-    _run_dir_for_request_impl as _run_dir_for_request_impl,
-    _delete_run_scope_impl as _delete_run_scope_impl,
-)
+from services.sam3_runs import _list_sam3_runs_impl
 from services.sam3_descriptors import descriptor_backend as sam3_descriptor_backend
 from services.sam3_runtime import (
     _sam3_clear_device_pinned_caches_impl as _sam3_clear_device_pinned_caches_impl,
@@ -897,7 +881,6 @@ from services.detectors import (
     _yolo_optimizer_args_impl as _yolo_optimizer_args_impl,
     _yolo_parse_results_csv_impl as _yolo_parse_results_csv_impl,
     _yolo_monitor_training_impl as _yolo_monitor_training_impl,
-    _strip_checkpoint_optimizer_impl as _strip_checkpoint_optimizer_impl,
     _yolo_load_labelmap_impl as _yolo_load_labelmap_impl,
     _yolo_load_run_labelmap_impl as _yolo_load_run_labelmap_impl,
     _rfdetr_load_labelmap_impl as _rfdetr_load_labelmap_impl,
@@ -14571,12 +14554,7 @@ PROMPT_HELPER_JOB_ROOT = Path(
 _init_storage_root(PROMPT_HELPER_JOB_ROOT)
 SEG_BUILDER_ROOT = Path(os.environ.get("SEGMENTATION_ROOT", "./uploads/seg_runs"))
 _init_storage_root(SEG_BUILDER_ROOT)
-SAM3_REPO_ROOT = Path(__file__).resolve().parent.resolve()
-SAM3_VENDOR_ROOT = SAM3_REPO_ROOT / "sam3"
-SAM3_PACKAGE_ROOT = SAM3_VENDOR_ROOT / "sam3"
-SAM3_CONFIG_TEMPLATE = SAM3_REPO_ROOT / "sam3_local" / "local_yolo_ft.yaml"
-SAM3_GENERATED_CONFIG_DIR = Path(os.environ.get("TATOR_SAM3_GENERATED_CONFIG_ROOT", str(SAM3_PACKAGE_ROOT / "train/configs/generated")))
-_init_storage_root(SAM3_GENERATED_CONFIG_DIR)
+SAM3_VENDOR_ROOT = Path(__file__).resolve().parent / "sam3"
 
 
 def _resolve_sam3_bpe_path() -> Path:
@@ -14598,9 +14576,6 @@ def _resolve_sam3_bpe_path() -> Path:
 
 
 SAM3_BPE_PATH = _resolve_sam3_bpe_path()
-SAM3_MAX_LOG_LINES = 500
-SAM3_MAX_METRIC_POINTS = 2000
-SAM3_STORAGE_SCOPES = {"all", "checkpoints", "logs", "tensorboard", "dumps"}
 YOLO_MAX_LOG_LINES = 300
 YOLO_HEAD_GRAFT_PATCHED = False
 
@@ -14677,24 +14652,6 @@ DATASET_UPLOAD_SESSION_FINALIZE_LOCK = threading.Lock()
 QWEN_DATASET_UPLOADS: Dict[str, QwenDatasetUploadJob] = {}
 QWEN_DATASET_UPLOADS_LOCK = threading.Lock()
 QWEN_DATASET_FINALIZE_LOCK = threading.Lock()
-
-
-@dataclass
-class Sam3TrainingJob:
-    job_id: str
-    status: str = "queued"
-    progress: float = 0.0
-    message: str = "Queued"
-    config: Dict[str, Any] = field(default_factory=dict)
-    logs: List[Dict[str, Any]] = field(default_factory=list)
-    metrics: List[Dict[str, Any]] = field(default_factory=list)
-    result: Optional[Dict[str, Any]] = None
-    error: Optional[str] = None
-    created_at: float = field(default_factory=time.time)
-    updated_at: float = field(default_factory=time.time)
-    cancel_event: threading.Event = field(default_factory=threading.Event)
-    process: Optional[subprocess.Popen] = None
-    log_seq: int = 0
 
 
 @dataclass
@@ -14954,8 +14911,6 @@ QWEN_TRAINING_JOBS: Dict[str, QwenTrainingJob] = {}
 QWEN_TRAINING_JOBS_LOCK = threading.Lock()
 QWEN_CAPTION_DATASET_JOBS: Dict[str, QwenCaptionDatasetJob] = {}
 QWEN_CAPTION_DATASET_JOBS_LOCK = threading.Lock()
-SAM3_TRAINING_JOBS: Dict[str, Sam3TrainingJob] = {}
-SAM3_TRAINING_JOBS_LOCK = threading.Lock()
 YOLO_TRAINING_JOBS: Dict[str, YoloTrainingJob] = {}
 YOLO_TRAINING_JOBS_LOCK = threading.Lock()
 YOLO_HEAD_GRAFT_JOBS: Dict[str, YoloHeadGraftJob] = {}
@@ -15094,7 +15049,7 @@ def _storage_library_active_users(item_ids=None) -> List[Dict[str, str]]:
     active = _class_analysis_cache_active_users()
     terminal = {"completed", "succeeded", "failed", "cancelled", "canceled", "stopped", "complete"}
     for prefix in (
-        "TRAINING", "QWEN_TRAINING", "SAM3_TRAINING", "YOLO_TRAINING",
+        "TRAINING", "QWEN_TRAINING", "YOLO_TRAINING",
         "YOLO_HEAD_GRAFT", "RFDETR_TRAINING", "SEGMENTATION_BUILD",
         "PROMPT_HELPER", "AGENT_MINING", "AUTO_LABEL", "DATA_INGESTION",
         "QWEN_CAPTION_DATASET", "CALIBRATION",
@@ -16672,7 +16627,6 @@ def _active_job_registry_referencing_path_root(path_root: Path) -> Optional[str]
     registries = [
         ("clip_training", TRAINING_JOBS, TRAINING_JOBS_LOCK),
         ("qwen_training", QWEN_TRAINING_JOBS, QWEN_TRAINING_JOBS_LOCK),
-        ("sam3_training", SAM3_TRAINING_JOBS, SAM3_TRAINING_JOBS_LOCK),
         ("yolo_training", YOLO_TRAINING_JOBS, YOLO_TRAINING_JOBS_LOCK),
         ("yolo_head_graft", YOLO_HEAD_GRAFT_JOBS, YOLO_HEAD_GRAFT_JOBS_LOCK),
         ("rfdetr_training", RFDETR_TRAINING_JOBS, RFDETR_TRAINING_JOBS_LOCK),
@@ -16696,7 +16650,6 @@ def _active_job_registry_referencing_dataset_id(dataset_id: str) -> Optional[str
     registries = [
         ("clip_training", TRAINING_JOBS, TRAINING_JOBS_LOCK),
         ("qwen_training", QWEN_TRAINING_JOBS, QWEN_TRAINING_JOBS_LOCK),
-        ("sam3_training", SAM3_TRAINING_JOBS, SAM3_TRAINING_JOBS_LOCK),
         ("yolo_training", YOLO_TRAINING_JOBS, YOLO_TRAINING_JOBS_LOCK),
         ("yolo_head_graft", YOLO_HEAD_GRAFT_JOBS, YOLO_HEAD_GRAFT_JOBS_LOCK),
         ("rfdetr_training", RFDETR_TRAINING_JOBS, RFDETR_TRAINING_JOBS_LOCK),
@@ -16738,13 +16691,6 @@ _qwen_job_append_metric = functools.partial(
     _qwen_job_append_metric_impl, max_points=MAX_QWEN_METRIC_POINTS
 )
 
-_sam3_job_log = functools.partial(_sam3_job_log_impl, max_logs=SAM3_MAX_LOG_LINES, logger=logger)
-_sam3_job_append_metric = functools.partial(
-    _sam3_job_append_metric_impl, max_points=SAM3_MAX_METRIC_POINTS
-)
-_sam3_job_update = functools.partial(
-    _sam3_job_update_impl, max_logs=SAM3_MAX_LOG_LINES, logger=logger
-)
 
 _yolo_job_update = functools.partial(_yolo_job_update_impl)
 _yolo_job_log = functools.partial(_yolo_job_log_impl, max_logs=YOLO_MAX_LOG_LINES, logger=logger)
@@ -99535,90 +99481,6 @@ def _ensure_rfdetr_inference_runtime_for_detector(
         return model, labelmap, task
 
 
-def _promote_run(run_id: str, variant: str) -> Dict[str, Any]:
-    run_dir = _run_dir_for_request_impl(
-        run_id=run_id,
-        variant=variant,
-        job_root=SAM3_JOB_ROOT,
-        http_exception_cls=HTTPException,
-        http_400=HTTP_400_BAD_REQUEST,
-        http_404=HTTP_404_NOT_FOUND,
-    )
-    active_paths = _active_run_paths_for_variant_impl(
-        variant=variant,
-        jobs_lock=SAM3_TRAINING_JOBS_LOCK,
-        jobs=SAM3_TRAINING_JOBS,
-    )
-    if run_dir.resolve() in active_paths:
-        raise HTTPException(status_code=HTTP_409_CONFLICT, detail="sam3_run_active")
-    ckpt_dir = run_dir / "checkpoints"
-    if ckpt_dir.is_symlink():
-        raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="sam3_checkpoint_dir_missing")
-    if not ckpt_dir.exists() or not ckpt_dir.is_dir():
-        raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="sam3_checkpoint_dir_missing")
-    ckpt_root = ckpt_dir.resolve()
-    if not _path_is_within_root_impl(ckpt_root, run_dir.resolve()):
-        raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="sam3_checkpoint_dir_missing")
-    ckpts = []
-    for p in ckpt_dir.iterdir():
-        if p.is_symlink() or not p.is_file() or p.suffix not in {".ckpt", ".pth", ".pt"}:
-            continue
-        try:
-            if not _path_is_within_root_impl(p.resolve(strict=True), ckpt_root):
-                continue
-        except Exception:
-            continue
-        ckpts.append(p)
-    if not ckpts:
-        raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="sam3_checkpoints_missing")
-    # choose keep candidate: prefer last.ckpt else newest
-    keep = None
-    for p in ckpts:
-        if p.name == "last.ckpt":
-            keep = p
-            break
-    if keep is None:
-        keep = max(ckpts, key=lambda p: p.stat().st_mtime if p.exists() else 0)
-    deleted = []
-    freed = 0
-    for p in ckpts:
-        if p == keep:
-            continue
-        try:
-            size = p.stat().st_size
-        except Exception:
-            size = 0
-        try:
-            p.unlink()
-            deleted.append(str(p))
-            freed += size
-        except Exception:
-            continue
-    stripped, before, after = _strip_checkpoint_optimizer_impl(keep, torch_module=torch)
-    freed += max(0, before - after)
-    marker = run_dir / ".promoted"
-    try:
-        _write_text_within_root_atomic(
-            marker,
-            run_dir,
-            json.dumps({"timestamp": time.time(), "keep": str(keep)}),
-            detail="sam3_promote_marker_write_failed",
-            context="sam3 promote marker",
-        )
-    except Exception:
-        pass
-    return {
-        "kept": str(keep),
-        "kept_size_bytes": keep.stat().st_size if keep.exists() else 0,
-        "stripped_optimizer": stripped,
-        "deleted": deleted,
-        "freed_bytes": freed,
-        "run_path": str(run_dir),
-        "promoted": True,
-        "promoted_at": time.time(),
-    }
-
-
 _persist_agent_recipe = functools.partial(
     _persist_agent_recipe_impl,
     recipes_root=AGENT_MINING_RECIPES_ROOT,
@@ -105335,284 +105197,6 @@ def _rfdetr_ddp_worker(
 ## NOTE: keep these helpers as direct impl calls at the call sites to avoid wrapper drift.
 
 
-def _sam3_training_split_root(job_id: str) -> Path:
-    _, raw_split, split_root = _training_split_paths(
-        SAM3_JOB_ROOT,
-        job_id,
-        detail="sam3_split_path_invalid",
-        create_parent=True,
-    )
-    if raw_split.is_symlink():
-        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="sam3_split_path_invalid")
-    return split_root
-
-
-def _cleanup_sam3_training_split(job_id: str) -> None:
-    _cleanup_training_split(SAM3_JOB_ROOT, job_id, detail="sam3_split_path_invalid")
-
-
-def _sam3_training_runs_root(*, create: bool, detail: str = "sam3_run_path_invalid") -> Path:
-    try:
-        raw_root = SAM3_JOB_ROOT
-        if _storage_path_has_symlink_component(raw_root):
-            raise ValueError("SAM3 job root is a symlink")
-        if create:
-            raw_root.mkdir(parents=True, exist_ok=True)
-        if _storage_path_has_symlink_component(raw_root):
-            raise ValueError("SAM3 job root is a symlink")
-        if raw_root.exists() and not raw_root.is_dir():
-            raise ValueError("SAM3 job root is not a directory")
-        return raw_root.resolve(strict=False)
-    except Exception as exc:
-        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail=detail) from exc
-
-
-def _sam3_training_run_dir(
-    run_name: str,
-    experiment_log_dir: Optional[str],
-    *,
-    detail: str = "sam3_run_path_invalid",
-) -> Path:
-    runs_root = _sam3_training_runs_root(create=True, detail=detail)
-    raw_candidate = (
-        Path(experiment_log_dir).expanduser()
-        if experiment_log_dir
-        else (runs_root / run_name)
-    )
-    if not raw_candidate.is_absolute():
-        raw_candidate = runs_root / raw_candidate
-    candidate_name = raw_candidate.name
-    if (
-        not candidate_name
-        or candidate_name in {".", ".."}
-        or candidate_name.lower() == "datasets"
-        or candidate_name != _safe_run_name(candidate_name, candidate_name)
-    ):
-        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail=detail)
-    try:
-        if _storage_path_has_symlink_component(raw_candidate):
-            raise ValueError("SAM3 run path is a symlink")
-        parent = raw_candidate.parent.resolve(strict=False)
-        if parent != runs_root:
-            raise ValueError("SAM3 run path must be a direct child of the job root")
-        candidate = raw_candidate.resolve(strict=False)
-    except Exception as exc:
-        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail=detail) from exc
-    if not _path_is_within_root_impl(candidate, runs_root) or candidate.parent != runs_root:
-        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail=detail)
-    return candidate
-
-
-def _prepare_sam3_training_split(
-    dataset_root: Path,
-    meta: Dict[str, Any],
-    job_id: str,
-    *,
-    random_split: bool,
-    val_percent: float,
-    split_seed: int,
-    train_limit: Optional[int] = None,
-    val_limit: Optional[int] = None,
-    log_messages: Optional[List[str]] = None,
-) -> Dict[str, Any]:
-    coco_train_path = Path(meta.get("coco_train_json", ""))
-    coco_val_path = Path(meta.get("coco_val_json", ""))
-    if not random_split:
-        # Keep the dataset's own split; only a dataset without validation images
-        # gets validation images chosen for this run (utils/run_split.py).
-        try:
-            with coco_val_path.open("r", encoding="utf-8") as handle:
-                if (json.load(handle) or {}).get("images"):
-                    return meta
-            with coco_train_path.open("r", encoding="utf-8") as handle:
-                if len((json.load(handle) or {}).get("images") or []) < 2:
-                    return meta
-        except Exception:  # noqa: BLE001
-            return meta
-    if not coco_train_path.exists() or not coco_val_path.exists():
-        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="sam3_coco_split_missing")
-    try:
-        with coco_train_path.open("r", encoding="utf-8") as handle:
-            coco_train = json.load(handle)
-        with coco_val_path.open("r", encoding="utf-8") as handle:
-            coco_val = json.load(handle)
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(
-            status_code=HTTP_500_INTERNAL_SERVER_ERROR, detail=f"sam3_coco_load_failed:{exc}"
-        ) from exc
-    categories = coco_train.get("categories") or coco_val.get("categories") or []
-    if not categories and meta.get("classes"):
-        categories = [
-            {"id": idx + 1, "name": name} for idx, name in enumerate(meta.get("classes", []))
-        ]
-    if not categories:
-        if not random_split:
-            return meta
-        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="sam3_categories_missing")
-    images: Dict[int, Dict[str, Any]] = {}
-    ann_by_image: Dict[int, List[Dict[str, Any]]] = {}
-    for coco_blob in (coco_train, coco_val):
-        for img in coco_blob.get("images", []):
-            try:
-                img_id = int(img["id"])
-            except Exception:
-                continue
-            images[img_id] = {**img, "id": img_id, "file_name": str(img.get("file_name", ""))}
-        for ann in coco_blob.get("annotations", []):
-            try:
-                img_id = int(ann["image_id"])
-            except Exception:
-                continue
-            ann_by_image.setdefault(img_id, []).append(ann)
-    image_ids = list(images.keys())
-    if not image_ids:
-        if not random_split:
-            return meta
-        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="sam3_training_no_images")
-    run_split: Optional[Dict[str, Any]] = None
-    vp = max(0.0, min(float(val_percent), 0.9))
-    if not random_split:
-        annotation_dirs = [
-            Path(root) / "train" / "annotations"
-            for root in (dataset_root, meta.get("source_dataset_root"))
-            if root
-        ]
-        chosen = _run_split_unsplit_pool(
-            [
-                {
-                    "id": Path(images[img_id]["file_name"]).stem,
-                    "groups": _run_split_capture_identities(images[img_id])
-                    or _run_split_sidecar_capture_groups(
-                        annotation_dirs, Path(images[img_id]["file_name"]).stem
-                    ),
-                    "split": _run_split_sidecar_declared_split(
-                        annotation_dirs, Path(images[img_id]["file_name"]).stem
-                    ),
-                    "classes": {ann.get("category_id") for ann in ann_by_image.get(img_id, [])},
-                }
-                for img_id in image_ids
-            ],
-            str(meta.get("id") or dataset_root.name),
-        )
-        if chosen is None or not any(chosen[0]):
-            if chosen is not None and log_messages is not None:
-                log_messages.append(describe_run_split(chosen[1]))
-            return meta
-        held, run_split = chosen
-        val_ids = [img_id for img_id, is_val in zip(image_ids, held) if is_val]
-        train_ids = [img_id for img_id, is_val in zip(image_ids, held) if is_val is False]  # None: a declared test image, left out
-    else:
-        rnd = random.Random(split_seed)
-        rnd.shuffle(image_ids)
-        total = len(image_ids)
-        val_count = int(total * vp)
-        if val_count <= 0 and total > 1:
-            val_count = 1
-        if val_limit is not None and val_limit > 0:
-            val_count = min(
-                val_limit, val_count if val_count > 0 else val_limit, total - 1 if total > 1 else total
-            )
-        val_ids = image_ids[:val_count]
-        train_ids = image_ids[val_count:]
-        if train_limit is not None and train_limit > 0:
-            train_ids = train_ids[:train_limit]
-    if not train_ids or not val_ids:
-        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="sam3_training_split_empty")
-    split_root = _sam3_training_split_root(job_id)
-    if split_root.exists():
-        shutil.rmtree(split_root, ignore_errors=True)
-    (split_root / "train" / "images").mkdir(parents=True, exist_ok=True)
-    (split_root / "val" / "images").mkdir(parents=True, exist_ok=True)
-    dataset_root_resolved = dataset_root.resolve()
-
-    def _find_image_source(file_name: str) -> Optional[Path]:
-        rel_path = Path(file_name)
-        if rel_path.is_absolute():
-            return None
-        candidates = [
-            dataset_root / rel_path,
-            dataset_root / "train" / rel_path,
-            dataset_root / "val" / rel_path,
-            dataset_root / "train" / "images" / rel_path,
-            dataset_root / "val" / "images" / rel_path,
-        ]
-        for cand in candidates:
-            try:
-                resolved = cand.resolve()
-            except Exception:
-                continue
-            if not _path_is_within_root_impl(resolved, dataset_root_resolved):
-                continue
-            if resolved.exists():
-                return resolved
-        return None
-
-    def _write_split(target_ids: List[int], split_name: str) -> Tuple[str, int]:
-        images_out: List[Dict[str, Any]] = []
-        anns_out: List[Dict[str, Any]] = []
-        for img_id in target_ids:
-            info = images.get(img_id)
-            if not info:
-                continue
-            file_name = info.get("file_name")
-            if not file_name:
-                continue
-            src_path = _find_image_source(file_name)
-            if src_path is None:
-                continue
-            try:
-                rel_name = _normalise_relative_path(file_name)
-            except HTTPException:
-                continue
-            dst_path = split_root / split_name / rel_name
-            _link_or_copy_file(src_path, dst_path)
-            info_out = dict(info)
-            info_out["file_name"] = rel_name.as_posix()
-            images_out.append(info_out)
-            anns_out.extend(ann_by_image.get(img_id, []))
-        ann_path = split_root / split_name / "_annotations.coco.json"
-        _write_coco_annotations_impl(
-            ann_path,
-            dataset_id=meta.get("id") or dataset_root.name,
-            categories=categories,
-            images=images_out,
-            annotations=anns_out,
-        )
-        return str(ann_path), len(images_out)
-
-    coco_train_new, train_count = _write_split(train_ids, "train")
-    coco_val_new, val_count = _write_split(val_ids, "val")
-    new_meta = {
-        **meta,
-        "dataset_root": str(split_root),
-        "coco_train_json": coco_train_new,
-        "coco_val_json": coco_val_new,
-        "train_count": train_count,
-        "val_count": val_count,
-        "image_count": train_count + val_count,
-        "signature": _compute_dir_signature_impl(split_root),
-        "source": meta.get("source", "resplit"),
-    }
-    if run_split is not None:
-        new_meta["run_split"] = run_split
-    _persist_sam3_dataset_metadata_impl(
-        split_root,
-        new_meta,
-        meta_name=SAM3_DATASET_META_NAME,
-        logger=logger,
-    )
-    summary = (
-        f"SAM3 {describe_run_split(run_split)} (src={dataset_root}) -> {split_root}"
-        if run_split is not None
-        else f"SAM3 split: {train_count} train / {val_count} val "
-        f"(seed={split_seed}, val_percent={vp:.2f}, src={dataset_root}) -> {split_root}"
-    )
-    logger.info(summary)
-    if log_messages is not None:
-        log_messages.append(summary)
-    return new_meta
-
-
 def _plan_segmentation_build(
     request: SegmentationBuildRequest,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
@@ -106249,360 +105833,6 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
         name=f"seg-build-{job_id[:8]}",
     )
     return job
-
-
-def _latest_checkpoint_in_dir(checkpoint_dir: Path) -> Optional[str]:
-    if checkpoint_dir.is_symlink() or not checkpoint_dir.exists() or not checkpoint_dir.is_dir():
-        return None
-    try:
-        checkpoint_root = checkpoint_dir.resolve(strict=True)
-    except Exception:
-        return None
-    candidates = []
-    for path in checkpoint_dir.iterdir():
-        if path.is_symlink() or path.suffix not in {".ckpt", ".pth", ".pt"}:
-            continue
-        try:
-            resolved = path.resolve(strict=True)
-            if not resolved.is_file() or not _path_is_within_root_impl(resolved, checkpoint_root):
-                continue
-            candidates.append(path)
-        except Exception:
-            continue
-    candidates = sorted(
-        candidates,
-        key=lambda path: path.stat().st_mtime,
-        reverse=True,
-    )
-    for path in candidates:
-        if path.name == "last.ckpt":
-            return str(path)
-    if candidates:
-        return str(candidates[0])
-    return None
-
-
-def _sam3_generated_config_path(job_id: str) -> Tuple[Path, Path]:
-    raw_id = str(job_id or "").strip()
-    if (
-        not raw_id
-        or raw_id in {".", ".."}
-        or "/" in raw_id
-        or "\\" in raw_id
-        or Path(raw_id).is_absolute()
-        or raw_id != _safe_run_name(raw_id, raw_id)
-    ):
-        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="sam3_config_path_invalid")
-    try:
-        raw_root = SAM3_GENERATED_CONFIG_DIR
-        if _storage_path_has_symlink_component(raw_root):
-            raise ValueError("SAM3 generated config root is a symlink")
-        raw_root.mkdir(parents=True, exist_ok=True)
-        if _storage_path_has_symlink_component(raw_root) or not raw_root.is_dir():
-            raise ValueError("SAM3 generated config root is not a directory")
-        root = raw_root.resolve(strict=True)
-        raw_config = raw_root / f"{raw_id}.yaml"
-        if _storage_path_has_symlink_component(raw_config):
-            raise ValueError("SAM3 generated config path is a symlink")
-        if raw_config.exists() and not raw_config.is_file():
-            raise ValueError("SAM3 generated config path is not a file")
-        config_file = raw_config.resolve(strict=False)
-        if not _path_is_within_root_impl(config_file, root) or config_file.parent != root:
-            raise ValueError("SAM3 generated config path escapes root")
-        return root, config_file
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="sam3_config_path_invalid") from exc
-
-
-def _write_sam3_generated_config(config_file: Path, root: Path, text: str) -> None:
-    tmp_path = root / f".{config_file.name}.{uuid.uuid4().hex}.tmp"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    try:
-        if tmp_path.is_symlink():
-            raise ValueError("SAM3 generated config temp path is a symlink")
-        fd = os.open(tmp_path, flags, 0o644)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        if config_file.is_symlink():
-            raise ValueError("SAM3 generated config path became a symlink")
-        os.replace(tmp_path, config_file)
-    except Exception as exc:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except Exception:
-            pass
-        if isinstance(exc, HTTPException):
-            raise
-        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="sam3_config_path_invalid") from exc
-
-
-def _save_sam3_config(cfg: OmegaConf, job_id: str) -> Tuple[str, Path]:
-    root, config_file = _sam3_generated_config_path(job_id)
-    yaml_text = OmegaConf.to_yaml(cfg)
-    _write_sam3_generated_config(config_file, root, "# @package _global_\n" + yaml_text)
-    return f"configs/generated/{config_file.name}", config_file
-
-
-@_storage_library_guard
-def _start_sam3_training_worker(
-    job: Sam3TrainingJob,
-    cfg: OmegaConf,
-    num_gpus: int,
-    *,
-    val_score_thresh: Optional[float] = None,
-    val_max_dets: Optional[int] = None,
-) -> None:
-    def worker():
-        proc: Optional[subprocess.Popen] = None
-        tail_logs: deque[str] = deque(maxlen=50)
-        max_epochs = max(1, int(getattr(cfg.trainer, "max_epochs", 1) or 1))
-        # Attempt to track steps per epoch from the config if present
-        steps_per_epoch = None
-        try:
-            steps_per_epoch = (
-                int(cfg.scratch.target_epoch_size)
-                if getattr(cfg.scratch, "target_epoch_size", None)
-                else None
-            )
-        except Exception:
-            steps_per_epoch = None
-        try:
-            _prepare_for_training_impl(
-                unload_inference_runtimes_fn=lambda: _unload_inference_runtimes_impl(
-                    unload_non_qwen_fn=lambda: _unload_non_qwen_runtimes_impl(
-                        predictor_manager=predictor_manager,
-                        unload_sam3_text_fn=_unload_sam3_text_runtime,
-                        suspend_clip_fn=_suspend_clip_backbone,
-                        unload_dinov3_fn=_unload_dinov3_backbone,
-                        unload_detector_fn=_unload_detector_inference,
-                        torch_module=torch,
-                        logger=logger,
-                    ),
-                    unload_qwen_fn=_unload_qwen_runtime,
-                    torch_module=torch,
-                )
-            )
-            _sam3_job_update(
-                job, status="running", progress=0.05, message="Preparing SAM3 training job ..."
-            )
-            config_name, config_file = _save_sam3_config(cfg, job.job_id)
-            script_path = SAM3_PACKAGE_ROOT / "train" / "train.py"
-            cmd = [sys.executable, str(script_path), "-c", config_name, "--use-cluster", "0"]
-            if num_gpus is not None:
-                cmd.extend(["--num-gpus", str(num_gpus)])
-            env = os.environ.copy()
-            existing_py = env.get("PYTHONPATH", "")
-            py_root = f"{SAM3_VENDOR_ROOT}:{SAM3_REPO_ROOT}"
-            env["PYTHONPATH"] = f"{py_root}:{existing_py}" if existing_py else py_root
-            env.setdefault("CUDA_LAUNCH_BLOCKING", "1")
-            env.setdefault("TORCH_SHOW_CPP_STACKTRACES", "1")
-            env.setdefault("NCCL_DEBUG", "INFO")
-            # Preserve the legacy SAM3 runtime toggle expected by the patched training stack.
-            env.setdefault("SAM3_MONKEYPATCH", "1")
-            if val_score_thresh is not None:
-                try:
-                    env["SAM3_VAL_SCORE_THRESH"] = str(float(val_score_thresh))
-                except Exception:
-                    pass
-            if val_max_dets is not None:
-                try:
-                    env["SAM3_VAL_MAX_DETS"] = str(int(val_max_dets))
-                except Exception:
-                    pass
-            proc = subprocess.Popen(
-                cmd,
-                cwd=str(SAM3_VENDOR_ROOT),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-                env=env,
-            )
-            job.process = proc
-            _sam3_job_log(job, f"Spawned {' '.join(cmd)}")
-            while True:
-                if proc.stdout is None:
-                    break
-                line = proc.stdout.readline()
-                if line == "" and proc.poll() is not None:
-                    break
-                if not line:
-                    continue
-                if job.cancel_event.is_set() and proc.poll() is None:
-                    proc.terminate()
-                    _sam3_job_update(job, status="cancelling", message="Cancellation requested ...")
-                    continue
-                cleaned = line.rstrip("\n")
-                tail_logs.append(cleaned)
-                _sam3_job_log(job, cleaned)
-                if "sam3-balance" in cleaned.lower() or cleaned.startswith("[sam3-balance]"):
-                    job.result = job.result or {}
-                    job.result["balance_info"] = cleaned
-                try:
-                    match = re.search(r"Train Epoch:\s*\[(\d+)\]\[\s*(\d+)\s*/\s*(\d+)\]", cleaned)
-                    val_match = re.search(
-                        r"Val Epoch:\s*\[(\d+)\]\[\s*(\d+)\s*/\s*(\d+)\]", cleaned
-                    )
-                    if val_match:
-                        val_epoch_idx = int(val_match.group(1))
-                        val_step_idx = int(val_match.group(2))
-                        val_total_steps = max(1, int(val_match.group(3)))
-                        val_frac = max(0.0, min(1.0, val_step_idx / val_total_steps))
-                        prog_val = max(job.progress or 0.0, min(0.99, 0.9 + 0.1 * val_frac))
-                        _sam3_job_update(
-                            job,
-                            progress=prog_val,
-                            message=f"Validation running ({val_step_idx}/{val_total_steps})",
-                            log_message=False,
-                        )
-                        _sam3_job_append_metric(
-                            job,
-                            {
-                                "phase": "val",
-                                "val_step": val_step_idx,
-                                "val_total": val_total_steps,
-                                "epoch": val_epoch_idx + 1,
-                                "total_epochs": max_epochs,
-                            },
-                        )
-                    if match:
-                        epoch_idx = int(match.group(1))
-                        step_idx = int(match.group(2))
-                        total_steps = max(1, int(match.group(3)))
-                        # Prefer log-reported total steps; fall back to config target if present
-                        steps_in_epoch = total_steps or steps_per_epoch or total_steps
-                        frac_epoch = (step_idx / steps_in_epoch) if steps_in_epoch else 0.0
-                        frac = (epoch_idx + frac_epoch) / max_epochs
-                        prog_val = max(0.05, min(0.99, frac))
-                        _sam3_job_update(job, progress=prog_val, log_message=False)
-                    loss_match = re.search(
-                        r"Losses\/train_all_loss:\s*(?:(?:last|batch)=)?([0-9.+-eE]+)(?:.*?(?:avg\d*=?\s*([0-9.+-eE]+)|\(\s*([0-9.+-eE]+)\s*\)))?",
-                        cleaned,
-                    )
-                    if loss_match and match:
-                        instant = float(loss_match.group(1))
-                        avg_loss = None
-                        if loss_match.group(2):
-                            avg_loss = float(loss_match.group(2))
-                        elif loss_match.group(3):
-                            avg_loss = float(loss_match.group(3))
-                        total_steps = max(1, int(match.group(3)))
-                        steps_in_epoch = total_steps or steps_per_epoch or total_steps
-                        global_step = epoch_idx * steps_in_epoch + step_idx
-                        metric_payload = {
-                            "phase": "train",
-                            "train_loss_batch": instant,
-                            "train_loss_avg10": avg_loss,
-                            "batch": step_idx,
-                            "batches_per_epoch": steps_in_epoch,
-                            "epoch": epoch_idx + 1,
-                            "total_epochs": max_epochs,
-                            "step": global_step,
-                            "timestamp": time.time(),
-                        }
-                        _sam3_job_append_metric(job, metric_payload)
-                    if "Meters:" in cleaned and "coco_eval_bbox_AP" in cleaned:
-                        try:
-                            # Extract key/value pairs like '...': np.float64(0.123)
-                            pairs = re.findall(
-                                r"'([^']+)':\s*np\.float64\(([0-9.eE+-]+)\)", cleaned
-                            )
-                            meter_map = {k: float(v) for k, v in pairs}
-                            epoch_meta = re.search(r"'Trainer/epoch':\s*([0-9]+)", cleaned)
-                            epoch_val = int(epoch_meta.group(1)) + 1 if epoch_meta else None
-                            val_payload: Dict[str, Any] = {
-                                "phase": "val",
-                                "timestamp": time.time(),
-                            }
-                            if epoch_val is not None:
-                                val_payload["epoch"] = epoch_val
-                            # Pick the first coco_eval_bbox_* metrics if present.
-                            for key, field in [
-                                ("coco_eval_bbox_AP", "coco_ap"),
-                                ("coco_eval_bbox_AP_50", "coco_ap50"),
-                                ("coco_eval_bbox_AP_75", "coco_ap75"),
-                                ("coco_eval_bbox_AR_maxDets@10", "coco_ar10"),
-                                ("coco_eval_bbox_AR_maxDets@100", "coco_ar100"),
-                            ]:
-                                for meter_key, meter_val in meter_map.items():
-                                    if meter_key.endswith(key):
-                                        val_payload[field] = meter_val
-                                        break
-                            _sam3_job_append_metric(job, val_payload)
-                        except Exception:
-                            pass
-                except Exception:
-                    pass
-                _sam3_job_update(job, message=cleaned[-200:], log_message=False)
-            retcode = proc.wait() if proc else 1
-            if job.cancel_event.is_set():
-                _sam3_job_update(job, status="cancelled", message="Training cancelled")
-                return
-            if retcode != 0:
-                sig_note = ""
-                if retcode < 0:
-                    sig_num = -retcode
-                    try:
-                        sig_name = signal.Signals(sig_num).name
-                    except Exception:
-                        sig_name = f"SIG{sig_num}"
-                    sig_desc = signal.strsignal(sig_num) or sig_name
-                    sig_note = f" (signal {sig_num}: {sig_desc})"
-                tail_text = "\n".join(tail_logs)
-                _sam3_job_update(
-                    job,
-                    status="failed",
-                    message=f"Training failed (exit {retcode}{sig_note})",
-                    error=f"exit_code:{retcode}{sig_note}\nlast_logs:\n{tail_text}",
-                )
-                return
-            log_dir = Path(cfg.paths.experiment_log_dir)
-            checkpoint_dir = log_dir / "checkpoints"
-            latest_ckpt = _latest_checkpoint_in_dir(checkpoint_dir)
-            if not latest_ckpt:
-                raise RuntimeError("sam3_checkpoint_missing")
-            seg_head = bool(
-                getattr(
-                    cfg.scratch,
-                    "enable_segmentation_head",
-                    getattr(cfg.scratch, "enable_segmentation", True),
-                )
-            )
-            load_seg = bool(getattr(cfg.scratch, "load_segmentation", seg_head))
-            result_payload = {
-                "experiment_log_dir": str(log_dir),
-                "checkpoint": latest_ckpt,
-                "config_path": str(config_file),
-                "enable_segmentation": seg_head,
-                "enable_segmentation_head": seg_head,
-                "load_segmentation": load_seg,
-            }
-            _sam3_job_update(
-                job,
-                status="succeeded",
-                message="Training complete",
-                progress=1.0,
-                result=result_payload,
-            )
-        except Exception as exc:  # noqa: BLE001
-            _sam3_job_update(job, status="failed", message="Training crashed", error=str(exc))
-        finally:
-            if proc and proc.poll() is None:
-                try:
-                    proc.terminate()
-                except Exception:
-                    pass
-            _finalize_training_environment_impl(
-                resume_classifier_fn=_resume_classifier_backbone,
-                torch_module=torch,
-            )
-
-    thread = threading.Thread(target=_storage_library_guard(worker), name=f"sam3-train-{job.job_id}", daemon=True)
-    thread.start()
 
 
 def _resolve_yolo_training_device_config(config: Dict[str, Any]) -> Dict[str, Any]:
@@ -107809,14 +107039,6 @@ def _start_rfdetr_training_worker(job: RfDetrTrainingJob) -> None:
 
     thread = threading.Thread(target=_storage_library_guard(worker), name=f"rfdetr-train-{job.job_id}", daemon=True)
     thread.start()
-
-
-def _get_sam3_job(job_id: str) -> Sam3TrainingJob:
-    with SAM3_TRAINING_JOBS_LOCK:
-        job = SAM3_TRAINING_JOBS.get(job_id)
-        if not job:
-            raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="sam3_job_not_found")
-        return job
 
 
 def _get_yolo_job(job_id: str) -> YoloTrainingJob:
@@ -109561,356 +108783,6 @@ app.include_router(
 )
 
 
-def _build_sam3_config(
-    payload: Sam3TrainRequest,
-    meta: Dict[str, Any],
-    job_id: str,
-    job_logs: Optional[List[str]] = None,
-) -> Tuple[OmegaConf, int]:
-    dataset_root = Path(meta.get("dataset_root") or SAM3_DATASET_ROOT)
-    val_percent = payload.val_percent if payload.val_percent is not None else 0.3
-    split_seed = int(payload.split_seed) if payload.split_seed is not None else 42
-    random_split = payload.random_split if payload.random_split is not None else True
-    train_limit = (
-        int(payload.train_limit)
-        if payload.train_limit is not None and payload.train_limit > 0
-        else None
-    )
-    val_limit = (
-        int(payload.val_limit) if payload.val_limit is not None and payload.val_limit > 0 else None
-    )
-    meta = _prepare_sam3_training_split(
-        dataset_root,
-        meta,
-        job_id,
-        random_split=random_split,
-        val_percent=val_percent,
-        split_seed=split_seed,
-        train_limit=train_limit,
-        val_limit=val_limit,
-        log_messages=job_logs,
-    )
-    cfg = OmegaConf.load(str(SAM3_CONFIG_TEMPLATE))
-    if not hasattr(cfg.scratch, "enable_segmentation_head"):
-        cfg.scratch.enable_segmentation_head = True
-    if not hasattr(cfg.scratch, "load_segmentation"):
-        cfg.scratch.load_segmentation = False
-    train_ann = Path(meta["coco_train_json"]).resolve()
-    val_ann = Path(meta["coco_val_json"]).resolve()
-    cfg.paths.train_img_folder = str(train_ann.parent)
-    cfg.paths.train_ann_file = str(train_ann)
-    cfg.paths.val_img_folder = str(val_ann.parent)
-    cfg.paths.val_ann_file = str(val_ann)
-    run_name = _safe_run_name(payload.run_name, f"sam3_run_{job_id}")
-    exp_dir = _sam3_training_run_dir(run_name, payload.experiment_log_dir)
-    if exp_dir.exists():
-        raise HTTPException(status_code=HTTP_409_CONFLICT, detail="run_name_exists")
-    cfg.paths.experiment_log_dir = str(exp_dir)
-    cfg.paths.bpe_path = str(SAM3_BPE_PATH)
-    cfg.launcher.experiment_log_dir = cfg.paths.experiment_log_dir
-    cfg.launcher.gpus_per_node = max(1, int(payload.num_gpus or cfg.launcher.gpus_per_node or 1))
-    cfg.trainer.max_epochs = (
-        int(payload.max_epochs) if payload.max_epochs is not None else cfg.trainer.max_epochs
-    )
-    cfg.trainer.val_epoch_freq = (
-        int(payload.val_epoch_freq)
-        if payload.val_epoch_freq is not None
-        else cfg.trainer.val_epoch_freq
-    )
-    cfg.scratch.target_epoch_size = (
-        int(payload.target_epoch_size)
-        if payload.target_epoch_size is not None
-        else cfg.scratch.target_epoch_size
-    )
-    dataset_type = meta.get("type", "bbox")
-    seg_head_requested = payload.enable_segmentation_head
-    train_seg_requested = payload.train_segmentation
-    default_seg = dataset_type == "seg"
-    enable_seg_head = (
-        bool(seg_head_requested)
-        if seg_head_requested is not None
-        else (bool(cfg.scratch.enable_segmentation_head) or default_seg)
-    )
-    train_segmentation = (
-        bool(train_seg_requested)
-        if train_seg_requested is not None
-        else (bool(cfg.scratch.load_segmentation) or default_seg)
-    )
-    cfg.scratch.enable_segmentation_head = enable_seg_head or train_segmentation
-    cfg.scratch.load_segmentation = train_segmentation
-    # Keep legacy flag aligned with head presence so downstream activation sees the capability.
-    cfg.scratch.enable_segmentation = cfg.scratch.enable_segmentation_head
-    if payload.resolution is not None:
-        cfg.scratch.resolution = int(payload.resolution)
-    if payload.lr_scale is not None:
-        cfg.scratch.lr_scale = float(payload.lr_scale)
-    if payload.gradient_accumulation_steps is not None:
-        cfg.scratch.gradient_accumulation_steps = int(payload.gradient_accumulation_steps)
-    cfg.trainer.gradient_accumulation_steps = cfg.scratch.gradient_accumulation_steps
-    if cfg.trainer.gradient_accumulation_steps and cfg.trainer.gradient_accumulation_steps > 1:
-        try:
-            train_collate = cfg.trainer.data.train.collate_fn
-            train_collate._target_ = "sam3.train.data.collator.collate_fn_api_with_chunking"
-            train_collate.num_chunks = int(cfg.trainer.gradient_accumulation_steps)
-            train_collate._partial_ = True
-            if not hasattr(train_collate, "repeats"):
-                train_collate.repeats = cfg.scratch.hybrid_repeats
-        except Exception:
-            pass
-    if payload.scheduler_warmup is not None:
-        cfg.scratch.scheduler_warmup = int(payload.scheduler_warmup)
-    if payload.scheduler_timescale is not None:
-        cfg.scratch.scheduler_timescale = int(payload.scheduler_timescale)
-    if payload.train_batch_size is not None:
-        cfg.scratch.train_batch_size = int(payload.train_batch_size)
-    if payload.val_batch_size is not None:
-        cfg.scratch.val_batch_size = int(payload.val_batch_size)
-    if payload.num_train_workers is not None:
-        cfg.scratch.num_train_workers = int(payload.num_train_workers)
-    if payload.num_val_workers is not None:
-        cfg.scratch.num_val_workers = int(payload.num_val_workers)
-    if payload.enable_inst_interactivity is not None:
-        cfg.scratch.enable_inst_interactivity = bool(payload.enable_inst_interactivity)
-    if payload.train_limit is not None:
-        cfg.dataset.num_images = int(payload.train_limit)
-    elif payload.target_epoch_size is not None:
-        try:
-            batches = max(1, int(payload.target_epoch_size))
-            batch_size = (
-                int(payload.train_batch_size)
-                if payload.train_batch_size is not None
-                else int(cfg.scratch.train_batch_size)
-            )
-            cfg.dataset.num_images = max(1, batches * batch_size)
-        except Exception:
-            pass
-    if payload.val_limit is not None:
-        try:
-            val_limit = max(1, int(payload.val_limit))
-            cfg.dataset.val_num_images = val_limit
-            if (
-                hasattr(cfg, "trainer")
-                and hasattr(cfg.trainer, "data")
-                and hasattr(cfg.trainer.data, "val")
-            ):
-                if hasattr(cfg.trainer.data.val, "dataset"):
-                    cfg.trainer.data.val.dataset.limit_ids = val_limit
-        except Exception:
-            pass
-    if payload.log_every_batch:
-        try:
-            cfg.trainer.logging.log_freq = 1
-        except Exception:
-            pass
-    elif payload.log_freq is not None and "logging" in cfg.trainer:
-        cfg.trainer.logging.log_freq = int(payload.log_freq)
-    # Language backbone tuning (text alignment preservation)
-    if payload.language_backbone_lr is not None:
-        try:
-            cfg.scratch.lr_language_backbone = float(payload.language_backbone_lr)
-        except Exception:
-            pass
-    if payload.freeze_language_backbone:
-        try:
-            cfg.scratch.lr_language_backbone = 0.0
-        except Exception:
-            pass
-    # Balance strategy/config
-    if payload.balance_strategy is not None:
-        cfg.dataset.balance_strategy = payload.balance_strategy
-        cfg.dataset.class_balance = payload.balance_strategy != "none"
-    if payload.balance_classes is not None:
-        cfg.dataset.class_balance = bool(payload.balance_classes)
-    if payload.balance_power is not None:
-        cfg.dataset.balance_power = float(payload.balance_power)
-    if payload.balance_clip is not None:
-        cfg.dataset.balance_clip = float(payload.balance_clip)
-    if payload.balance_beta is not None:
-        cfg.dataset.balance_beta = float(payload.balance_beta)
-    if payload.balance_gamma is not None:
-        cfg.dataset.balance_gamma = float(payload.balance_gamma)
-    cfg.trainer.checkpoint.save_dir = f"{cfg.launcher.experiment_log_dir}/checkpoints"
-    if "meters" in cfg.trainer and "val" in cfg.trainer.meters:
-        try:
-            cfg.trainer.meters.val.roboflow100.detection.dump_dir = (
-                f"{cfg.launcher.experiment_log_dir}/dumps/local"
-            )
-            cfg.trainer.meters.val.roboflow100.detection.pred_file_evaluators[0].gt_path = (
-                cfg.paths.val_ann_file
-            )
-            # Apply val tuning
-            if payload.val_max_dets is not None:
-                cfg.trainer.meters.val.roboflow100.detection.maxdets = int(payload.val_max_dets)
-        except Exception:
-            pass
-    # Prompt vocab overrides: allow multiple variants per class and optional randomization during training
-    user_prompts = payload.prompt_variants or {}
-    prompt_map: Dict[int, List[str]] = {}
-    classes = meta.get("classes") or []
-    if classes and user_prompts:
-
-        def _normalise_variants(raw: Any) -> List[str]:
-            if raw is None:
-                return []
-            if isinstance(raw, str):
-                parts = [p.strip() for p in raw.replace(";", ",").split(",") if p.strip()]
-                return parts if parts else [raw.strip()] if raw.strip() else []
-            if isinstance(raw, (list, tuple, set)):
-                return [str(p).strip() for p in raw if str(p).strip()]
-            return []
-
-        for idx, label in enumerate(classes):
-            # allow lookup by label or by (1-based) category id
-            cat_id = idx + 1
-            custom = (
-                user_prompts.get(label)
-                or user_prompts.get(str(label))
-                or user_prompts.get(cat_id)
-                or user_prompts.get(str(cat_id))
-            )
-            variants = _normalise_variants(custom)
-            if variants:
-                prompt_map[cat_id] = variants
-
-    if prompt_map:
-        prompt_randomize = (
-            bool(payload.prompt_randomize) if payload.prompt_randomize is not None else True
-        )
-        # Train loader
-        try:
-            train_loader_cfg = cfg.trainer.data.train.dataset.get("coco_json_loader")  # type: ignore[index]
-        except Exception:
-            train_loader_cfg = None
-        if train_loader_cfg is None:
-            cfg.trainer.data.train.dataset["coco_json_loader"] = {}
-            train_loader_cfg = cfg.trainer.data.train.dataset.get("coco_json_loader")  # type: ignore[index]
-        try:
-            train_loader_cfg["_target_"] = "sam3.train.data.coco_json_loaders.COCO_FROM_JSON"
-            train_loader_cfg["_partial_"] = True
-            train_loader_cfg["prompts"] = prompt_map
-            train_loader_cfg["prompt_randomize"] = prompt_randomize
-        except Exception:
-            pass
-        # Val loader (deterministic prompts)
-        try:
-            val_loader_cfg = cfg.trainer.data.val.dataset.coco_json_loader  # type: ignore[assignment]
-        except Exception:
-            val_loader_cfg = None
-        if val_loader_cfg is None:
-            try:
-                cfg.trainer.data.val.dataset["coco_json_loader"] = {}
-                val_loader_cfg = cfg.trainer.data.val.dataset.coco_json_loader  # type: ignore[assignment]
-            except Exception:
-                val_loader_cfg = None
-        if val_loader_cfg is not None:
-            try:
-                val_loader_cfg["_target_"] = "sam3.train.data.coco_json_loaders.COCO_FROM_JSON"
-                val_loader_cfg["_partial_"] = True
-                val_loader_cfg["prompts"] = prompt_map
-                val_loader_cfg["prompt_randomize"] = False
-            except Exception:
-                pass
-    cfg.launcher.num_nodes = 1
-    cfg.submitit.use_cluster = False
-    cfg.submitit.cpus_per_task = max(cfg.scratch.num_train_workers, cfg.submitit.cpus_per_task or 0)
-    Path(cfg.paths.experiment_log_dir).mkdir(parents=True, exist_ok=True)
-    return cfg, int(cfg.launcher.gpus_per_node)
-
-
-def create_sam3_training_job(payload: Sam3TrainRequest):
-    meta = _resolve_sam3_dataset_meta(payload.dataset_id)
-    job_id = uuid.uuid4().hex
-    prep_logs: List[str] = []
-    try:
-        cfg, num_gpus = _build_sam3_config(payload, meta, job_id, prep_logs)
-    except Exception:
-        _cleanup_sam3_training_split(job_id)
-        raise
-    config_dict = OmegaConf.to_container(cfg, resolve=False)  # type: ignore[arg-type]
-    job = Sam3TrainingJob(job_id=job_id, config=config_dict)
-    try:
-        with SAM3_TRAINING_JOBS_LOCK:
-            SAM3_TRAINING_JOBS[job_id] = job
-            for msg in prep_logs:
-                _sam3_job_log(job, msg)
-            _sam3_job_log(job, "Job queued")
-        logger.info("[sam3-train %s] dataset=%s gpus=%s", job_id[:8], payload.dataset_id, num_gpus)
-        _start_sam3_training_worker(
-            job,
-            cfg,
-            num_gpus,
-            val_score_thresh=payload.val_score_thresh,
-            val_max_dets=payload.val_max_dets,
-        )
-    except Exception:
-        with SAM3_TRAINING_JOBS_LOCK:
-            if SAM3_TRAINING_JOBS.get(job_id) is job:
-                SAM3_TRAINING_JOBS.pop(job_id, None)
-        _cleanup_sam3_training_split(job_id)
-        raise
-    return {"job_id": job_id}
-
-
-def list_sam3_training_jobs():
-    _prune_job_registry(SAM3_TRAINING_JOBS, SAM3_TRAINING_JOBS_LOCK)
-    with SAM3_TRAINING_JOBS_LOCK:
-        jobs = sorted(SAM3_TRAINING_JOBS.values(), key=lambda job: job.created_at, reverse=True)
-        return [_serialize_sam3_job_impl(job) for job in jobs]
-
-
-def get_sam3_training_job(job_id: str):
-    job = _get_sam3_job(job_id)
-    return _serialize_sam3_job_impl(job)
-
-
-def cancel_sam3_training_job(job_id: str):
-    job = _get_sam3_job(job_id)
-    with SAM3_TRAINING_JOBS_LOCK:
-        if job.status in {"succeeded", "failed", "cancelled"}:
-            raise HTTPException(
-                status_code=HTTP_428_PRECONDITION_REQUIRED, detail="job_not_cancellable"
-            )
-        if job.cancel_event.is_set():
-            return {"status": job.status}
-        job.cancel_event.set()
-        if job.process and job.process.poll() is None:
-            try:
-                job.process.terminate()
-            except Exception:  # noqa: BLE001
-                pass
-        next_status = job.status if job.status not in {"running", "queued"} else "cancelling"
-        _sam3_job_update(job, status=next_status, message="Cancellation requested ...")
-    return {"status": job.status}
-
-
-def sam3_train_cache_size():
-    return _training_split_cache_size(SAM3_JOB_ROOT, detail="sam3_split_path_invalid")
-
-
-def sam3_train_cache_purge():
-    return _training_split_cache_purge(
-        SAM3_JOB_ROOT,
-        SAM3_TRAINING_JOBS,
-        SAM3_TRAINING_JOBS_LOCK,
-        blocked_detail="sam3_cache_purge_blocked_active_jobs",
-        invalid_detail="sam3_split_path_invalid",
-        purge_failed_detail="sam3_cache_purge_failed",
-    )
-
-
-app.include_router(
-    build_sam3_training_router(
-        create_job_fn=create_sam3_training_job,
-        list_jobs_fn=list_sam3_training_jobs,
-        get_job_fn=get_sam3_training_job,
-        cancel_job_fn=cancel_sam3_training_job,
-        cache_size_fn=sam3_train_cache_size,
-        cache_purge_fn=sam3_train_cache_purge,
-        request_cls=Sam3TrainRequest,
-    )
-)
-
-
 def create_yolo_training_job(payload: YoloTrainRequest):
     if not payload.accept_tos:
         raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="yolo_tos_required")
@@ -111344,72 +110216,13 @@ app.include_router(
 )
 
 
-def delete_sam3_run(run_id: str, variant: str = Query("sam3"), scope: str = Query("all")):
-    normalized = "sam3"
-    if scope not in SAM3_STORAGE_SCOPES:
-        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="invalid_scope")
-    run_dir = _run_dir_for_request_impl(
-        run_id=run_id,
-        variant=normalized,
-        job_root=SAM3_JOB_ROOT,
-        http_exception_cls=HTTPException,
-        http_400=HTTP_400_BAD_REQUEST,
-        http_404=HTTP_404_NOT_FOUND,
-    )
-    active_paths = _active_run_paths_for_variant_impl(
-        variant=normalized,
-        jobs_lock=SAM3_TRAINING_JOBS_LOCK,
-        jobs=SAM3_TRAINING_JOBS,
-    )
-    if run_dir.resolve() in active_paths:
-        raise HTTPException(status_code=HTTP_409_CONFLICT, detail="sam3_run_active")
-    active_checkpoint_removed = False
-    delete_root = run_dir if scope == "all" else run_dir / "checkpoints" if scope == "checkpoints" else None
-    if delete_root is not None and active_sam3_checkpoint:
-        try:
-            active_checkpoint_removed = _path_is_within_root_impl(
-                Path(active_sam3_checkpoint).resolve(strict=False),
-                delete_root.resolve(strict=False),
-            )
-        except Exception:
-            active_checkpoint_removed = False
-    deleted, freed = _delete_run_scope_impl(
-        run_dir=run_dir,
-        scope=scope,
-        dir_size_fn=_dir_size_bytes,
-        rmtree_fn=shutil.rmtree,
-    )
-    if active_checkpoint_removed:
-        _set_active_sam3_model_default()
-    return {"deleted": deleted, "freed_bytes": freed}
-
-
-def promote_sam3_run(run_id: str, variant: str = Query("sam3")):
-    return _promote_run(run_id, "sam3")
-
-
 def list_sam3_available_models(
     variant: str = Query("sam3"),
     promoted_only: bool = Query(False),
 ):
     """List run checkpoints for prompt model selection."""
     _clear_missing_active_sam3_checkpoint()
-    runs = _list_sam3_runs_impl(
-        variant="sam3",
-        job_root=SAM3_JOB_ROOT,
-        dataset_root=SAM3_DATASET_ROOT,
-        active_paths_fn=lambda variant: _active_run_paths_for_variant_impl(
-            variant=variant,
-            jobs_lock=SAM3_TRAINING_JOBS_LOCK,
-            jobs=SAM3_TRAINING_JOBS,
-        ),
-        describe_fn=lambda run_dir, variant, active_paths: _describe_run_dir_impl(
-            run_dir=run_dir,
-            variant=variant,
-            active_paths=active_paths,
-            dir_size_fn=_dir_size_bytes,
-        ),
-    )
+    runs = _list_sam3_runs_impl(job_root=SAM3_JOB_ROOT, dataset_root=SAM3_DATASET_ROOT)
     models: List[Dict[str, Any]] = []
     # Always expose the base/active env model if available
     # Env/base model entry (always listed)
@@ -111454,9 +110267,6 @@ def list_sam3_available_models(
     for run in runs:
         if promoted_only and not run.get("promoted"):
             continue
-        if run.get("active"):
-            # allow listing active too, but mark status
-            pass
         ckpts = run.get("checkpoints") or []
         if not ckpts:
             continue
@@ -111474,8 +110284,8 @@ def list_sam3_available_models(
                 "path": chosen.get("path"),
                 "size_bytes": chosen.get("size_bytes"),
                 "promoted": run.get("promoted", False),
-                "active": run.get("active", False),
-                "variant": run.get("variant"),
+                "active": False,
+                "variant": "sam3",
                 "run_path": run.get("path"),
             }
         )
@@ -111510,24 +110320,6 @@ def activate_sam3_model(payload: Sam3ModelActivateRequest):
 
 app.include_router(
     build_sam3_registry_router(
-        list_runs_fn=lambda variant="sam3": _list_sam3_runs_impl(
-            variant="sam3",
-            job_root=SAM3_JOB_ROOT,
-            dataset_root=SAM3_DATASET_ROOT,
-            active_paths_fn=lambda variant: _active_run_paths_for_variant_impl(
-                variant=variant,
-                jobs_lock=SAM3_TRAINING_JOBS_LOCK,
-                jobs=SAM3_TRAINING_JOBS,
-            ),
-            describe_fn=lambda run_dir, variant, active_paths: _describe_run_dir_impl(
-                run_dir=run_dir,
-                variant=variant,
-                active_paths=active_paths,
-                dir_size_fn=_dir_size_bytes,
-            ),
-        ),
-        delete_run_fn=delete_sam3_run,
-        promote_run_fn=promote_sam3_run,
         list_models_fn=list_sam3_available_models,
         activate_model_fn=activate_sam3_model,
         activate_cls=Sam3ModelActivateRequest,
@@ -112949,22 +111741,7 @@ def _system_health_summary() -> Dict[str, Any]:
         summary["ok"] = False
     try:
         summary["models"]["sam3_runs"] = len(
-            _list_sam3_runs_impl(
-                variant="sam3",
-                job_root=SAM3_JOB_ROOT,
-                dataset_root=SAM3_DATASET_ROOT,
-                active_paths_fn=lambda variant: _active_run_paths_for_variant_impl(
-                    variant=variant,
-                    jobs_lock=SAM3_TRAINING_JOBS_LOCK,
-                    jobs=SAM3_TRAINING_JOBS,
-                ),
-                describe_fn=lambda run_dir, variant, active_paths: _describe_run_dir_impl(
-                    run_dir=run_dir,
-                    variant=variant,
-                    active_paths=active_paths,
-                    dir_size_fn=_dir_size_bytes,
-                ),
-            )
+            _list_sam3_runs_impl(job_root=SAM3_JOB_ROOT, dataset_root=SAM3_DATASET_ROOT)
         )
     except Exception as exc:  # noqa: BLE001
         summary["errors"].append(f"sam3_runs_failed:{exc}")

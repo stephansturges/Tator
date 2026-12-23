@@ -91751,12 +91751,36 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             if (collections[name].length || Array.isArray(result[name])) result[name] = collections[name];
         }
     }
+    // Undo, redo and draft recovery rebuild every box record. Point the
+    // selection at the rebuilt records; an edit of an old one would be lost.
+    function rebindSelectionAfterRestore() {
+        cancelPendingCornerResize();
+        polygonDrag = null;
+        const uuid = currentBbox?.bbox?.uuid;
+        currentBbox = null;
+        const live = new Set();
+        for (const bucket of Object.values(bboxes[currentImage.name] || {})) {
+            bucket.forEach((bbox, index) => {
+                live.add(bbox.uuid);
+                if (bbox.uuid !== uuid) return;
+                bbox.marked = true;
+                currentBbox = { bbox, index, originalX: bbox.x, originalY: bbox.y,
+                    originalWidth: bbox.width, originalHeight: bbox.height, moving: false, resizing: null };
+            });
+        }
+        for (const ids of [selectedBboxes, negativeBboxes]) {
+            for (const id of [...ids]) if (!live.has(id)) ids.delete(id);
+        }
+    }
     function hydrateHostedImage(imageRecord, options = {}) {
         if (!hostedCanvasRecord || !imageRecord || (options.allowApply && !options.allowApply())) return false;
         if (imageRecord.annotationRelpath !== hostedCanvasRecord.id) return false;
         const key = imageRecord.name;
         if (annotationSourceState.hydratedKeys.has(key)) return true;
         const buckets = {};
+        // Boxes already on the canvas keep their place in the drawing order,
+        // which "delete the latest box" follows; others count as newer.
+        const created = new Map(Object.values(bboxes[key] || {}).flat().map((box) => [box.uuid, box.createdAt]));
         for (const object of hostedCanvasRecord.annotations.objects || []) {
             const cls = hostedCanvasDataset.classes.find((item) => item.id === object.class_id);
             if (!cls) throw new Error("An annotation refers to an unavailable class. Reload the dataset before editing.");
@@ -91764,6 +91788,8 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             const box = { x, y, width, height, class: cls.name, uuid: object.id,
                 _hostedId: object.id, marked: false, type: object.polygon ? "polygon" : "bbox" };
             if (object.polygon) box.points = object.polygon.map(([px, py]) => ({ x: px, y: py }));
+            if (created.has(box.uuid)) box.createdAt = created.get(box.uuid) ?? 0;
+            else stampBboxCreation(box);
             (buckets[cls.name] ||= []).push(box);
         }
         bboxes[key] = buckets;
@@ -92182,6 +92208,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             hostedCanvasRecord.annotations = structuredClone(annotations);
             annotationSourceState.hydratedKeys.delete(currentImage.name);
             hydrateHostedImage(currentImage);
+            rebindSelectionAfterRestore();
             textLabels[currentImage.name] = annotations.caption || "";
             setCaptionOutputValue(textLabels[currentImage.name]);
             renderCaptionAlternatesForCurrentImage();

@@ -13833,7 +13833,7 @@ function updateRfDetrTrainStartAvailability(entry) {
         try {
             const resp = await fetch(`${API_ROOT}/yolo/head_graft/jobs/${encodeURIComponent(jobId)}`);
             if (!resp.ok) {
-                throw new Error(await resp.text());
+                throw jobPollHttpError(resp.status);
             }
             const data = await resp.json();
             if (requestId !== yoloHeadGraftState.pollRequestId || yoloHeadGraftState.activeJobId !== jobId) {
@@ -13841,6 +13841,7 @@ function updateRfDetrTrainStartAvailability(entry) {
             }
             yoloHeadGraftState.lastJobSnapshot = data;
             updateYoloHeadGraftUI(data);
+            clearJobPollRetryMessage(yoloHeadGraftElements.message, setYoloHeadGraftMessage);
             if (data.status && ["running", "queued", "cancelling"].includes(data.status)) {
                 scheduleYoloHeadGraftPoll(jobId);
             }
@@ -13848,7 +13849,15 @@ function updateRfDetrTrainStartAvailability(entry) {
             if (requestId !== yoloHeadGraftState.pollRequestId || yoloHeadGraftState.activeJobId !== jobId) {
                 return;
             }
-            setYoloHeadGraftMessage(error.message || "Failed to load head graft status", "error");
+            if (error?.httpStatus === 404) {
+                yoloHeadGraftState.activeJobId = null;
+                yoloHeadGraftState.lastJobSnapshot = missingJobSnapshot(jobId, yoloHeadGraftState.lastJobSnapshot);
+                updateYoloHeadGraftUI(yoloHeadGraftState.lastJobSnapshot);
+                setYoloHeadGraftMessage(JOB_POLL_MISSING_MESSAGE, "error");
+                return;
+            }
+            setYoloHeadGraftMessage(JOB_POLL_RETRY_MESSAGE, "warn");
+            scheduleYoloHeadGraftPoll(jobId, JOB_POLL_RETRY_DELAY_MS);
         } finally {
             yoloHeadGraftState.pollInFlight = false;
         }
@@ -14102,6 +14111,33 @@ function formatAutomationJobLabel(job, label) {
     if (Number.isFinite(processed) && Number.isFinite(total) && total > 0) bits.push(`${processed}/${total}`);
     const suffix = bits.length ? ` (${bits.join(", ")})` : "";
     return `${label}${suffix}`;
+}
+
+const JOB_POLL_RETRY_DELAY_MS = 8000;
+const JOB_POLL_RETRY_MESSAGE = "Connection interrupted; retrying job status…";
+const JOB_POLL_MISSING_MESSAGE = "This job no longer exists on the server (it was probably restarted).";
+
+function jobPollHttpError(status, message = `HTTP ${status}`) {
+    const error = new Error(message);
+    error.httpStatus = status;
+    return error;
+}
+
+function clearJobPollRetryMessage(element, setMessage) {
+    // Leave any other message in place; only the retry notice is stale after a good poll.
+    if (element?.textContent === JOB_POLL_RETRY_MESSAGE) {
+        setMessage("");
+    }
+}
+
+function missingJobSnapshot(jobId, snapshot) {
+    return {
+        ...(snapshot?.job_id === jobId ? snapshot : {}),
+        job_id: jobId,
+        status: "failed",
+        message: JOB_POLL_MISSING_MESSAGE,
+        error: JOB_POLL_MISSING_MESSAGE,
+    };
 }
 
 async function fetchAutomationJobs(url) {
@@ -18727,12 +18763,13 @@ async function pollSam3TrainingJob(jobId, options = {}) {
     try {
         const encodedJobId = encodeURIComponent(jobId);
         const resp = await fetch(`${API_ROOT}/sam3/train/jobs/${encodedJobId}`);
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        if (!resp.ok) throw jobPollHttpError(resp.status);
         const job = await resp.json();
         if (requestId !== sam3TrainState.pollRequestId) {
             return;
         }
         updateSam3Ui(job);
+        clearJobPollRetryMessage(sam3TrainElements.message, setSam3Message);
         const running = ["queued", "running", "cancelling"].includes(job.status);
         if (running) {
             if (sam3TrainState.pollHandle) {
@@ -18756,9 +18793,20 @@ async function pollSam3TrainingJob(jobId, options = {}) {
             return;
         }
         console.error("SAM3 job poll failed", err);
-        if (!options.silent) {
-            setSam3Message(`Polling failed: ${err.message || err}`, "error");
+        if (err?.httpStatus === 404) {
+            sam3TrainState.activeJobId = null;
+            updateSam3Ui(missingJobSnapshot(jobId, sam3TrainState.lastJobSnapshot));
+            if (!options.silent) {
+                setSam3Message(JOB_POLL_MISSING_MESSAGE, "error");
+            }
+            return;
         }
+        if (!options.silent) {
+            setSam3Message(JOB_POLL_RETRY_MESSAGE, "warn");
+        }
+        sam3TrainState.pollHandle = window.setTimeout(() => {
+            pollSam3TrainingJob(jobId, options).catch((error) => console.error("SAM3 poll failed", error));
+        }, JOB_POLL_RETRY_DELAY_MS);
     }
 }
 
@@ -19214,7 +19262,7 @@ async function pollSegBuilderJob(jobId, { force = false } = {}) {
     try {
         const encodedJobId = encodeURIComponent(jobId);
         const resp = await fetch(`${API_ROOT}/segmentation/build/jobs/${encodedJobId}`);
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        if (!resp.ok) throw jobPollHttpError(resp.status);
         const data = await resp.json();
         // Ignore stale poll responses if a newer poll superseded this one.
         if (requestId !== segBuilderState.pollRequestId) {
@@ -19252,6 +19300,22 @@ async function pollSegBuilderJob(jobId, { force = false } = {}) {
             return;
         }
         console.error("Failed to poll segmentation builder job", err);
+        if (segBuilderState.activeJobId && segBuilderState.activeJobId !== jobId) {
+            return;
+        }
+        clearTimeout(segBuilderState.pollTimer);
+        segBuilderState.pollTimer = null;
+        if (err?.httpStatus === 404) {
+            segBuilderState.activeJobId = null;
+            setSegBuilderMessage(JOB_POLL_MISSING_MESSAGE, "error");
+            return;
+        }
+        setSegBuilderMessage(JOB_POLL_RETRY_MESSAGE, "warn");
+        segBuilderState.pollTimer = setTimeout(() => {
+            pollSegBuilderJob(jobId).catch((pollError) => {
+                console.error("Segmentation builder poll tick failed", pollError);
+            });
+        }, JOB_POLL_RETRY_DELAY_MS);
     } finally {
         if (requestId === segBuilderState.pollRequestId) {
             segBuilderState.pollInFlight = false;
@@ -20593,7 +20657,7 @@ async function pollQwenTrainingJob(jobId, { force = false } = {}) {
         const encodedJobId = encodeURIComponent(jobId);
         const resp = await fetch(`${API_ROOT}/qwen/train/jobs/${encodedJobId}`);
         if (!resp.ok) {
-            throw new Error(`HTTP ${resp.status}`);
+            throw jobPollHttpError(resp.status);
         }
         const job = await resp.json();
         if (requestId !== qwenTrainState.pollRequestId) {
@@ -20601,6 +20665,7 @@ async function pollQwenTrainingJob(jobId, { force = false } = {}) {
         }
         qwenTrainState.activeJobId = job.job_id;
         updateQwenTrainingUI(job);
+        clearJobPollRetryMessage(qwenTrainElements.message, setQwenTrainMessage);
         const terminalStates = new Set(["succeeded", "failed", "cancelled"]);
         if (!terminalStates.has(job.status)) {
             scheduleQwenJobPoll(job.job_id);
@@ -20613,7 +20678,14 @@ async function pollQwenTrainingJob(jobId, { force = false } = {}) {
             return;
         }
         console.error("pollQwenTrainingJob error", error);
-        setQwenTrainMessage(error.message || "Unable to load job", "error");
+        if (error?.httpStatus === 404) {
+            qwenTrainState.activeJobId = null;
+            updateQwenTrainingUI(missingJobSnapshot(jobId, qwenTrainState.lastJobSnapshot));
+            setQwenTrainMessage(JOB_POLL_MISSING_MESSAGE, "error");
+            return;
+        }
+        setQwenTrainMessage(JOB_POLL_RETRY_MESSAGE, "warn");
+        scheduleQwenJobPoll(jobId, JOB_POLL_RETRY_DELAY_MS);
     }
 }
 
@@ -20826,7 +20898,7 @@ function initQwenTrainingTab() {
             const encodedJobId = encodeURIComponent(jobId);
             const resp = await fetch(`${API_ROOT}/yolo/train/jobs/${encodedJobId}`);
             if (!resp.ok) {
-                throw new Error(`HTTP ${resp.status}`);
+                throw jobPollHttpError(resp.status);
             }
             const job = await resp.json();
             if (requestId !== yoloTrainState.pollRequestId) {
@@ -20834,6 +20906,7 @@ function initQwenTrainingTab() {
             }
             yoloTrainState.activeJobId = job.job_id;
             updateYoloTrainingUI(job);
+            clearJobPollRetryMessage(yoloTrainElements.message, setYoloTrainMessage);
             const terminalStates = new Set(["succeeded", "failed", "cancelled", "blocked"]);
             if (!terminalStates.has(job.status)) {
                 scheduleYoloJobPoll(job.job_id);
@@ -20846,7 +20919,14 @@ function initQwenTrainingTab() {
                 return;
             }
             console.error("pollYoloTrainingJob error", error);
-            setYoloTrainMessage(error.message || "Unable to load job", "error");
+            if (error?.httpStatus === 404) {
+                yoloTrainState.activeJobId = null;
+                updateYoloTrainingUI(missingJobSnapshot(jobId, yoloTrainState.lastJobSnapshot));
+                setYoloTrainMessage(JOB_POLL_MISSING_MESSAGE, "error");
+                return;
+            }
+            setYoloTrainMessage(JOB_POLL_RETRY_MESSAGE, "warn");
+            scheduleYoloJobPoll(jobId, JOB_POLL_RETRY_DELAY_MS);
         }
     }
 
@@ -21378,7 +21458,7 @@ async function cancelYoloTrainingJobRequest() {
             const encodedJobId = encodeURIComponent(jobId);
             const resp = await fetch(`${API_ROOT}/rfdetr/train/jobs/${encodedJobId}`);
             if (!resp.ok) {
-                throw new Error(`HTTP ${resp.status}`);
+                throw jobPollHttpError(resp.status);
             }
             const job = await resp.json();
             if (requestId !== rfdetrTrainState.pollRequestId) {
@@ -21386,6 +21466,7 @@ async function cancelYoloTrainingJobRequest() {
             }
             rfdetrTrainState.activeJobId = job.job_id;
             updateRfDetrTrainingUI(job);
+            clearJobPollRetryMessage(rfdetrTrainElements.message, setRfDetrTrainMessage);
             const terminalStates = new Set(["succeeded", "failed", "cancelled"]);
             if (!terminalStates.has(job.status)) {
                 scheduleRfDetrJobPoll(job.job_id);
@@ -21398,7 +21479,14 @@ async function cancelYoloTrainingJobRequest() {
                 return;
             }
             console.error("pollRfDetrTrainingJob error", error);
-            setRfDetrTrainMessage(error.message || "Unable to load job", "error");
+            if (error?.httpStatus === 404) {
+                rfdetrTrainState.activeJobId = null;
+                updateRfDetrTrainingUI(missingJobSnapshot(jobId, rfdetrTrainState.lastJobSnapshot));
+                setRfDetrTrainMessage(JOB_POLL_MISSING_MESSAGE, "error");
+                return;
+            }
+            setRfDetrTrainMessage(JOB_POLL_RETRY_MESSAGE, "warn");
+            scheduleRfDetrJobPoll(jobId, JOB_POLL_RETRY_DELAY_MS);
         }
     }
 
@@ -22003,14 +22091,28 @@ async function cancelRfDetrTrainingJobRequest() {
             const encodedJobId = encodeURIComponent(jobId);
             const resp = await fetch(`${API_ROOT}/clip/train/${encodedJobId}`);
             if (!resp.ok) {
-                throw new Error(`HTTP ${resp.status}`);
+                throw jobPollHttpError(resp.status);
             }
             const status = await resp.json();
+            clearJobPollRetryMessage(trainingElements.message, setTrainingMessage);
             renderTrainingStatus(status);
         } catch (error) {
             console.warn("Polling training job failed", error);
-            setTrainingMessage(`Error polling training job: ${error.message || error}`, "error");
+            if (trainingState.activeJobId !== jobId) {
+                return;
+            }
             stopTrainingPoll();
+            if (error?.httpStatus === 404) {
+                trainingState.activeJobId = null;
+                renderTrainingStatus(missingJobSnapshot(jobId, trainingState.jobs.get(jobId)));
+                return;
+            }
+            setTrainingMessage(JOB_POLL_RETRY_MESSAGE, "warn");
+            trainingState.pollHandle = setTimeout(() => {
+                pollTrainingJob(jobId).catch((err) => {
+                    console.error("Training poll error", err);
+                });
+            }, JOB_POLL_RETRY_DELAY_MS);
         }
     }
 
@@ -50013,11 +50115,11 @@ async function cancelRfDetrTrainingJobRequest() {
         agentState.pollInFlight = false;
     }
 
-    function scheduleAgentPoll() {
+    function scheduleAgentPoll(delayMs = 2000) {
         stopAgentPoll();
         agentState.pollTimer = setInterval(() => {
             refreshAgentLatest({ silent: true }).catch((err) => console.error("Agent mining refresh failed", err));
-        }, 2000);
+        }, delayMs);
     }
 
     async function refreshAgentLatest(options = {}) {
@@ -50047,13 +50149,14 @@ async function cancelRfDetrTrainingJobRequest() {
                 stopAgentPoll();
                 return;
             }
-            if (!resp.ok) throw new Error(parseApiError(await resp.text(), `HTTP ${resp.status}`));
+            if (!resp.ok) throw jobPollHttpError(resp.status, parseApiError(await resp.text(), `HTTP ${resp.status}`));
             const job = await resp.json();
             // Ignore stale latest-job responses if a newer refresh superseded this one.
             if (requestId !== agentState.latestRefreshRequestId) {
                 return;
             }
             agentState.lastJob = job;
+            clearJobPollRetryMessage(agentElements.status, setAgentStatus);
             if (!silent) setAgentStatus(`Latest job: ${job.status}`, "success");
             updateAgentProgress(job);
             renderAgentResults(job.result);
@@ -50073,6 +50176,19 @@ async function cancelRfDetrTrainingJobRequest() {
                 return;
             }
             console.error("Agent mining latest failed", err);
+            if (isAgentJobBusyStatus(agentState.lastJob?.status)) {
+                if (err?.httpStatus !== 404) {
+                    setAgentStatus(JOB_POLL_RETRY_MESSAGE, "warn");
+                    scheduleAgentPoll(JOB_POLL_RETRY_DELAY_MS);
+                    return;
+                }
+                // Forget the lost job so a new one can be started.
+                agentState.lastJob = null;
+                setAgentStatus(JOB_POLL_MISSING_MESSAGE, "error");
+                syncAgentRunButtonAvailability();
+                stopAgentPoll();
+                return;
+            }
             setAgentResultsMessage(`Fetch failed: ${err.message || err}`, "error");
             setAgentStatus(`Fetch failed: ${err.message || err}`, "error");
             stopAgentPoll();
@@ -60525,13 +60641,14 @@ async function cancelRfDetrTrainingJobRequest() {
                 const resp = await fetch(`${API_ROOT}/class_analysis/cluster_search/${encodeURIComponent(clusterJobId)}`);
                 const detail = await resp.text();
                 if (!resp.ok) {
-                    throw new Error(parseApiError(detail, `HTTP ${resp.status}`));
+                    throw jobPollHttpError(resp.status, parseApiError(detail, `HTTP ${resp.status}`));
                 }
                 if (requestId !== classSplitState.clusterSearchRequestId) {
                     return;
                 }
                 const job = parseJsonObjectSafe(detail, {});
                 renderClassSplitClusterProgress(job);
+                clearJobPollRetryMessage(classSplitElements.clusterStatus, setClassSplitClusterStatus);
                 const status = String(job.status || "").toLowerCase();
                 if (status === "completed") {
                     classSplitState.clusterSearchActive = false;
@@ -60557,6 +60674,12 @@ async function cancelRfDetrTrainingJobRequest() {
             } catch (error) {
                 console.error("Data Quality Explorer subclass cluster poll failed", error);
                 if (requestId !== classSplitState.clusterSearchRequestId) {
+                    return;
+                }
+                // Inactive here means the finished result could not be applied; polling again cannot help.
+                if (classSplitState.clusterSearchActive && error?.httpStatus !== 404) {
+                    setClassSplitClusterStatus(JOB_POLL_RETRY_MESSAGE, "warn");
+                    classSplitState.clusterSearchPollTimer = window.setTimeout(run, JOB_POLL_RETRY_DELAY_MS);
                     return;
                 }
                 classSplitState.clusterSearchActive = false;

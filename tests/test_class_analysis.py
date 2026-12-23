@@ -10066,8 +10066,8 @@ def test_class_analysis_qwen_review_builds_cached_class_concept_briefs(tmp_path,
         point_id="p0",
         request={"model_id": "test-model", "enable_class_concept_briefs": True},
     )
-    with api.CLASS_ANALYSIS_QWEN_REVIEW_JOBS_LOCK:
-        api.CLASS_ANALYSIS_QWEN_REVIEW_JOBS[review.review_id] = review
+    # Undone after the test: a queued review left behind blocks storage cleanup.
+    monkeypatch.setitem(api.CLASS_ANALYSIS_QWEN_REVIEW_JOBS, review.review_id, review)
 
     packet = api._class_analysis_qwen_review_build_concept_briefs(
         review,

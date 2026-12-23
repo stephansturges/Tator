@@ -362,15 +362,26 @@ class RuntimeSupervisor:
             self._event_locked("runtime_storage_failed")
             raise RuntimeRejected("runtime_state_unavailable") from exc
 
-    def _write_journal_locked(self):
-        records = []
-        for record in self._requests.values():
+    @staticmethod
+    def _journal_row(record):
+        """One request as journal JSON. A finished request no longer changes,
+        so its text is kept: the whole history is written on every step of
+        every tool request."""
+        text = record.get("journal_row")
+        if text is None:
             row = {key: value for key, value in record.items() if key not in {"context", "payload", "result", "payload_bytes", "result_bytes"}}
             # Runtime credentials and pixels never belong in recovery metadata.
-            row["context"] = {**record["context"].as_dict(), "model_config": {}}
-            records.append(row)
-        data = _json({"schema": "hosted-runtime-v1", "instance_id": self.instance_id,
-                      "phase": self._phase, "heavy_id": self._heavy_id, "requests": records}).encode()
+            context = record["context"]
+            row["context"] = {name: {} if name == "model_config" else getattr(context, name) for name in context.__dataclass_fields__}
+            text = _json(row)
+            if record["state"] in TERMINAL:
+                record["journal_row"] = text
+        return text
+
+    def _write_journal_locked(self):
+        head = _json({"heavy_id": self._heavy_id, "instance_id": self.instance_id, "phase": self._phase})
+        data = (head[:-1] + ',"requests":[' + ",".join(self._journal_row(record) for record in self._requests.values())
+                + '],"schema":"hosted-runtime-v1"}').encode()
         partial = self.root / ".runtime-state.tmp"
         fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "wb") as stream:

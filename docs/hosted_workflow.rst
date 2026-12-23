@@ -524,6 +524,11 @@ queue, so earlier work can be reopened from the list.
        shows the request before generation
      - Permitted local Qwen model, or an enabled paid provider where offered
 
+You can go on drawing, moving or resizing while SAM or Auto Class works on an
+earlier box. If the tool fails, finds nothing, or is paused or switched off
+meanwhile, that box stays as you drew it. The next image opens once the tool has
+finished.
+
 Running a tool can add or refine draft annotations. Inspect the result before
 submitting or approving the image. A completed inference does not itself approve
 an image or change canonical membership. Retained caption-batch results remain

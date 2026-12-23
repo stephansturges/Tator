@@ -81351,8 +81351,11 @@ def create_class_analysis_cluster_search(parent_job_id: str, payload: Dict[str, 
     parent_job = _get_class_analysis_job(parent_job_id)
     if parent_job.status != "completed":
         raise HTTPException(status_code=HTTP_428_PRECONDITION_REQUIRED, detail="parent_job_not_completed")
-    result = get_class_analysis_result(parent_job.job_id)
-    summary = result.get("summary") if isinstance(result, dict) else {}
+    # The worker loads the full result; the scope is already on the job.
+    summary = parent_job.summary
+    if not (summary or {}).get("analysis_scope"):
+        result = get_class_analysis_result(parent_job.job_id)
+        summary = result.get("summary") if isinstance(result, dict) else {}
     if str((summary or {}).get("analysis_scope") or "") != "selected_class":
         raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="cluster_search_requires_selected_class")
     _prune_job_registry(CLASS_ANALYSIS_CLUSTER_JOBS, CLASS_ANALYSIS_CLUSTER_JOBS_LOCK)

@@ -1,7 +1,7 @@
 (() => {
     "use strict";
     const $ = (id) => document.getElementById(id);
-    const state = { session: null, sessionEpoch: 0, datasets: [], images: [], selected: new Map(), users: [], view: "confirmed", cursor: null, total: null, sequence: 0, workspaceSequence: 0, userSequence: 0, classSequence: 0, submissionSequence: 0, countSequence: 0, classDataset: null, submissions: [], submissionImages: new Set(), selectionAnchor: null, detail: null, filters: {q: "", incoming: "incoming", tranche: "", annotator: ""} };
+    const state = { session: null, sessionEpoch: 0, datasets: [], images: [], selected: new Map(), users: [], view: "confirmed", cursor: null, total: null, sequence: 0, gridEpoch: 0, workspaceSequence: 0, userSequence: 0, classSequence: 0, submissionSequence: 0, countSequence: 0, classDataset: null, submissions: [], submissionImages: new Set(), selectionAnchor: null, detail: null, filters: {q: "", incoming: "incoming", tranche: "", annotator: ""} };
     const op = () => crypto.randomUUID();
     const node = (tag, text, className) => { const element = document.createElement(tag); if (text !== undefined) element.textContent = text; if (className) element.className = className; return element; };
     const count = (value, one, many = `${one}s`) => `${Number(value || 0).toLocaleString()} ${value === 1 ? one : many}`;
@@ -295,7 +295,7 @@
     }
     function clearSelection() { state.selected.clear(); state.selectionAnchor = null; document.querySelectorAll(".hosted-card input").forEach((input) => { input.checked = false; }); selection(); }
     function invalidateImages() {
-        ++state.sequence; clearSelection(); state.images = []; state.cursor = null; state.total = null;
+        ++state.sequence; ++state.gridEpoch; clearSelection(); state.images = []; state.cursor = null; state.total = null;
         $("imageGrid").replaceChildren(); $("imageMatchCount").textContent = ""; $("more").hidden = true; $("moreAll").hidden = true;
         return {sequence: state.sequence, dataset: $("datasetChoice").value, view: state.view};
     }
@@ -309,8 +309,14 @@
     }
     function syncChecks() { document.querySelectorAll("#imageGrid input[data-image]").forEach(input => { input.checked = state.selected.has(input.dataset.image); }); selection(); }
     async function selectMatching() {
-        const authority = state.session, captured = {sequence: state.sequence, dataset: $("datasetChoice").value, view: state.view}, filters = JSON.stringify(state.filters);
-        const stale = () => authority !== state.session || !currentImages(captured) || filters !== JSON.stringify(state.filters);
+        // The grid may append further pages meanwhile; only a new list makes this one out of date.
+        const authority = state.session, epoch = state.gridEpoch, dataset = $("datasetChoice").value, view = state.view, filters = JSON.stringify(state.filters);
+        const stale = () => {
+            if (authority !== state.session || dataset !== $("datasetChoice").value || view !== state.view) return true;
+            if (epoch === state.gridEpoch && filters === JSON.stringify(state.filters)) return false;
+            drawMatchCount(); notice("The list changed while images were being collected. Choose Select all matching again.", true);
+            return true;
+        };
         const rows = []; let cursor = null, total = 0;
         do {
             const query = queueQuery(500);
@@ -505,6 +511,7 @@
     }
     async function loadImages(append = false, limit = 100, fetched = null) {
         const sequence = ++state.sequence;
+        if (!append) ++state.gridEpoch;
         const id = $("datasetChoice").value, captured = {sequence, dataset: id, view: state.view}, filters = JSON.stringify(state.filters);
         if (!append) refreshCounts();
         syncDatasetActions();

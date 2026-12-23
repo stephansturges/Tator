@@ -494,28 +494,30 @@ class HostedOperations:
         stage = Path(tempfile.mkdtemp(prefix=".hosted-view-", dir=destination.parent))
         published = False
         try:
-            with self.artifacts.exclusive():
-                for entry in self._snapshot_entries(manifest, unsplit_as_train=unsplit_as_train, media_views=media_views):
-                    target = stage / entry.path
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with target.open("xb") as output:
-                        if entry.artifact is not None:
-                            with self.artifacts.open(entry.artifact) as source:
-                                shutil.copyfileobj(source, output, length=1024 * 1024)
-                        else:
-                            output.write(entry.data)
-                        output.flush()
-                        os.fchmod(output.fileno(), 0o400)
-                        os.fsync(output.fileno())
-                for directory, _, _ in os.walk(stage, topdown=False):
-                    fsync_directory(Path(directory))
-                # Short final admission: revoke/logout cannot interleave with
-                # publication after this authenticated transaction is admitted.
-                with self.store.transaction() as con:
-                    self.store._actor(con, actor, admin=True)
-                    os.rename(stage, destination)
-                    published = True
-                    fsync_directory(destination.parent)
+            # No shared artifact lock: the snapshot's media are referenced, so
+            # collection cannot remove them, and copying a whole dataset under
+            # that lock would stop every tool request and first image view.
+            for entry in self._snapshot_entries(manifest, unsplit_as_train=unsplit_as_train, media_views=media_views):
+                target = stage / entry.path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("xb") as output:
+                    if entry.artifact is not None:
+                        with self.artifacts.open(entry.artifact) as source:
+                            shutil.copyfileobj(source, output, length=1024 * 1024)
+                    else:
+                        output.write(entry.data)
+                    output.flush()
+                    os.fchmod(output.fileno(), 0o400)
+                    os.fsync(output.fileno())
+            for directory, _, _ in os.walk(stage, topdown=False):
+                fsync_directory(Path(directory))
+            # Short final admission: revoke/logout cannot interleave with
+            # publication after this authenticated transaction is admitted.
+            with self.store.transaction() as con:
+                self.store._actor(con, actor, admin=True)
+                os.rename(stage, destination)
+                published = True
+                fsync_directory(destination.parent)
             return {"root": str(destination), "snapshot_id": snapshot_id, "dataset_id": manifest["dataset_id"],
                     "dataset_revision": manifest["revision"], "image_count": len(manifest["images"]),
                     "manifest_sha256": _digest(manifest)}

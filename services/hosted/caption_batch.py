@@ -19,6 +19,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from services.hosted.artifacts import fsync_directory
 from services.hosted.caption_case import CaptionSettings
 from services.hosted.errors import DomainError
 from services.hosted.runtime import AdapterSpec, RequestContext, RuntimeRejected, TERMINAL
@@ -411,19 +412,21 @@ class CaptionBatches:
             selected_ids = set(image_ids)
             content = frozen or json.loads(_json({**manifest, "snapshot_id": body.snapshot_id,
                 "images": [image for image in manifest["images"] if image["id"] in selected_ids]}))
-            with self.tools.artifacts.exclusive():
-                for image in content["images"]:
-                    view = image.get('working_media') if frozen else self.tools.media.resolve(image["media_hash"])
-                    ref = self.tools.artifacts.pin(self.tools.media.reference(view), directory)
-                    image["working_media"] = view
-                    image["media_path"] = str(directory / ref.sha256)
-                captured_path = directory / 'canonical-snapshot.json'
-                if captured_path.exists():
-                    old = _read(captured_path, 512 * 1024 * 1024)
-                    if _json(old) != _json(content):
-                        raise DomainError('media_policy_upgrade_required', 409)
-                else:
-                    _atomic(captured_path, content)
+            # As in a heavy admission: these images are referenced, so they need
+            # no shared lock, and one directory sync serves all their links.
+            for image in content["images"]:
+                view = image.get('working_media') if frozen else self.tools.media.resolve(image["media_hash"])
+                ref = self.tools.artifacts.pin(self.tools.media.reference(view), directory, sync=False)
+                image["working_media"] = view
+                image["media_path"] = str(directory / ref.sha256)
+            fsync_directory(directory)
+            captured_path = directory / 'canonical-snapshot.json'
+            if captured_path.exists():
+                old = _read(captured_path, 512 * 1024 * 1024)
+                if _json(old) != _json(content):
+                    raise DomainError('media_policy_upgrade_required', 409)
+            else:
+                _atomic(captured_path, content)
             if body.provider == "openai":
                 self._run_paid(actor, job_id, body, identity, content, image_ids, history, directory, known)
                 if self._execution_input(actor, body, row)[2] != identity:

@@ -228,14 +228,21 @@ class ArtifactStore:
                 os.fchmod(output.fileno(), 0o400)
                 os.fsync(output.fileno())
             reference = ArtifactRef(checksum, size)
+            existing = None
             with self.exclusive():
                 target = self._path(checksum, create=True)
                 try:
                     # Linking is atomic and cannot replace an existing object.
                     os.link(stage, target, follow_symlinks=False)
                 except FileExistsError:
-                    self.verify(reference)
+                    existing = open_regular(target)
                 fsync_directory(target.parent)
+            if existing is not None:
+                # Hash the stored copy outside the shared lock (unless the
+                # caller holds it): a large file must not make others wait.
+                with existing:
+                    if hash_stream(existing) != (checksum, size):
+                        raise ArtifactError("Artifact hash or size mismatch.")
             return reference
         finally:
             stage.unlink(missing_ok=True)

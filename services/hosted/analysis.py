@@ -574,13 +574,14 @@ class CanonicalAnalysis:
         directory = Path(pin_directory)
         directory.mkdir(parents=True, exist_ok=True)
         inputs = []
-        with self.artifacts.exclusive():
-            for relative, digest, size in selected:
-                name = relative[len(prefix):]
-                if not name or '\\' in name or any(part in {'', '.', '..'} for part in name.split('/')):
-                    raise DomainError('analysis_native_artifact_invalid', 409)
-                self.artifacts.pin(ArtifactRef(digest, size), directory)
-                inputs.append({'namespace': 'dqe_parent', 'relative_path': name, 'path': str((directory / digest).resolve()), 'sha256': digest, 'size_bytes': size})
+        # Published artifacts are referenced, so they need no lock around the
+        # loop; pin() hashes each file outside the lock it takes for its link.
+        for relative, digest, size in selected:
+            name = relative[len(prefix):]
+            if not name or '\\' in name or any(part in {'', '.', '..'} for part in name.split('/')):
+                raise DomainError('analysis_native_artifact_invalid', 409)
+            self.artifacts.pin(ArtifactRef(digest, size), directory)
+            inputs.append({'namespace': 'dqe_parent', 'relative_path': name, 'path': str((directory / digest).resolve()), 'sha256': digest, 'size_bytes': size})
         return {'snapshot_id': job['snapshot_id'], 'dataset_id': manifest['dataset_id'],
                 'parent_analysis': {'job_id': job_id, 'native_job_id': native_id, 'snapshot_id': job['snapshot_id']},
                 'cache_inputs': inputs}
@@ -602,8 +603,7 @@ class CanonicalAnalysis:
         if row is None:
             return None
         directory = Path(pin_directory)
-        with self.artifacts.exclusive():
-            self.artifacts.pin(ArtifactRef(row[0], row[1]), directory)
+        self.artifacts.pin(ArtifactRef(row[0], row[1]), directory)
         return {'namespace': 'pruning_cache', 'relative_path': 'descriptors.sqlite3', 'path': str((directory / row[0]).resolve()),
                 'sha256': row[0], 'size_bytes': row[1]}
 
@@ -721,14 +721,14 @@ class CanonicalAnalysis:
                 grant = authority.validate(con, request_id, job_id=job_id)
                 if str(native_root) != json.loads(grant['context_json'])['model_config'].get('native_root'):
                     raise DomainError('heavy_job_scope_invalid', 409)
-                job, manifest, request = self._job(con, job_id)
         else:
             if self.store.raw_receipt(actor, operation_id):
                 return self.store._command(actor, operation_id, "publish_native_analysis", payload,
                     lambda con: (_ for _ in ()).throw(DomainError("analysis_receipt_missing", 409)), admin=True)
             with self.store.read_connection() as con:
                 self.store._actor(con, actor, admin=True)
-                job, manifest, request = self._job(con, job_id)
+        with self.store.read_connection() as con:
+            job, manifest, request = self._job(con, job_id)
         if (output.get("snapshot_id") != job["snapshot_id"] or output.get("dataset_id") != manifest["dataset_id"]
                 or output.get("revision") != manifest["revision"] or output.get("operation") != job["consumer"]):
             raise DomainError("analysis_native_result_mismatch", 409)
@@ -740,34 +740,45 @@ class CanonicalAnalysis:
         receipt = json.loads(receipt_path.read_text())
         if receipt.get("state") != "complete" or receipt.get("operation") != job["consumer"]:
             raise DomainError("analysis_native_result_mismatch", 409)
-        relative_names = set()
+        # Copy and hash every output before taking the shared lock: that can be
+        # gigabytes, and all tool requests and first image views wait for it.
+        retained, sources, result = [], {}, None
+        for item in receipt["artifacts"]:
+            relative = item["relative_path"]
+            if (not isinstance(relative, str) or "\\" in relative or relative.startswith("/")
+                    or any(part in {"", ".", ".."} for part in relative.split("/")) or relative in sources):
+                raise DomainError("analysis_native_artifact_invalid", 409)
+            path = _inside(directory / relative, directory.resolve(strict=True))
+            reference = ArtifactRef(item["sha256"], item["size_bytes"])
+            if self.artifacts.contains(reference):
+                self.artifacts.verify(reference)
+            else:
+                self.artifacts.put_file(path, expected_sha256=reference.sha256, expected_size=reference.size_bytes)
+            sources[relative] = path
+            retained.append({"relative_path": relative, **reference.as_dict()})
+            if relative == receipt["result_path"]:
+                with self.artifacts.open(reference) as stream:
+                    result = json.load(stream)
+        if (not isinstance(result, dict) or result.get("snapshot_id") != job["snapshot_id"]
+                or result.get("dataset_id") != manifest["dataset_id"] or result.get("revision") != manifest["revision"]):
+            raise DomainError("analysis_native_result_mismatch", 409)
+        wrapped = _json({"job_id": job_id, "snapshot_id": job["snapshot_id"], "request": request,
+                         "result": result, "artifacts": retained, "native_receipt_sha256": output["receipt_sha256"]}).encode()
+        engine = result.get("engine_result") or {}
+        public = engine.get("result") if isinstance(engine.get("result"), dict) else engine
+        view = {"native_job_id": engine.get("native_job_id"), "consumer": job["consumer"],
+                "image_count": len(manifest["images"]),
+                "result": {key: value for key, value in public.items() if key not in {"points"}},
+                "dataset_id": manifest["dataset_id"], "snapshot_id": job["snapshot_id"], "revision": manifest["revision"]}
+        reference = self.artifacts.put_bytes(wrapped)
         with self.artifacts.exclusive():
-            retained = []
-            result = None
-            for item in receipt["artifacts"]:
-                relative = item["relative_path"]
-                if (not isinstance(relative, str) or "\\" in relative or relative.startswith("/")
-                        or any(part in {"", ".", ".."} for part in relative.split("/")) or relative in relative_names):
-                    raise DomainError("analysis_native_artifact_invalid", 409)
-                relative_names.add(relative)
-                path = _inside(directory / relative, directory.resolve(strict=True))
-                reference = self.artifacts.put_file(path, expected_sha256=item["sha256"], expected_size=item["size_bytes"])
-                retained.append({"relative_path": relative, **reference.as_dict()})
-                if relative == receipt["result_path"]:
-                    with self.artifacts.open(reference) as stream:
-                        result = json.load(stream)
-            if (not isinstance(result, dict) or result.get("snapshot_id") != job["snapshot_id"]
-                    or result.get("dataset_id") != manifest["dataset_id"] or result.get("revision") != manifest["revision"]):
-                raise DomainError("analysis_native_result_mismatch", 409)
-            wrapped = {"job_id": job_id, "snapshot_id": job["snapshot_id"], "request": request,
-                       "result": result, "artifacts": retained, "native_receipt_sha256": output["receipt_sha256"]}
-            engine = result.get("engine_result") or {}
-            public = engine.get("result") if isinstance(engine.get("result"), dict) else engine
-            view = {"native_job_id": engine.get("native_job_id"), "consumer": job["consumer"],
-                    "image_count": len(manifest["images"]),
-                    "result": {key: value for key, value in public.items() if key not in {"points"}},
-                    "dataset_id": manifest["dataset_id"], "snapshot_id": job["snapshot_id"], "revision": manifest["revision"]}
-            reference = self.artifacts.put_bytes(_json(wrapped).encode())
+            # Nothing refers to these objects yet, so a storage purge may have
+            # removed one since. Under the lock that can no longer happen.
+            for item in retained:
+                if not self.artifacts.contains(ArtifactRef(item["sha256"], item["size_bytes"])):
+                    self.artifacts.put_file(sources[item["relative_path"]], expected_sha256=item["sha256"], expected_size=item["size_bytes"])
+            if not self.artifacts.contains(reference):
+                self.artifacts.put_bytes(wrapped)
             def run(con):
                 current = self._job_row(con, job_id)
                 if current["state"] != "captured":

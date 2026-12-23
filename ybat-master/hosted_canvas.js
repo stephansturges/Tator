@@ -1122,6 +1122,8 @@
         if (!queue || scopeLeft || recoveryRequired) throw new Error("Recover the retained draft or open its current work queue before changing images.");
         if (busy || handoff) throw new Error("Wait for the current save or handoff before changing images.");
         if (targetId === imageId) return;
+        // A box still waiting for its tool is left out of saves, so leaving now would lose it.
+        if (window.TatorHostedCanvas.hasPendingTools()) throw new Error("Wait for the current annotation tool, or cancel it before changing images.");
         if (submittingLeft.has(targetId)) throw new Error("That image is being submitted for review.");
         if ([...activeTools.values()].some((item) => !["sam_preload", "sam_state"].includes(item.operation))) throw new Error("Wait for the current annotation tool, or cancel it before changing images.");
         busy = true; pauseMediaPrefetch(targetId); update();

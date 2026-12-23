@@ -23888,7 +23888,9 @@ async function cancelRfDetrTrainingJobRequest() {
         if (uuid) {
             delete pendingApiBboxes[uuid];
         }
-        const box = Object.values(bboxes[imageName] || {}).flat().find((item) => item && item.uuid === uuid);
+        // A hosted image that was left behind is read from the server again, without this box.
+        const stillOpen = !hostedMode || imageName === currentImage?.name;
+        const box = stillOpen && Object.values(bboxes[imageName] || {}).flat().find((item) => item && item.uuid === uuid);
         const reason = String(err?.message || err || "unknown error").replace(/[.\s]+$/, "");
         const message = box
             ? `${label} could not refine this box: ${reason}. Your box was kept as drawn.`

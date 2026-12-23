@@ -17491,7 +17491,7 @@ async function pollPromptSearchJob(force = false) {
     promptSearchState.pollInFlight = true;
     try {
         const resp = await fetch(`${API_ROOT}/sam3/prompt_helper/jobs/${encodeURIComponent(jobId)}`);
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        if (!resp.ok) throw jobPollHttpError(resp.status);
         const job = await resp.json();
         if (requestId !== promptSearchState.pollRequestId || promptSearchState.activeJobId !== jobId) {
             return;
@@ -17527,6 +17527,15 @@ async function pollPromptSearchJob(force = false) {
             return;
         }
         console.error("Prompt search poll failed", err);
+        if (err?.httpStatus === 404) {
+            clearInterval(promptSearchState.pollHandle);
+            promptSearchState.pollHandle = null;
+            promptSearchState.activeJobId = null;
+            if (promptSearchElements.runButton) promptSearchElements.runButton.disabled = false;
+            if (promptSearchElements.status) promptSearchElements.status.textContent = "Idle";
+            setPromptSearchMessage(JOB_POLL_MISSING_MESSAGE, "error");
+            return;
+        }
         setPromptSearchMessage(`Poll failed: ${err.message || err}`, "error");
     } finally {
         if (requestId === promptSearchState.pollRequestId) {
@@ -17546,7 +17555,7 @@ async function pollPromptRecipeJob(force = false) {
     promptRecipeState.pollInFlight = true;
     try {
         const resp = await fetch(`${API_ROOT}/sam3/prompt_helper/jobs/${encodeURIComponent(jobId)}`);
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        if (!resp.ok) throw jobPollHttpError(resp.status);
         const job = await resp.json();
         if (requestId !== promptRecipeState.pollRequestId || promptRecipeState.activeJobId !== jobId) {
             return;
@@ -17582,6 +17591,15 @@ async function pollPromptRecipeJob(force = false) {
             return;
         }
         console.error("Prompt recipe poll failed", err);
+        if (err?.httpStatus === 404) {
+            clearInterval(promptRecipeState.pollHandle);
+            promptRecipeState.pollHandle = null;
+            promptRecipeState.activeJobId = null;
+            if (promptRecipeElements.runButton) promptRecipeElements.runButton.disabled = false;
+            if (promptRecipeElements.status) promptRecipeElements.status.textContent = "Idle";
+            setPromptRecipeMessage(JOB_POLL_MISSING_MESSAGE, "error");
+            return;
+        }
         setPromptRecipeMessage(`Poll failed: ${err.message || err}`, "error");
     } finally {
         if (requestId === promptRecipeState.pollRequestId) {
@@ -17953,7 +17971,7 @@ async function pollPromptHelperJob(force = false) {
     promptHelperState.pollInFlight = true;
     try {
         const resp = await fetch(`${API_ROOT}/sam3/prompt_helper/jobs/${encodeURIComponent(jobId)}`);
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        if (!resp.ok) throw jobPollHttpError(resp.status);
         const job = await resp.json();
         if (requestId !== promptHelperState.pollRequestId || promptHelperState.activeJobId !== jobId) {
             return;
@@ -17992,6 +18010,15 @@ async function pollPromptHelperJob(force = false) {
             return;
         }
         console.error("Prompt helper poll failed", err);
+        if (err?.httpStatus === 404) {
+            clearInterval(promptHelperState.pollHandle);
+            promptHelperState.pollHandle = null;
+            promptHelperState.activeJobId = null;
+            if (promptHelperElements.evaluateButton) promptHelperElements.evaluateButton.disabled = false;
+            if (promptHelperElements.status) promptHelperElements.status.textContent = "Idle";
+            setPromptHelperMessage(JOB_POLL_MISSING_MESSAGE, "error");
+            return;
+        }
         setPromptHelperMessage(`Poll failed: ${err.message || err}`, "error");
     } finally {
         if (requestId === promptHelperState.pollRequestId) {
@@ -42803,7 +42830,7 @@ async function cancelRfDetrTrainingJobRequest() {
                 const resp = await fetch(`${API_ROOT}/calibration/jobs/${encodeURIComponent(jobId)}`);
                 if (!resp.ok) {
                     const detail = await resp.text();
-                    throw new Error(detail || resp.statusText || `HTTP ${resp.status}`);
+                    throw jobPollHttpError(resp.status, detail || resp.statusText || `HTTP ${resp.status}`);
                 }
                 const job = await resp.json();
                 if (requestId !== qwenCalibrationState.pollRequestId || qwenCalibrationState.jobId !== jobId) {
@@ -42886,6 +42913,18 @@ async function cancelRfDetrTrainingJobRequest() {
                 }
             } catch (error) {
                 if (requestId !== qwenCalibrationState.pollRequestId || qwenCalibrationState.jobId !== jobId) {
+                    return;
+                }
+                if (error?.httpStatus === 404) {
+                    clearInterval(qwenCalibrationState.timerId);
+                    qwenCalibrationState.timerId = null;
+                    qwenCalibrationState.jobId = null;
+                    qwenCalibrationState.pollRequestId += 1;
+                    qwenCalibrationState.overlay?.close();
+                    emitCalibrationProgress(null);
+                    setCalibrationStatus("Job no longer exists");
+                    setCalibrationRecipeInfo(JOB_POLL_MISSING_MESSAGE);
+                    updateCalibrationButtons();
                     return;
                 }
                 emitCalibrationProgress({
@@ -51935,7 +51974,7 @@ async function cancelRfDetrTrainingJobRequest() {
             try {
                 const resp = await fetch(`${API_ROOT}/data_ingestion/jobs/${encodeURIComponent(jobId)}`);
                 const detail = await resp.text();
-                if (!resp.ok) throw new Error(parseApiError(detail, `HTTP ${resp.status}`));
+                if (!resp.ok) throw jobPollHttpError(resp.status, parseApiError(detail, `HTTP ${resp.status}`));
                 const job = parseJsonObjectSafe(detail, {});
                 if (requestId !== dataIngestionState.pollRequestId) return;
                 renderDataIngestionProgress(job);
@@ -51970,7 +52009,16 @@ async function cancelRfDetrTrainingJobRequest() {
                 }
                 dataIngestionState.pollTimer = window.setTimeout(run, 1200);
             } catch (error) {
+                if (requestId !== dataIngestionState.pollRequestId) return;
                 console.error("Data Ingestion poll failed", error);
+                if (error?.httpStatus === 404) {
+                    dataIngestionState.active = false;
+                    dataIngestionState.activeJobId = "";
+                    setDataIngestionStatus(`${JOB_POLL_MISSING_MESSAGE} Start the analysis again.`, "error");
+                    renderDataIngestionProgress({ status: "failed", progress: 1, message: "Job no longer exists" });
+                    refreshDataIngestionControls();
+                    return;
+                }
                 dataIngestionState.pollTimer = window.setTimeout(run, 2000);
             }
         };

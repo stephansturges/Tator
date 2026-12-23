@@ -487,7 +487,7 @@ class ClassAnalysisQualityApiTests(unittest.TestCase):
 
     def test_data_quality_explorer_assets_are_served_by_production_routes(self):
         for asset_name in (
-            "class_analysis_cache_admin.js",
+            "dqe_library.js",
             "class_split_controls.css",
         ):
             response = api.serve_tator_ui_asset(asset_name)

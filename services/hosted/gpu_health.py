@@ -13,7 +13,6 @@ import threading
 import time
 from collections.abc import Iterable
 
-MIB = 1024 * 1024
 _CACHE_SECONDS = 15.0
 _lock = threading.Lock()
 _cache: tuple[float, tuple | None] = (0.0, None)

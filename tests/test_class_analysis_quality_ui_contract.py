@@ -224,7 +224,6 @@ class ClassAnalysisQualityUiContractTests(unittest.TestCase):
         self.assertIn("html.theme-dark .class-split-workspace", CSS)
         self.assertIn("html.theme-pipboy .class-split-workspace", CSS)
         self.assertIn("body:has(#tabClassSplit.active) .ui-tooltip", CSS)
-        self.assertIn(".class-split-embedding-guide > summary::before", CSS)
 
 
 if __name__ == "__main__":

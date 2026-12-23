@@ -37,13 +37,11 @@
     font-size: 0.76rem;
 }
 
-.class-analysis-cache-card > summary::-webkit-details-marker,
-.class-split-embedding-guide > summary::-webkit-details-marker {
+.class-analysis-cache-card > summary::-webkit-details-marker {
     display: none;
 }
 
-.class-analysis-cache-card > summary::before,
-.class-split-embedding-guide > summary::before {
+.class-analysis-cache-card > summary::before {
     content: "";
     flex: 0 0 auto;
     width: 0.38rem;
@@ -55,8 +53,7 @@
     transition: transform 120ms ease;
 }
 
-.class-analysis-cache-card[open] > summary::before,
-.class-split-embedding-guide[open] > summary::before {
+.class-analysis-cache-card[open] > summary::before {
     transform: rotate(45deg);
 }
 
@@ -94,75 +91,6 @@
     background: var(--dqe-subtle);
 }
 
-.class-split-selector-explanation {
-    margin-top: 0;
-    padding-top: 0.4rem;
-    border-top-color: var(--dqe-border);
-}
-
-.class-split-embedding-guide {
-    overflow: hidden;
-    border: 1px solid var(--dqe-border);
-    border-radius: 2px;
-    color: var(--dqe-ink);
-    background: var(--dqe-surface);
-}
-
-.class-split-embedding-guide > summary {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 0.8rem;
-    padding: 0.5rem 0.65rem;
-    cursor: pointer;
-    color: var(--dqe-ink);
-    font-size: 0.78rem;
-    font-weight: 750;
-}
-
-.class-split-embedding-guide > summary small {
-    color: var(--dqe-muted);
-    font-size: 0.68rem;
-    font-weight: 500;
-    text-align: right;
-}
-
-.class-split-embedding-guide[open] > summary {
-    border-bottom: 1px solid var(--dqe-border);
-}
-
-.class-split-embedding-guide__body {
-    display: grid;
-    min-width: 0;
-    gap: 0.55rem;
-    padding: 0.65rem;
-}
-
-.class-split-embedding-guide .embedding-recipe-note__text {
-    min-width: 0;
-    max-height: none;
-    overflow: visible;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    overflow-wrap: anywhere;
-}
-
-.class-split-embedding-guide .embedding-recipe-note__summary {
-    display: grid;
-    gap: 0.12rem;
-    margin: 0;
-    color: var(--dqe-ink);
-    font-size: 0.78rem;
-    line-height: 1.35;
-}
-
-.class-split-embedding-guide .embedding-recipe-note__summary span {
-    color: var(--dqe-muted);
-    font-size: 0.72rem;
-    font-weight: 500;
-}
-
 .class-split-recipe-facts {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
@@ -193,24 +121,6 @@
     font-size: 0.68rem;
     line-height: 1.38;
     overflow-wrap: anywhere;
-}
-
-.class-split-embedding-guide__lead {
-    margin: 0;
-    color: var(--dqe-muted);
-    font-size: 0.68rem;
-    line-height: 1.38;
-}
-
-.class-split-embedding-guide__status {
-    margin: 0.42rem 0 0;
-    color: var(--dqe-muted);
-    font-size: 0.7rem;
-    font-weight: 650;
-}
-
-.class-split-embedding-guide__status[data-tone="custom"] {
-    color: var(--dqe-status-warn);
 }
 
 body:has(#tabClassSplit.active) .ui-tooltip {
@@ -248,14 +158,12 @@ html.theme-pipboy .class-split-workspace {
 }
 
 @media (max-width: 720px) {
-    .class-analysis-cache-card > summary,
-    .class-split-embedding-guide > summary {
+    .class-analysis-cache-card > summary {
         align-items: flex-start;
         flex-wrap: wrap;
     }
 
-    .class-analysis-cache-card > summary .class-analysis-cache-card__usage,
-    .class-split-embedding-guide > summary small {
+    .class-analysis-cache-card > summary .class-analysis-cache-card__usage {
         flex: 1 1 100%;
         margin-left: 0.95rem;
         text-align: left;

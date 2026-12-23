@@ -6236,6 +6236,7 @@ const AUTOMATION_LOCKED_TABS = new Set([
     let qwenCaptionArtifactSummary = null;
     let qwenCaptionOpenAiMetadata = null;
     let qwenCaptionOpenAiBatchPollTimer = null;
+    let qwenCaptionOpenAiBatchPollRunning = false;
     let qwenCaptionSetAndForgetWatchTimer = null;
     let qwenCaptionSetAndForgetWatchBusy = false;
     let qwenCaptionSetAndForgetWatchImmediatePending = false;
@@ -39401,8 +39402,15 @@ async function cancelRfDetrTrainingJobRequest() {
         }
         if (!qwenCaptionOpenAiBatchPollTimer) {
             qwenCaptionOpenAiBatchPollTimer = window.setInterval(() => {
+                // One poll can outlast the interval on a large dataset; do not stack them.
+                if (qwenCaptionOpenAiBatchPollRunning) {
+                    return;
+                }
+                qwenCaptionOpenAiBatchPollRunning = true;
                 refreshOpenAiCaptionBatchJobs({ silent: true, pollActive: true }).catch((error) => {
                     console.debug("OpenAI Batch poll failed", error);
+                }).finally(() => {
+                    qwenCaptionOpenAiBatchPollRunning = false;
                 });
             }, 30000);
         }

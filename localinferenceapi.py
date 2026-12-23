@@ -33923,14 +33923,19 @@ def _openai_caption_batch_current_manifest_rows(
         if selected and not (selectors & selected):
             continue
         label_lines = [str(line or "").strip() for line in (row.get("label_lines") or []) if str(line or "").strip()]
+        image_path = _resolve_annotation_image_path(dataset_root, yolo_layout, split, image_relpath)
+        # The job list verifies every batch on each refresh: hash a file again
+        # only when its identity, size or times changed.
+        try:
+            image_sha256 = _class_analysis_file_sha256_cached(image_path)
+        except Exception:
+            image_sha256 = ""
         rows[image_key] = {
             "split": split,
             "image_relpath": image_relpath.as_posix(),
             "image_name": image_name,
             "label_sha256": _openai_caption_batch_label_sha(label_lines),
-            "image_sha256": _openai_caption_batch_file_sha256(
-                _resolve_annotation_image_path(dataset_root, yolo_layout, split, image_relpath)
-            ),
+            "image_sha256": image_sha256,
         }
     return rows
 

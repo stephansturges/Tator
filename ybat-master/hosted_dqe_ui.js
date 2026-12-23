@@ -128,11 +128,14 @@
                     if (!valid() || turn !== pointRequest) return;
                     const progress = node("p", "Qwen review queued. Annotation assistance pauses while this analysis runs."), results = node("section"); detail.append(progress, results);
                     const cancel = action(detail, "Cancel Qwen review", async () => { await api(`/tools/requests/${run.id}/cancel`, {}); });
-                    let status = run;
+                    let status = run, wait = 1000;
                     while (!["completed", "failed", "cancelled", "interrupted", "stale", "unavailable"].includes(status.state)) {
-                        await new Promise(resolve => setTimeout(resolve, 1000));
+                        await new Promise(resolve => setTimeout(resolve, wait));
                         if (!valid() || turn !== pointRequest) return;
-                        status = await api(`/tools/requests/${run.id}`); progress.textContent = `Qwen review: ${status.state.replaceAll("_", " ")}`;
+                        // A failed check says nothing about the review, which goes on in the server: keep asking.
+                        try { status = await api(`/tools/requests/${run.id}`); wait = 1000; }
+                        catch (e) { if (e.stale || (e.status && e.status < 500)) throw e; progress.textContent = "Connection lost; still checking…"; wait = 5000; continue; }
+                        progress.textContent = `Qwen review: ${status.state.replaceAll("_", " ")}`;
                     }
                     cancel.remove();
                     if (status.state !== "completed") { progress.textContent += status.error ? ` · ${status.error}` : ""; return; }

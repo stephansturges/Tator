@@ -63,6 +63,15 @@
         }
         if (allRows.length === 50) act(history, "Show older analyses", () => refreshHistory(ticket, offset + 50)).dataset.olderAnalyses = "";
     }
+    // A failed check says nothing about the task, which goes on in the server: keep asking.
+    const temporary = problem => !problem.stale && (!problem.status || problem.status >= 500);
+    function watchAgain(requestId, ticket, delay = 1000) {
+        timer = setTimeout(() => watch(requestId, ticket).catch(e => {
+            if (!valid(ticket) || e.stale) return;
+            if (!temporary(e) || activeRequest !== requestId) { error(e); return; }
+            error(new Error("Connection lost; still checking…")); watchAgain(requestId, ticket, 5000);
+        }), delay);
+    }
     async function watch(requestId, ticket) {
         const state = await api(`/tools/requests/${encodeURIComponent(requestId)}`);
         if (!valid(ticket) || activeRequest !== requestId) return;
@@ -75,7 +84,7 @@
             activeRequest = null; cancel?.remove(); cancel = null;
             await refreshHistory(ticket);
             if (state.state === "completed" && state.analysis_job_id) await showResult(state.analysis_job_id, ticket);
-        } else timer = setTimeout(() => watch(requestId, ticket).catch(e => { if (valid(ticket) && !e.stale) error(e); }), 1000);
+        } else watchAgain(requestId, ticket);
     }
     async function track(requestId, ticket) {
         clearTimeout(timer); activeRequest = requestId; cancel?.remove();

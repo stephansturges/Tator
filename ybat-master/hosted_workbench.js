@@ -81,10 +81,13 @@
         catch (_error) { return false; }
     }
     async function follow(job, onProgress) {
+        let wait = 1000;
         while (job.state === "running") {
             onProgress(job);
-            await new Promise((resolve) => setTimeout(resolve, 1000));
-            job = await hosted(`/api/hosted/workbench/jobs/${encodeURIComponent(job.id)}`);
+            await new Promise((resolve) => setTimeout(resolve, wait));
+            // A failed check says nothing about the job, which goes on in the server: keep asking.
+            try { job = await hosted(`/api/hosted/workbench/jobs/${encodeURIComponent(job.id)}`); wait = 1000; }
+            catch (error) { if (error.status && error.status < 500) throw error; wait = 5000; }
         }
         if (job.state === "failed") throw Object.assign(new Error(job.error || "The job failed."), {code: job.error_code || ""});
         return job.result;

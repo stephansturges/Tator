@@ -224,8 +224,9 @@
             if (!confirm(title)) return;
             busy = true; const items = [], byImage = new Map();
             try {
-                for (const id of ids) {
+                for (const [index, id] of ids.entries()) {
                     if (!valid()) return;
+                    if (ids.length > 1) message.textContent = `Preparing ${(index + 1).toLocaleString()} of ${ids.length.toLocaleString()} objects…`;
                     const point = await api(`${base}/points/${encodeURIComponent(id)}`), identity = point.hosted_identity;
                     if (identity.deleted) throw new Error("A selected object has already been removed. Refresh the graph.");
                     if (!byImage.has(identity.image_id)) byImage.set(identity.image_id, {identity, actions: []});
@@ -233,11 +234,12 @@
                 }
                 for (const [id, group] of byImage) {
                     if (!valid()) return;
+                    if (byImage.size > 1) message.textContent = `Preparing ${(items.length + 1).toLocaleString()} of ${byImage.size.toLocaleString()} images…`;
                     const image = await api(`/images/${id}`);
                     if (image.current_version !== group.identity.version_id) throw new Error("An image changed. Refresh before applying this correction.");
                     const lease = await api(`/images/${id}/editor`, {editor_id: editor, expected_version: image.current_version, generation: image.generation}); leases.set(id, lease);
                     const negative = kind === "delete" && group.actions.length === image.annotations.objects.length;
-                    if (negative && !confirm(`This removes every annotation from ${image.filename}. Confirm that it contains no target objects?`)) return;
+                    if (negative && !confirm(`This removes every annotation from ${image.filename}. Confirm that it contains no target objects?`)) { message.textContent = "No corrections were made."; return; }
                     items.push({context: {image_id: id, expected_version: lease.current_version, generation: lease.generation, editor_id: editor, operation_id: op()}, actions: group.actions, negative});
                 }
                 if (!valid()) return;

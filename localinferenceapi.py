@@ -75750,7 +75750,8 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
                 total_units=len(records),
                 active_component="cradio",
             )
-            quality_dir = out_dir / "quality_cradio"
+            # Scratch: nothing reads this matrix once scoring is done.
+            quality_dir = work_dir / "quality_cradio"
             quality_dir.mkdir(parents=True, exist_ok=True)
             quality_cradio_model = normalize_cradio_model(
                 job.request.get("quality_cradio_model") or CRADIO_DEFAULT_MODEL
@@ -75961,6 +75962,7 @@ def _run_class_analysis_job(job: ClassAnalysisJob) -> None:
             cradio_quality_features,
             analysis_embeddings,
         )
+        shutil.rmtree(work_dir / "quality_cradio", ignore_errors=True)
         quality_scratch_owner = quality_execution.get("_scratch_owner")
         if quality_scratch_owner is not None:
             quality_scratch_owner.cleanup()

@@ -1240,6 +1240,8 @@ class PruningService(PlanningMixin):
         return directory
 
     def export_status(self,job_id,export_id):
+        # Asked before the read: a worker leaves this list after its last write.
+        working = (job_id,export_id) in self.events
         state = read_json(self.export_directory(job_id,export_id)/"state.json")
         try: review = self.export_review_state(job_id)
         except HTTPException as error:
@@ -1249,7 +1251,7 @@ class PruningService(PlanningMixin):
             state.update(status='stale', message='Approvals or keepers changed. Prepare the currently approved variant again.')
         if state["status"] == "completed" and not (self.export_directory(job_id,export_id)/"dataset.zip").is_file():
             state.update(status="removed",message="The prepared export was removed. Prepare the variant again.")
-        if state["status"] in {"queued","running"} and (job_id,export_id) not in self.events:
+        if state["status"] in {"queued","running"} and not working:
             state.update(status="interrupted",message="Export interrupted by backend restart. Prepare it again.")
         return state
 

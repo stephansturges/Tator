@@ -410,10 +410,13 @@ class PlanningMixin:
     def settings_preview_status(self, job_id, preview_id):
         directory = self._preview_directory(job_id, preview_id)
         if not (directory / 'state.json').is_file(): raise HTTPException(404, 'Planning preview not found')
+        # Ask first: a worker leaves this list only after it saved its last state,
+        # so one that finishes during the read is not mistaken for a restart.
+        working = (job_id, preview_id) in self.preview_events
         value = _read(directory / 'state.json')
         if value.get('preview_id') != preview_id or value.get('job_id') != job_id:
             raise HTTPException(409, 'Planning preview identity changed')
-        if value['status'] in {'queued', 'running'} and (job_id, preview_id) not in self.preview_events:
+        if value['status'] in {'queued', 'running'} and not working:
             value.update(status='interrupted', message='Preview interrupted by restart; request a new cached preview')
         if value['status'] == 'ready':
             try: plan = _read(directory / 'plan.json')

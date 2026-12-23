@@ -191,12 +191,15 @@ class CaptionJobs:
         with self.store.transaction() as con:
             con.execute("UPDATE hosted_caption_jobs SET " + ",".join(key + "=?" for key in values) + " WHERE id=?", (*values.values(), job_id))
 
-    def _check(self, job_id, actor, body, identity):
+    def _check(self, job_id, actor, body, identity, *, full=True):
+        """``full=False`` only looks for a stop or a cancellation."""
         row = self._row(job_id)
         if self.stop.is_set():
             raise RuntimeRejected("caption_control_stopped")
         if row["cancel_requested"]:
             raise RuntimeRejected("caption_job_cancelled")
+        if not full:
+            return
         if self._validate(actor, body) != identity:
             if self._validate(actor, body, include_media=False) == identity:
                 raise RuntimeRejected("media_policy_upgrade_required")
@@ -307,8 +310,15 @@ class CaptionJobs:
                             raise
                         self._update(job_id, state="paused")
                         self._wait(job_id, actor, body, identity, 0.25)
+                validated = 0.0
                 while body.provider == "local_qwen":
-                    self._check(job_id, actor, body, identity)
+                    # Cancellation is noticed at once; authority, model and
+                    # image are rechecked once a second while the model works,
+                    # and again before the result is saved.
+                    full = time.monotonic() - validated >= 1
+                    self._check(job_id, actor, body, identity, full=full)
+                    if full:
+                        validated = time.monotonic()
                     status = self.tools.status(actor, worker_id)
                     if status["state"] in TERMINAL:
                         break

@@ -5224,7 +5224,7 @@ def test_qwen_caption_backend_batch_uses_visible_failure_stop_gate():
     assert "Attach / recover selected dataset" in html
     assert "this page auto-attaches immediately and periodically when backend state is available" in html
     assert "async function recoverLatestQwenCaptionBackendJob" in js
-    assert "recoverLatestQwenCaptionBackendJob({ auto: true })" in js
+    assert "recoverLatestQwenCaptionBackendJob({ auto: true, jobs })" in js
     assert "/qwen/caption/jobs/${encodeURIComponent(job.job_id)}/resume" in js
     assert "selectRecoverableQwenCaptionBackendJob(jobs, datasetId, { auto })" in js
     # 0a9bda1 added the hosted "waiting_for_editor" state.

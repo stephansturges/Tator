@@ -4363,6 +4363,7 @@ const automationLockState = {
 };
 
 let automationLockPollHandle = null;
+const lastAutomationJobs = new Map(); // last good list per URL, used while a list cannot be read
 const AUTOMATION_LOCKED_TABS = new Set([
     "prepass-builder",
     "training",
@@ -6235,6 +6236,7 @@ const AUTOMATION_LOCKED_TABS = new Set([
     let qwenCaptionOpenAiBatchPollRunning = false;
     let qwenCaptionSetAndForgetWatchTimer = null;
     let qwenCaptionSetAndForgetWatchBusy = false;
+    let qwenCaptionSetAndForgetWatchCheckedAt = 0;
     let qwenCaptionSetAndForgetWatchImmediatePending = false;
     let qwenCaptionAbortController = null;
     let qwenCaptionCancelRequested = false;
@@ -14143,13 +14145,19 @@ function missingJobSnapshot(jobId, snapshot) {
 async function fetchAutomationJobs(url) {
     try {
         const resp = await fetch(url);
-        if (!resp.ok) {
+        if (resp.status === 404) {
+            lastAutomationJobs.delete(url); // this backend has no such list
             return [];
         }
+        if (!resp.ok) {
+            return lastAutomationJobs.get(url) || [];
+        }
         const data = await resp.json();
-        return Array.isArray(data) ? data : [];
+        const jobs = Array.isArray(data) ? data : [];
+        lastAutomationJobs.set(url, jobs);
+        return jobs;
     } catch {
-        return [];
+        return lastAutomationJobs.get(url) || [];
     }
 }
 
@@ -14273,7 +14281,12 @@ function startAutomationLockPolling() {
     refreshAutomationLockStatus().catch((error) => {
         console.debug("Initial automation-lock refresh failed", error);
     });
+    let idleTicks = 0;
     automationLockPollHandle = setInterval(() => {
+        if (document.hidden) return;
+        // Every 3 s while a job runs, every 15 s while idle.
+        idleTicks = automationLockState.active ? 0 : idleTicks + 1;
+        if (idleTicks % 5) return;
         refreshAutomationLockStatus().catch((error) => {
             console.debug("Automation-lock poll tick failed", error);
         });
@@ -27594,6 +27607,15 @@ async function cancelRfDetrTrainingJobRequest() {
         }
         renderCaptionAlternatesForCurrentImage();
         updateQwenSetAndForgetAutoAttachWatcher();
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden) return;
+            runQwenSetAndForgetAutoAttachCheck();
+            if (automationLockPollHandle) {
+                refreshAutomationLockStatus().catch((error) => {
+                    console.debug("Automation-lock refresh failed after returning to the tab", error);
+                });
+            }
+        });
         refreshOpenAiCaptionMetadata({ silent: true }).catch((error) => {
             console.debug("Initial OpenAI caption metadata refresh failed", error);
         });
@@ -40321,7 +40343,7 @@ async function cancelRfDetrTrainingJobRequest() {
         if (!auto) {
             setQwenCaptionBackendJobStatus("Checking backend caption jobs…");
         }
-        const jobs = await fetchQwenCaptionBackendJobs();
+        const jobs = options.jobs || await fetchQwenCaptionBackendJobs();
         updateQwenCaptionBackendJobsSummary(jobs);
         let job = selectRecoverableQwenCaptionBackendJob(jobs, datasetId, { auto });
         if (!job) {
@@ -40409,13 +40431,18 @@ async function cancelRfDetrTrainingJobRequest() {
         if (qwenCaptionSetAndForgetWatchBusy) {
             return;
         }
+        // A background tab still re-attaches to its unattended run, but checks once a minute.
+        if (document.hidden && Date.now() - qwenCaptionSetAndForgetWatchCheckedAt < 60000) {
+            return;
+        }
+        qwenCaptionSetAndForgetWatchCheckedAt = Date.now();
         qwenCaptionSetAndForgetWatchBusy = true;
         try {
-            await refreshQwenCaptionBackendJobsStatus({ silent: true });
-            if (!getCaptionDatasetId() || qwenCaptionBatchActive || qwenCaptionActive) {
+            const jobs = await refreshQwenCaptionBackendJobsStatus({ silent: true });
+            if (!jobs.length || !getCaptionDatasetId() || qwenCaptionBatchActive || qwenCaptionActive) {
                 return;
             }
-            await recoverLatestQwenCaptionBackendJob({ auto: true });
+            await recoverLatestQwenCaptionBackendJob({ auto: true, jobs });
         } catch (error) {
             console.debug("Set-and-forget auto-attach check failed", error);
         } finally {

@@ -20,7 +20,7 @@
     exportButton.type = "button";
     exportButton.onclick = () => canvas.leaveFor(`/?dataset=${encodeURIComponent(app.datasetId)}&tool=caption_export`).catch(error => { notice.textContent = error.message; });
     dialog.insertBefore(exportButton, close);
-    let epoch = 0, datasetId = "", selected = null, timer = null;
+    let epoch = 0, datasetId = "", selected = null, timer = null, shown = null;
     const valid = (ticket) => ticket === epoch && dialog.open && app.datasetId === datasetId && app.session?.user.role === "admin";
     const api = (path, body) => app.api(path, body === undefined ? {} : {method: "POST", body});
     function action(parent, title, callback) {
@@ -51,13 +51,46 @@
         for (const job of jobs) {
             const row = node("div"); row.className = "hosted-analysis-job";
             row.append(node("span", `${job.request.pilot ? "Pilot" : "Caption run"} · ${job.status.replaceAll("_", " ")} · ${new Date(job.created_at * 1000).toLocaleString()}`));
-            action(row, "Inspect", () => show(job.job_id, ticket)); history.append(row);
+            action(row, "Inspect", () => { shown = null; return show(job.job_id, ticket); }); history.append(row);
         }
     }
+    // A failed check says nothing about the run, which goes on in the server: keep asking.
+    const lost = "Connection lost; still checking…", temporary = error => !error.stale && (!error.status || error.status >= 500);
+    function follow(id, ticket, delay = 1500) {
+        clearTimeout(timer);
+        timer = setTimeout(async () => {
+            if (!valid(ticket) || selected !== id) return;
+            if (document.hidden) { follow(id, ticket); return; }
+            try { await show(id, ticket); if (notice.textContent === lost) notice.textContent = ""; }
+            catch (e) {
+                if (!valid(ticket) || selected !== id || e.stale) return;
+                notice.textContent = temporary(e) ? lost : e.message;
+                if (temporary(e)) follow(id, ticket, 5000);
+            }
+        }, delay);
+    }
     async function show(id, ticket) {
-        clearTimeout(timer); selected = id;
+        if (selected !== id) clearTimeout(timer);
+        selected = id;
         const job = await api(`/tools/caption-batches/${id}`);
         if (!valid(ticket) || selected !== id) return;
+        clearTimeout(timer);
+        // The summary follows the run; the captions stay, with the pages the reader has loaded.
+        if (shown?.id !== id || !shown.gallery.isConnected) {
+            const summary = node("div"), gallery = node("div"); gallery.className = "hosted-caption-proposals";
+            detail.replaceChildren(summary, gallery);
+            shown = {id, summary, gallery, page: proposals(gallery, id, ticket), state: null, captions: null};
+        }
+        const stopped = ["completed", "failed", "cancelled", "interrupted", "waiting_for_admin"].includes(job.status);
+        const state = JSON.stringify([job.status, job.result, job.error]), captions = `${job.result.processed}:${job.result.failed}:${stopped}`;
+        if (shown.state !== state) { summarize(shown.summary, job, id, ticket, stopped); shown.state = state; }
+        // The saved-runs list was drawn when the run started; show its final state.
+        if (stopped && history.dataset.shownState !== `${id}:${job.status}`) { history.dataset.shownState = `${id}:${job.status}`; refresh(ticket).catch(() => {}); }
+        if (!stopped) follow(id, ticket);
+        const view = shown;
+        if (view.captions !== captions) { await view.page(false, job.result.processed || 0); view.captions = captions; }
+    }
+    function summarize(detail, job, id, ticket, stopped) {
         detail.replaceChildren(node("h3", `Caption run · ${job.status.replaceAll("_", " ")}`));
         detail.append(node("p", `${job.result.processed || 0} of ${job.result.total_cases || 0} images processed. ${job.result.failed || 0} failed. Existing annotations have not been replaced.${job.error ? " " + job.error : ""}`));
         const certification = job.result.certification;
@@ -73,29 +106,33 @@
                 await refresh(ticket); await show(next.job_id, ticket);
             });
         }
-        const stopped = ["completed", "failed", "cancelled", "interrupted", "waiting_for_admin"].includes(job.status);
-        // The saved-runs list was drawn when the run started; show its final state.
-        if (stopped && history.dataset.shownState !== `${id}:${job.status}`) { history.dataset.shownState = `${id}:${job.status}`; refresh(ticket).catch(() => {}); }
-        if (!stopped) {
-            action(detail, "Cancel run", async () => { await api(`/tools/caption-batches/${id}/cancel`, {operation_id: crypto.randomUUID()}); await show(id, ticket); });
-            timer = setTimeout(() => show(id, ticket).catch(e => { if (valid(ticket)) notice.textContent = e.message; }), 1500);
-        } else if (job.status !== "completed") action(detail, "Resume retained work", async () => { await api(`/tools/caption-batches/${id}/resume`, {operation_id: crypto.randomUUID()}); await show(id, ticket); });
-        const gallery = node("div"); gallery.className = "hosted-caption-proposals"; detail.append(gallery);
+        if (!stopped) action(detail, "Cancel run", async () => { await api(`/tools/caption-batches/${id}/cancel`, {operation_id: crypto.randomUUID()}); await show(id, ticket); });
+        else if (job.status !== "completed") action(detail, "Resume retained work", async () => { await api(`/tools/caption-batches/${id}/resume`, {operation_id: crypto.randomUUID()}); shown = null; await show(id, ticket); });
+    }
+    function proposals(gallery, id, ticket) {
+        const rows = [];
         let offset = 0;
-        async function page() {
-            const result = await api(`/tools/caption-batches/${id}/captions?offset=${offset}&limit=12`);
-            if (!valid(ticket) || selected !== id) return;
+        const moreButton = () => action(gallery, "Load more captions", () => page(true));
+        async function page(more, processed = 0) {
+            // Captions are listed in the order they were made: new ones only add to the end.
+            if (!more && offset > 12) { if (processed > offset && !gallery.querySelector("button")) moreButton(); return; }
+            const start = more ? offset : 0, result = await api(`/tools/caption-batches/${id}/captions?offset=${start}&limit=12`);
+            if (!valid(ticket) || !gallery.isConnected || (!more && offset > 12)) return;
             gallery.querySelector("button")?.remove();
-            for (const item of result.captions) {
+            for (const [index, item] of result.captions.entries()) {
+                const old = rows[start + index], text = JSON.stringify(item);
+                if (old?.text === text) continue;
                 const card = node("article"), image = node("img"); image.decoding = "async"; image.onerror = () => { image.onerror = null; image.src = `/api/hosted/images/${encodeURIComponent(item.image_id)}/media`; }; image.src = `/api/hosted/images/${encodeURIComponent(item.image_id)}/thumbnail`; image.alt = item.row.image_name; image.loading = "lazy";
                 const inspect = node("a", "Review on image"); inspect.href = `/annotate?image=${encodeURIComponent(item.image_id)}&caption_batch=${encodeURIComponent(id)}`;
                 inspect.onclick = event => { event.preventDefault(); canvas.leaveFor(inspect.href).catch(error => { notice.textContent = error.message; }); };
-                card.append(image, node("strong", item.row.image_name), node("p", item.caption || "No accepted caption for this attempt."), inspect); gallery.append(card);
+                card.append(image, node("strong", item.row.image_name), node("p", item.caption || "No accepted caption for this attempt."), inspect);
+                if (old) old.card.replaceWith(card); else gallery.append(card);
+                rows[start + index] = {text, card};
             }
-            offset += result.captions.length;
-            if (offset < result.total) action(gallery, "Load more captions", page);
+            offset = start + result.captions.length;
+            if (offset < result.total) moreButton();
         }
-        await page();
+        return page;
     }
     async function open() {
         clearTimeout(timer); const ticket = ++epoch; datasetId = app.datasetId; selected = null;

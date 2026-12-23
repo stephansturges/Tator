@@ -10,7 +10,7 @@
     const response = value => new Response(JSON.stringify(value), {status: 200, headers: {"content-type": "application/json"}});
     const pick = (value, keys) => Object.fromEntries(keys.filter(key => value[key] !== undefined).map(key => [key, value[key]]));
     const dollars = micro => `$${(Number(micro || 0) / 1000000).toFixed(4)}`;
-    let dialog, notice, form, list, details, epoch = 0, selected = null, timer = null, datasetId = null;
+    let dialog, notice, form, list, details, epoch = 0, selected = null, timer = null, datasetId = null, shown = null;
     const activeDataset = () => dashboard?.datasetId || window.TatorHosted?.datasetId;
     const current = ticket => ticket === epoch && dialog?.open && activeDataset() === datasetId;
     function action(parent, label, callback) {
@@ -37,13 +37,45 @@
         for (const job of value.jobs) {
             const row = node("div"); row.className = "hosted-analysis-job";
             row.append(node("span", `${job.status.replaceAll("_", " ")} · ${new Date(job.created_at * 1000).toLocaleString()}${job.cost?.images ? ` · ${dollars(job.cost.charged_microdollars)} reported` : ""}`));
-            action(row, "Inspect", () => inspect(job.job_id, ticket)); list.append(row);
+            action(row, "Inspect", () => { shown = null; return inspect(job.job_id, ticket); }); list.append(row);
         }
     }
+    // A failed check says nothing about the batch, which goes on at the server: keep asking.
+    const lost = "Connection lost; still checking…", temporary = error => !error.stale && (!error.status || error.status >= 500);
+    function follow(id, ticket, delay = 3000) {
+        clearTimeout(timer);
+        timer = setTimeout(async () => {
+            if (!current(ticket) || selected !== id) return;
+            if (document.hidden) { follow(id, ticket); return; }
+            try { await inspect(id, ticket); if (notice.textContent === lost) notice.textContent = ""; }
+            catch (error) {
+                if (!current(ticket) || selected !== id || error.stale) return;
+                notice.textContent = temporary(error) ? lost : error.message;
+                if (temporary(error)) follow(id, ticket, 5000);
+            }
+        }, delay);
+    }
     async function inspect(id, ticket = epoch) {
-        clearTimeout(timer); selected = id;
+        if (selected !== id) clearTimeout(timer);
+        selected = id;
         const job = await api(`${base}/${encodeURIComponent(id)}`);
         if (!current(ticket) || selected !== id) return;
+        clearTimeout(timer);
+        // The summary follows the batch; the captions stay, with the pages and answers the reader has opened.
+        if (shown?.id !== id || !shown.gallery.isConnected) {
+            const summary = node("div"), late = node("div"), gallery = node("div"); gallery.className = "hosted-caption-proposals";
+            details.replaceChildren(summary, late, gallery);
+            shown = {id, summary, gallery, page: proposals(gallery, late, id, ticket), state: null, captions: null};
+        }
+        const finished = ["collected", "cancelled", "failed", "expired", "submission_unknown"].includes(job.status);
+        const state = JSON.stringify([job.status, job.result, job.cost, job.error]), captions = `${job.result.accepted_cases}:${job.result.incomplete_cases}:${finished}`;
+        if (shown.state !== state) { summarize(shown.summary, job, id, ticket, finished); shown.state = state; }
+        if (!finished) follow(id, ticket);
+        const view = shown;
+        if (view.captions !== captions) { await view.page("again"); view.captions = captions; }
+    }
+    function forget(id) { if (selected !== id) return; clearTimeout(timer); selected = shown = null; details.replaceChildren(); }
+    function summarize(details, job, id, ticket, finished) {
         details.replaceChildren(node("h3", `Batch · ${job.status.replaceAll("_", " ")}`));
         details.append(node("p", `${job.result.accepted_cases || 0} complete caption rows; ${job.result.incomplete_cases || 0} incomplete. No annotation changes are automatic.${job.error ? " " + job.error : ""}`));
         if (job.cost?.images) {
@@ -51,10 +83,7 @@
             details.append(node("p", `Cost: ${dollars(cost.charged_microdollars)} reported for ${cost.settled_images} of ${cost.images} images${open ? `; ${open} not settled yet, reserved up to ${dollars(cost.reserved_microdollars)} in total` : ""}.`));
         }
         action(details, "Refresh provider status", async () => { await api(`${base}/${id}/poll`, {}); await inspect(id, ticket); });
-        if (!["collected", "cancelled", "failed", "expired", "submission_unknown"].includes(job.status)) {
-            action(details, "Cancel remote work", async () => { await api(`${base}/${id}/cancel`, {operation_id: operation()}); await inspect(id, ticket); });
-            timer = setTimeout(() => inspect(id, ticket).catch(error => { if (current(ticket)) notice.textContent = error.message; }), 3000);
-        }
+        if (!finished) action(details, "Cancel remote work", async () => { await api(`${base}/${id}/cancel`, {operation_id: operation()}); await inspect(id, ticket); });
         if (["failed", "interrupted"].includes(job.status)) action(details, "Resume retained work", async () => {
             const context = job.request.image_context && window.TatorHosted ? await window.TatorHosted.capturePaidBatchContext() : {};
             await api(`${base}/${id}/resume`, {operation_id: operation(), ...(context.image_context ? {image_context: context.image_context} : {})}); await inspect(id, ticket);
@@ -69,14 +98,26 @@
             if (original.image_context) original.image_context = (await window.TatorHosted.capturePaidBatchContext()).image_context;
             const next = await api(base, original); await refresh(ticket); await inspect(next.job_id, ticket);
         });
-        action(details, "Archive from this list", async () => { await api(`${base}/${id}/archive`, {operation_id: operation()}); details.replaceChildren(); await refresh(ticket); });
-        const gallery = node("div"); gallery.className = "hosted-caption-proposals"; details.append(gallery);
+        action(details, "Archive from this list", async () => { await api(`${base}/${id}/archive`, {operation_id: operation()}); forget(id); await refresh(ticket); });
+    }
+    function proposals(gallery, late, id, ticket) {
+        const rows = [];
         let offset = 0;
-        async function page() {
-            const result = await api(`${base}/${id}/captions?offset=${offset}&limit=12`);
-            if (!current(ticket) || selected !== id) return;
+        // Redrawing would close answers or drop pages the reader has open, so it is offered instead.
+        const offer = () => { if (!late.firstChild) action(late, "Show new captions", () => page("reset")); };
+        async function page(mode) {
+            if (mode === "again" && offset > 12) { offer(); return; }
+            const start = mode === "more" ? offset : 0, result = await api(`${base}/${id}/captions?offset=${start}&limit=12`);
+            if (!current(ticket) || !gallery.isConnected) return;
+            if (mode === "again" && offset > 12) { offer(); return; }
+            if (mode === "more" && start !== offset) return;
+            if (mode === "reset") { gallery.replaceChildren(); rows.length = 0; }
+            if (mode !== "more") late.replaceChildren();
             gallery.querySelector("button[data-more]")?.remove();
-            for (const proposal of result.captions) {
+            for (const [index, proposal] of result.captions.entries()) {
+                const old = rows[start + index], text = JSON.stringify(proposal);
+                if (old?.text === text) continue;
+                if (old?.card.querySelector("details[open]")) { offer(); continue; }
                 const card = node("article"), image = node("img");
                 image.decoding = "async"; image.onerror = () => { image.onerror = null; image.src = `/api/hosted/images/${encodeURIComponent(proposal.image_id)}/media`; }; image.src = `/api/hosted/images/${encodeURIComponent(proposal.image_id)}/thumbnail`; image.loading = "lazy"; image.alt = "Source image";
                 card.append(image, node("p", proposal.caption || "No caption collected yet."));
@@ -94,12 +135,13 @@
                         if (window.TatorHosted) link.onclick = event => { event.preventDefault(); window.TatorHosted.leaveFor(link.href).catch(error => { notice.textContent = error.message; }); };
                         card.append(link); }
                 }
-                gallery.append(card);
+                if (old) old.card.replaceWith(card); else gallery.append(card);
+                rows[start + index] = {text, card};
             }
-            offset += result.captions.length;
-            if (offset < result.total) action(gallery, "Load more", page).dataset.more = "true";
+            offset = start + result.captions.length;
+            if (offset < result.total) action(gallery, "Load more", () => page("more")).dataset.more = "true";
         }
-        await page();
+        return page;
     }
     async function open(id = null) {
         ensureDialog(); clearTimeout(timer); const ticket = ++epoch;

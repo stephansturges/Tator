@@ -340,6 +340,25 @@ def _count_dataset_images_impl(dataset_root: Path, *, iter_images_fn) -> int:
     return len(iter_images_fn(dataset_root))
 
 
+def _count_files_below(root: Path, allowed: set[str]) -> int:
+    """Count files like ``rglob`` + ``is_file``, but without a stat per file."""
+    total = 0
+    pending = [str(root)]
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+                    elif allowed and Path(entry.name).suffix.lower() not in allowed:
+                        continue
+                    elif Path(entry.path).is_file() if entry.is_symlink() else entry.is_file():
+                        total += 1
+        except PermissionError:
+            continue
+    return total
+
+
 def _count_caption_labels_impl(
     dataset_root: Path,
     *,
@@ -355,12 +374,7 @@ def _count_caption_labels_impl(
             continue
         present = True
         if path.is_dir():
-            for entry in path.rglob("*"):
-                if not entry.is_file():
-                    continue
-                if allowed and entry.suffix.lower() not in allowed:
-                    continue
-                total += 1
+            total += _count_files_below(path, allowed)
         elif path.is_file():
             if not allowed or path.suffix.lower() in allowed:
                 total += 1
@@ -395,7 +409,13 @@ def _list_all_datasets_impl(
     count_dataset_images_fn,
     linked_root_allowed_fn=None,
     logger=None,
+    registry_name: Optional[str] = None,
 ) -> list[Dict[str, Any]]:
+    """List datasets, or with ``registry_name`` only that registry folder.
+
+    The single-folder form returns nothing when the name could also mean a
+    folder in the SAM3 or Qwen root; the caller then needs the full list.
+    """
     entries: list[Dict[str, Any]] = []
     seen: Dict[str, Tuple[int, str]] = {}
     sources = [
@@ -403,6 +423,10 @@ def _list_all_datasets_impl(
         ("sam3", sam3_dataset_root, load_sam3_meta_fn),
         ("qwen", qwen_dataset_root, load_qwen_meta_fn),
     ]
+    if registry_name is not None:
+        if any(os.path.lexists(root / registry_name) for _source, root, _loader in sources[1:]):
+            return []
+        sources = sources[:1]
     for source, root, loader in sources:
         if _path_has_symlink_component(root):
             if logger is not None:
@@ -416,7 +440,7 @@ def _list_all_datasets_impl(
             root_resolved = root.resolve(strict=True)
         except Exception:
             continue
-        for raw_path in root.iterdir():
+        for raw_path in root.iterdir() if registry_name is None else [root / registry_name]:
             # Registry maintenance roots (trash, transient-session state,
             # quarantines) are never datasets, even if an invalid file inside
             # them happens to resemble dataset metadata.
@@ -857,11 +881,18 @@ def _yolo_labels_have_polygons_impl(
 
 
 def _resolve_dataset_entry_impl(
-    dataset_id: str, *, list_all_datasets_fn
+    dataset_id: str, *, list_all_datasets_fn, list_registry_dataset_fn=None
 ) -> Optional[Dict[str, Any]]:
     cleaned = (dataset_id or "").strip()
     if not cleaned:
         return None
+    # Registry folders are normally named after their dataset id, so try that one
+    # folder before building the metadata of every dataset. Signatures, ids that
+    # differ from the folder name and other storage roots need the full list.
+    if list_registry_dataset_fn is not None and re.fullmatch(r"[\w-][\w. -]*", cleaned):
+        for entry in list_registry_dataset_fn(registry_name=cleaned):
+            if entry.get("id") == cleaned:
+                return entry
     for entry in list_all_datasets_fn():
         if cleaned in (entry.get("id"), entry.get("signature")):
             return entry

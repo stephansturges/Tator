@@ -19366,6 +19366,8 @@ _list_all_datasets = functools.partial(
     linked_root_allowed_fn=lambda path: _linked_dataset_root_is_allowlisted(Path(path)),
     logger=logger,
 )
+# Same listing, called with registry_name= to build a single dataset entry.
+_list_registry_dataset = _list_all_datasets
 
 _resolve_sam3_or_qwen_dataset = functools.partial(
     _resolve_sam3_or_qwen_dataset_impl,
@@ -22477,7 +22479,11 @@ def upload_dataset_zip(
 
 
 def _resolve_dataset_entry(dataset_id: str) -> Dict[str, Any]:
-    entry = _resolve_dataset_entry_impl(dataset_id, list_all_datasets_fn=_list_all_datasets)
+    entry = _resolve_dataset_entry_impl(
+        dataset_id,
+        list_all_datasets_fn=_list_all_datasets,
+        list_registry_dataset_fn=_list_registry_dataset,
+    )
     if not entry:
         raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="dataset_not_found")
     return entry
@@ -42004,9 +42010,11 @@ def save_dataset_annotation_snapshot(dataset_id: str, payload: Dict[str, Any]):
         }
 
 
-def _patch_dataset_annotation_meta_unlocked(dataset_id: str, payload: Dict[str, Any]):
+def _patch_dataset_annotation_meta_unlocked(
+    dataset_id: str, payload: Dict[str, Any], entry: Optional[Dict[str, Any]] = None
+):
     payload = payload or {}
-    entry = _resolve_dataset_entry(dataset_id)
+    entry = entry or _resolve_dataset_entry(dataset_id)
     _meta_path, meta = _annotation_load_or_create_meta(entry)
     _require_annotation_lock_owner(meta, payload)
     status_value = _annotation_requested_status(payload)
@@ -42079,7 +42087,7 @@ def _patch_dataset_annotation_meta_unlocked(dataset_id: str, payload: Dict[str, 
 def patch_dataset_annotation_meta(dataset_id: str, payload: Dict[str, Any]):
     entry = _resolve_dataset_entry(dataset_id)
     with _dataset_annotation_mutation_lock(entry):
-        return _patch_dataset_annotation_meta_unlocked(dataset_id, payload)
+        return _patch_dataset_annotation_meta_unlocked(dataset_id, payload, entry)
 
 
 def start_transient_annotation_session(session_id: str, payload: Dict[str, Any]):

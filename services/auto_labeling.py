@@ -99,50 +99,6 @@ def _falcon_term_buckets_for_class(
     }
 
 
-def _build_falcon_terms_for_class(
-    class_name: str,
-    *,
-    labelmap: Sequence[str],
-    glossary: str = "",
-    prompt_style: str = "default",
-) -> List[str]:
-    buckets = _falcon_term_buckets_for_class(class_name, labelmap=labelmap, glossary=glossary or "")
-    canonical_term = str(buckets.get("canonical") or "").strip()
-    priority_terms = list(buckets.get("priority") or [])
-    glossary_terms = list(buckets.get("glossary") or [])
-    style = str(prompt_style or "default").strip().lower()
-
-    if style == "canonical_only":
-        return [canonical_term] if canonical_term else []
-    if style == "priority_top1":
-        if priority_terms:
-            return priority_terms[:1]
-        return [canonical_term] if canonical_term else []
-    if style == "priority_only":
-        return priority_terms or ([canonical_term] if canonical_term else [])
-    if style == "glossary_only":
-        return glossary_terms or priority_terms[:1] or ([canonical_term] if canonical_term else [])
-
-    terms: List[str] = []
-    if canonical_term and canonical_term.lower() not in {
-        term.lower() for term in (_FALCON_QUERY_BLOCKLIST.get(str(class_name or "").strip()) or set())
-    }:
-        terms.append(canonical_term)
-    if priority_terms:
-        terms.extend(priority_terms)
-    if glossary_terms:
-        terms.extend(glossary_terms)
-    deduped: List[str] = []
-    seen: set[str] = set()
-    for term in terms:
-        key = str(term or "").strip().lower()
-        if not key or key in seen:
-            continue
-        seen.add(key)
-        deduped.append(str(term))
-    return deduped[:_FALCON_PROMPT_TERM_LIMIT]
-
-
 def _build_falcon_query_tier_rows_for_class(
     class_name: str,
     *,

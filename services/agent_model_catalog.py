@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import importlib.metadata
 
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, List, Optional
 
 from packaging import version as packaging_version
 
@@ -257,17 +257,6 @@ AGENT_TRANSFORMERS_MODEL_OPTIONS = [
 AGENT_TRANSFORMERS_MODEL_IDS = {str(entry["id"]) for entry in AGENT_TRANSFORMERS_MODEL_OPTIONS}
 
 
-def agent_model_options(*, runtime_platform: Optional[str] = None) -> List[Dict[str, Any]]:
-    entries: Iterable[Dict[str, Any]] = AGENT_MODEL_OPTIONS
-    if runtime_platform:
-        entries = (
-            entry
-            for entry in entries
-            if str(entry.get("runtime_platform") or "") == str(runtime_platform)
-        )
-    return [dict(entry) for entry in entries]
-
-
 def agent_model_metadata_for_model(model_id: str) -> Dict[str, Any]:
     raw = str(model_id or "").strip()
     for entry in AGENT_MODEL_OPTIONS:
@@ -276,16 +265,8 @@ def agent_model_metadata_for_model(model_id: str) -> Dict[str, Any]:
     return {}
 
 
-def is_agent_model_id(model_id: Optional[str]) -> bool:
-    return str(model_id or "").strip() in AGENT_MODEL_IDS
-
-
 def is_agent_mlx_model_id(model_id: Optional[str]) -> bool:
     return str(model_id or "").strip() in AGENT_MLX_MODEL_IDS
-
-
-def is_agent_transformers_model_id(model_id: Optional[str]) -> bool:
-    return str(model_id or "").strip() in AGENT_TRANSFORMERS_MODEL_IDS
 
 
 def agent_model_block_detail(model_id: str) -> Optional[str]:

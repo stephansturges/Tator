@@ -83,17 +83,6 @@ DEFAULT_ENSEMBLE_POLICY_WINDOW: Dict[str, Any] = {
     **copy.deepcopy(DEFAULT_ENSEMBLE_POLICY_REFINED),
 }
 
-DEFAULT_ENSEMBLE_POLICY_NONWINDOW_LEGACY: Dict[str, Any] = {
-    "logit_bias_by_source_class": {
-        "sam3_text": {"__default__": -0.8},
-        "sam3_similarity": {"__default__": -0.4},
-    },
-    "sam_only_min_prob_default": 0.0,
-    "consensus_iou_default": 0.0,
-    "consensus_iou_by_class": {},
-    "consensus_class_aware": True,
-}
-
 CALIBRATION_RECIPE_DEFAULTS_VERSION = 1
 CANONICAL_EDR_JSON_NAME = "canonical_edr.json"
 CANONICAL_EDR_MD_NAME = "canonical_edr.md"

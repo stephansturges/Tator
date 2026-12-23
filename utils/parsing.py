@@ -55,18 +55,6 @@ def _safe_run_name(desired: Optional[str], fallback: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "_", name).strip("_") or fallback
 
 
-def _normalize_device_list(devices: Optional[list[Any]]) -> list[int]:
-    if not devices:
-        return []
-    cleaned: list[int] = []
-    for value in devices:
-        try:
-            cleaned.append(int(value))
-        except Exception:
-            continue
-    return [value for value in cleaned if value >= 0]
-
-
 def _agent_extract_json_array(text: str) -> Optional[list[Any]]:
     if not text:
         return None

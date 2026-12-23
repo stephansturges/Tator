@@ -34,6 +34,10 @@ REASONS = {
     "paid_batch_provider_request_failed": "The provider could not be reached.",
     "paid_batch_transport_failed": "The provider could not be reached.",
 }
+# An image caption also ends when its image or session moves on. That is normal
+# work, not a failure an administrator can act on.
+MOVED_ON = ("annotation_version_changed", "ownership_changed", "editor_lease_conflict", "editor_lease_expired", "image_not_editable",
+            "image_not_found", "caption_result_context_changed", "login_required")
 TASKS = {
     "dqe": "Data Quality Explorer", "dqe_review": "Qwen visual review", "pruning": "Dataset pruning", "ingestion": "Data ingestion",
     "statistics": "Dataset statistics", "caption_export": "Caption export", "clip_training": "Class predictor training",
@@ -44,7 +48,7 @@ TASKS = {
 # Cancelled jobs are never listed: a person ended those.
 SOURCES = {
     "caption_job": ("hosted_caption_jobs", "j.error,json_extract(j.request_json,'$.dataset_id'),json_extract(j.request_json,'$.image_id'),NULL",
-                    "j.state IN ('failed','interrupted') AND j.cancel_requested=0"),
+                    f"j.state IN ('failed','interrupted') AND j.cancel_requested=0 AND COALESCE(j.error,'') NOT IN {MOVED_ON}"),
     "caption_batch": ("hosted_caption_batches", "j.error,json_extract(j.request_json,'$.dataset_id'),NULL,NULL",
                       "j.state IN ('failed','interrupted','waiting_for_admin') AND j.cancel_requested=0"),
     # The provider's own "failed" has no error until its results are collected.

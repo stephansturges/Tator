@@ -879,6 +879,7 @@
     async function saveForReload() {
         if (busy || handoff || recoveryRequired || accountChanged || submittingLeft.size) throw new Error("Finish the save, handoff or draft recovery in this tab first.");
         if (window.TatorHostedCanvas.hasPendingTools() || batchRunning() || [...activeTools.values()].some(item => !["sam_preload", "sam_state"].includes(item.operation))) throw new Error("Wait for the current annotation tool, or cancel it first.");
+        if (window.TatorHostedCanvas.hasOpenShape()) throw new Error("Finish or cancel the shape you are drawing first.");
         const unsaved = () => Boolean(pending) || (ready && JSON.stringify(draft()) !== lastSaved);
         busy = true; pauseMediaPrefetch(); window.TatorHostedCanvas.freeze(); update();
         try {

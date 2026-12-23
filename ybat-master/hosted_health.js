@@ -10,7 +10,7 @@
     // The build a reload was already tried for: a page that is still older
     // afterwards came from some cache, and asking again would not help.
     const TRIED = "tator.hosted.reloadedFor";
-    let dismissed = null, reloading = false, reloadNote = "", pointerHeld = false;
+    let dismissed = null, offered = null, reloading = false, reloadNote = "", pointerHeld = false;
 
     function seconds(ms) {
         const total = Math.round(ms / 1000);
@@ -69,12 +69,15 @@
         return button;
     }
     function drawToast(mount) {
-        const build = newBuild(), show = Boolean(reloadNote || (build && build !== dismissed));
+        const build = newBuild();
+        offered = build || offered;
+        const show = Boolean(reloadNote || (build && build !== dismissed));
         // Never appear under a pointer that is drawing a box.
         if (mount.toast.hidden && show && pointerHeld) return;
         const text = reloadNote || `New version available: please reload.${mount.editing ? " Your work is saved first." : ""}`;
         if (mount.toastText.textContent !== text) mount.toastText.textContent = text;
         if (mount.toast.hidden === show) mount.toast.hidden = !show;
+        for (const button of mount.toast.querySelectorAll("button")) button.disabled = reloading;
     }
     // Problems, most severe first; each is {level, label, detail}.
     function assess(local, editing) {
@@ -133,7 +136,7 @@
         const toast = document.createElement("div"), toastText = document.createElement("span"), later = document.createElement("button");
         toast.className = "hosted-update"; toast.hidden = true; toast.setAttribute("role", "status");
         later.type = "button"; later.textContent = "Later"; later.onmousedown = event => event.preventDefault();
-        later.onclick = () => { dismissed = server.build; reloadNote = ""; render(); };
+        later.onclick = () => { dismissed = server.build || offered || dismissed; reloadNote = ""; render(); };
         button.append(dot, text); root.append(button, toast, details);
         button.onclick = () => { details.hidden = !details.hidden; button.setAttribute("aria-expanded", String(!details.hidden)); };
         parent.insertBefore(root, before);

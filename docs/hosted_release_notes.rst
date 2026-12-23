@@ -1,6 +1,20 @@
 Release notes
 =============
 
+2026-12-23: version 1.1.0
+-------------------------
+
+* The administrator bar shows the version, the commit and its date. The deploy
+  script refuses a new release that does not raise the number in ``VERSION``.
+* When the server runs another version than an open page, the page says so and
+  offers **Reload**. On the annotation page the image is saved first; nothing
+  reloads by itself.
+* A server restart stops caption work and nothing resumes by itself.
+  Administrators see failed and stopped jobs under **Failed jobs**. Remote
+  batches a provider already has are still collected.
+* SAM3 training is removed. SAM3 for annotation, and saved SAM3 checkpoints,
+  are not affected.
+
 2026-12-14: YOLO26 detectors, Ultralytics 8.4 and annotation fixes
 -------------------------------------------------------------------
 

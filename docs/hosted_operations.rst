@@ -437,12 +437,15 @@ process left running, and starts none of it again:
 * Exports and recovery backups run inside their request. A restart ends the
   request; start the export again.
 
+The release before 1.1.0 resumed such caption runs by itself. Before a rollback
+to it, cancel the interrupted caption runs that should stay stopped.
+
 **Failed jobs.** Administrators see **Failed jobs** with a count in the
 administrator strip of the workspace and the annotation page. It lists jobs
 that failed or were stopped by a restart, with the time, the reason and who
 started them, until **Dismiss**. A dismissed job that is resumed and fails again
-is listed again. Cancelled jobs are not listed, and annotators never see the
-list. **Open** shows the job; a caption run or remote batch opens only for the
+is listed again. Cancelled jobs are not listed, nor image captions that ended
+because the image was edited or handed on. Annotators never see the list. **Open** shows the job; a caption run or remote batch opens only for the
 administrator who started it. The page asks for the list once a minute. The list
 is read from the job tables; the ``hosted_job_dismissals`` table only holds what
 was dismissed. Jobs of the separate workbench service are not included.

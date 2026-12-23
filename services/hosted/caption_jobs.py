@@ -253,8 +253,10 @@ class CaptionJobs:
             # Runs inside the gateway's dispatch transaction. A committed
             # Cancel therefore prevents the next paid call from dispatching.
             row = con.execute("SELECT state,cancel_requested FROM hosted_caption_jobs WHERE id=?", (job_id,)).fetchone()
-            if self.stop.is_set() or row is None or row["cancel_requested"] or row["state"] != "running":
+            if row is None or row["cancel_requested"] or row["state"] != "running":
                 raise DomainError("caption_job_cancelled", 409)
+            if self.stop.is_set():
+                raise DomainError("caption_control_stopped", 409)
             if time.monotonic() >= deadline:
                 raise DomainError("paid_caption_attempt_timeout", 409)
             if self.tools._runtime.snapshot()["phase"] != "available":

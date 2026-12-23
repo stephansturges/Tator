@@ -541,8 +541,10 @@ class CaptionBatches:
                         self._update(job_id, state="running")
                 def dispatch_guard(con):
                     row = con.execute("SELECT state,cancel_requested FROM hosted_caption_batches WHERE id=?", (job_id,)).fetchone()
-                    if self.stop.is_set() or row is None or row["cancel_requested"] or row["state"] != "running":
+                    if row is None or row["cancel_requested"] or row["state"] != "running":
                         raise DomainError("caption_batch_cancelled", 409)
+                    if self.stop.is_set():
+                        raise DomainError("caption_control_stopped", 409)
                     if time.monotonic() >= deadline:
                         raise DomainError("paid_caption_attempt_timeout", 409)
                     if self.tools._runtime.snapshot()["phase"] != "available":

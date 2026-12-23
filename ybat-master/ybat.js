@@ -11590,7 +11590,7 @@ const RFDETR_TOS_STORAGE_KEY = "rfdetrTrainingTosAccepted";
             sam3PromptElements.select.appendChild(opt);
         });
             if (sam3PromptState.models.length) {
-                const first = sam3PromptState.models[0];
+                const first = sam3PromptState.models.find((m) => m.active) || sam3PromptState.models[0];
                 sam3PromptElements.select.value = first.key || first.path || first.id || sam3PromptElements.select.options[0].value;
                 updateSam3PromptSummary();
             } else {
@@ -11675,7 +11675,7 @@ const RFDETR_TOS_STORAGE_KEY = "rfdetrTrainingTosAccepted";
         updateSam3PromptButtons();
         const payload = {
             checkpoint_path: entry.path || null,
-            enable_segmentation: false,
+            enable_segmentation: true,
             label: `prompt:${(entry.id || entry.path || "sam3").toString().split("/").pop()}`,
         };
         try {
@@ -36939,14 +36939,17 @@ async function cancelRfDetrTrainingJobRequest() {
         return Number(job?.updated_at || job?.created_at || 0) || 0;
     }
 
+    // The hosted server says when its restart stopped a job; that one can be resumed.
+    function wasStoppedByHostedRestart(job) {
+        return ["control_restarted", "caption_control_stopped", "supervisor_closed"].includes(job?.error);
+    }
+
     function isQwenCaptionBackendJobRecoverable(job) {
         const status = String(job?.status || "").toLowerCase();
         if (status === "failed" && isQwenCaptionBackendJobHardFailure(job)) {
             return false;
         }
-        // The hosted server says when its restart stopped a job; that one can be resumed.
-        const restarted = ["control_restarted", "caption_control_stopped", "supervisor_closed"].includes(job?.error);
-        if (status === "interrupted" && !restarted && !hasQwenCaptionBackendResumeEvidence(job)) {
+        if (status === "interrupted" && !wasStoppedByHostedRestart(job) && !hasQwenCaptionBackendResumeEvidence(job)) {
             return false;
         }
         if (["queued", "running", "interrupted", "failed", "waiting_for_editor"].includes(status)) {
@@ -38399,7 +38402,11 @@ async function cancelRfDetrTrainingJobRequest() {
         const candidates = jobs
             .filter((job) => !selectedDatasetId || qwenCaptionBackendJobDatasetId(job) === selectedDatasetId)
             .sort((a, b) => qwenCaptionBackendJobSortValue(b) - qwenCaptionBackendJobSortValue(a));
-        const recoverable = candidates.find(isQwenCaptionBackendJobRecoverable) || null;
+        // A restart-stopped job is only worth offering while it is the latest one,
+        // and an image caption only on its own image.
+        const outdated = (job) => wasStoppedByHostedRestart(job) && (job !== candidates[0]
+            || Boolean(hostedMode && job.request?.image_id && job.request.image_id !== window.TatorHosted.imageId));
+        const recoverable = candidates.find((job) => isQwenCaptionBackendJobRecoverable(job) && !outdated(job)) || null;
         if (options.auto && String(recoverable?.status || "").toLowerCase() === "interrupted") {
             return candidates.find((job) => ["queued", "running", "waiting_for_editor"].includes(String(job?.status || "").toLowerCase())) || recoverable;
         }
@@ -89576,6 +89583,10 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         acknowledge(record) { hostedCanvasRecord = structuredClone(record); },
         hasPendingTools() {
             return Object.values(bboxes[currentImage?.name] || {}).some((boxes) => boxes.some((box) => box._hostedPending && pendingApiBboxes[box.uuid]));
+        },
+        // Corners or SAM points placed but not yet turned into an object.
+        hasOpenShape() {
+            return Boolean(polygonDraft?.points?.length || multiPointPoints.length);
         },
         restoreDraft(annotations) {
             if (!currentImage?.object) throw new Error("Load the image before restoring a draft.");

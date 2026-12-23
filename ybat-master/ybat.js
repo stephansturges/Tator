@@ -91067,6 +91067,13 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         initShortcutSettingsUi();
         if (hostedMode) hostedDeleteSelection = deleteSelectedOrCurrentBboxShortcut;
         keyboardListenersBound = true;
+        // Held actions by key code: the release counts whichever modifier keys
+        // are still down, and also when the window loses the keyboard.
+        const heldActions = new Map();
+        window.addEventListener("blur", () => {
+            heldActions.forEach((action) => action.release());
+            heldActions.clear();
+        });
         window.addEventListener("keydown", captureShortcutBindingEvent, true);
         document.addEventListener("keydown", captureShortcutBindingEvent, true);
         window.addEventListener("keydown", (event) => {
@@ -91085,14 +91092,16 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 return;
             }
             const action = findShortcutActionForEvent(event);
-            if (action) {
-                runShortcutAction(event, action);
+            if (action && runShortcutAction(event, action) && action.hold) {
+                heldActions.set(event.code, action);
             }
         });
 
         document.addEventListener("keyup", (event) => {
-            const action = findShortcutActionForEvent(event);
-            if (!action || !action.hold || !isLabelingTabActive()) {
+            const held = heldActions.get(event.code);
+            heldActions.delete(event.code);
+            const action = held || findShortcutActionForEvent(event);
+            if (!action || !action.hold || (!held && !isLabelingTabActive())) {
                 return;
             }
             if (action.release(event) !== false) {

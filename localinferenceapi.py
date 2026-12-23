@@ -111644,7 +111644,7 @@ def download_clip_classifier_zip(rel_path: str = Query(...)):
     buffer.seek(0)
     filename = f"{classifier_path.stem}_clip_head.zip"
     headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
-    return StreamingResponse(buffer, media_type="application/zip", headers=headers)
+    return StreamingResponse(_stream_spool(buffer), media_type="application/zip", headers=headers)
 
 
 def delete_clip_classifier(rel_path: str = Query(...)):
@@ -113534,7 +113534,7 @@ def download_rfdetr_run(run_id: str):
     safe_name = _sanitize_yolo_run_id_impl(run_name)
     selected_best_path = Path(best_path_str).resolve(strict=False)
     selected_best_name = selected_best_path.name
-    buffer = io.BytesIO()
+    buffer = _new_zip_spool()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for filename in sorted(RFDETR_KEEP_FILES):
             path = run_dir / filename
@@ -113551,7 +113551,7 @@ def download_rfdetr_run(run_id: str):
                 _zip_write_safe_file(zf, path, run_dir, filename)
     buffer.seek(0)
     headers = {"Content-Disposition": f'attachment; filename="{safe_name}.zip"'}
-    return StreamingResponse(buffer, media_type="application/zip", headers=headers)
+    return StreamingResponse(_stream_spool(buffer), media_type="application/zip", headers=headers)
 
 
 def yolo_run_summary(run_id: str):
@@ -113626,8 +113626,32 @@ def _safe_regular_file_within_root(path: Path, root: Path) -> bool:
 def _zip_write_safe_file(zf: zipfile.ZipFile, path: Path, root: Path, arcname: str) -> bool:
     if not _safe_regular_file_within_root(path, root):
         return False
-    zf.write(path.resolve(strict=True), arcname=arcname)
+    # Model weights hardly shrink; compressing them only costs time.
+    stored = path.suffix.lower() in {".pt", ".pth"}
+    zf.write(
+        path.resolve(strict=True),
+        arcname=arcname,
+        compress_type=zipfile.ZIP_STORED if stored else None,
+    )
     return True
+
+
+def _new_zip_spool() -> Any:
+    """Return a buffer for a download archive: in memory while small, then on disk."""
+    return tempfile.SpooledTemporaryFile(max_size=32 * 1024 * 1024)
+
+
+def _stream_spool(spool: Any) -> Iterator[bytes]:
+    # Passing the file object itself to StreamingResponse sends it line by line, which
+    # is hundreds of times slower for binary data.
+    try:
+        while True:
+            chunk = spool.read(1024 * 1024)
+            if not chunk:
+                return
+            yield chunk
+    finally:
+        spool.close()
 
 
 def _zip_write_required_safe_file(
@@ -114293,7 +114317,7 @@ def download_yolo_run(run_id: str):
     meta = _yolo_load_run_meta_impl(run_dir, meta_name=YOLO_RUN_META_NAME)
     run_name = meta.get("config", {}).get("run_name") or meta.get("job_id") or run_id
     safe_name = _sanitize_yolo_run_id_impl(run_name)
-    buffer = io.BytesIO()
+    buffer = _new_zip_spool()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         keep_files = set(YOLO_KEEP_FILES)
         if meta.get("head_graft"):
@@ -114313,7 +114337,7 @@ def download_yolo_run(run_id: str):
                 _zip_write_safe_file(zf, path, run_dir, filename)
     buffer.seek(0)
     headers = {"Content-Disposition": f'attachment; filename="{safe_name}.zip"'}
-    return StreamingResponse(buffer, media_type="application/zip", headers=headers)
+    return StreamingResponse(_stream_spool(buffer), media_type="application/zip", headers=headers)
 
 
 def download_yolo_head_graft_bundle(job_id: str):
@@ -114342,7 +114366,7 @@ def download_yolo_head_graft_bundle(job_id: str):
             status_code=HTTP_412_PRECONDITION_FAILED,
             detail={"error": "yolo_head_graft_bundle_incomplete", "missing": missing},
         )
-    buffer = io.BytesIO()
+    buffer = _new_zip_spool()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for filename in sorted(required):
             path = run_dir / filename
@@ -114357,7 +114381,7 @@ def download_yolo_head_graft_bundle(job_id: str):
             _zip_write_safe_file(zf, yaml_path, run_dir, yaml_path.name)
     buffer.seek(0)
     headers = {"Content-Disposition": f'attachment; filename="{safe_name}_head_graft_bundle.zip"'}
-    return StreamingResponse(buffer, media_type="application/zip", headers=headers)
+    return StreamingResponse(_stream_spool(buffer), media_type="application/zip", headers=headers)
 
 
 def delete_yolo_run(run_id: str):
@@ -124625,7 +124649,7 @@ def crop_zip_finalize(jobId: str):
                     zf.writestr(out_name, crop_buffer.read())
         zip_buffer.seek(0)
         return StreamingResponse(
-            zip_buffer,
+            _stream_spool(zip_buffer),
             media_type="application/x-zip-compressed",
             headers={"Content-Disposition": "attachment; filename=crops.zip"},
         )

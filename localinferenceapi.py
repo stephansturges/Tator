@@ -98520,16 +98520,21 @@ def _data_ingestion_prepare_media(
                 )
                 for idx, row in enumerate(rows)
             ]
-            for done_count, future in enumerate(as_completed(futures), start=1):
-                if job.cancel_event.is_set():
-                    raise RuntimeError("cancelled")
-                indexed_results.append(future.result())
-                pct = progress_start + (progress_end - progress_start) * (done_count / total)
-                _data_ingestion_update(
-                    job,
-                    progress=pct,
-                    message=f"Preparing media {done_count}/{len(rows)} with {workers} workers ...",
-                )
+            try:
+                for done_count, future in enumerate(as_completed(futures), start=1):
+                    if job.cancel_event.is_set():
+                        raise RuntimeError("cancelled")
+                    indexed_results.append(future.result())
+                    pct = progress_start + (progress_end - progress_start) * (done_count / total)
+                    _data_ingestion_update(
+                        job,
+                        progress=pct,
+                        message=f"Preparing media {done_count}/{len(rows)} with {workers} workers ...",
+                    )
+            except BaseException:
+                # Leaving the with block waits for every queued file otherwise.
+                executor.shutdown(wait=False, cancel_futures=True)
+                raise
     for _idx, rows_for_item, logs in sorted(indexed_results, key=lambda item: item[0]):
         for line in logs:
             _data_ingestion_log(job, line)

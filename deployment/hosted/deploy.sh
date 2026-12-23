@@ -106,7 +106,12 @@ verify() {
   done
   code=$(http_code /health); echo "GET /health: $code"; [ "$code" = 200 ] || ok=0
   body=$(curl -s -m 10 -H "Host: $HEALTH_HOST" "$HEALTH_URL/health" || true)
-  case "$body" in *'"status":"ok"'*) ;; *) echo "health body: $body"; ok=0 ;; esac
+  case "$body" in
+    *'"status":"ok"'*) ;;
+    # Only a low state disk reports this; saving works, and a release may be the cure.
+    *'"status":"degraded"'*) echo "warning: /health reports degraded (the state disk is low): $body" ;;
+    *) echo "health body: $body"; ok=0 ;;
+  esac
   code=$(http_code /); echo "GET / (workspace page): $code"; [ "$code" = 200 ] || ok=0
   code=$(http_code /workbench); echo "GET /workbench signed out: $code (expect 303)"; [ "$code" = 303 ] || ok=0
   if [ -n "$WB_SOCKET" ]; then

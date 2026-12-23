@@ -328,7 +328,9 @@ restarts the units in the listed order and checks ``/health``, the workspace pag
 at ``/``, ``/workbench`` (303 when signed out) and the workbench socket. Any
 failed check stops the deploy before the switch; failed health checks after the
 switch put ``current`` back and restart the previous release. The last lines
-print the rollback command (``--rollback <previous>``). ``--no-restart`` switches
+print the rollback command (``--rollback <previous>``). A ``degraded`` health
+answer (the state disk is low) is printed as a warning and does not stop the
+deploy. ``--no-restart`` switches
 without touching the units; ``--restart`` later starts them in order and waits
 for the same checks, without changing the release. The automatic switch back
 happens only in a deploy or ``--rollback`` that restarts the units itself: if

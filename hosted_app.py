@@ -7,6 +7,7 @@ must explicitly construct a test app; production never disables authentication.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -263,6 +264,9 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
     artifacts = ArtifactStore(root / "artifacts")
     media_store = HostedMedia(store, artifacts)
     thumbnails = Thumbnails(root / "derived" / "thumbnails", media_store, artifacts)
+    # As many as render at once. Further first views wait on the event loop, not
+    # in the thread pool that saves and sign-in checks share.
+    thumbnail_slots = asyncio.Semaphore(3)
 
     def native_roots():
         tools = getattr(app.state, "tools", None)
@@ -750,21 +754,28 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         })
 
     @app.get("/api/hosted/images/{image_id}/thumbnail")
-    def thumbnail(image_id: str, request: Request, size: int = DEFAULT_THUMBNAIL_SIZE, identity: Actor = Depends(actor)):
+    async def thumbnail(image_id: str, request: Request, size: int = DEFAULT_THUMBNAIL_SIZE, identity: Actor = Depends(actor)):
         # Same membership authorization as /media. Pixels behind an image ID never
         # change, so the signed-in browser may keep this small derived copy.
         if size not in THUMBNAIL_SIZES:
             raise DomainError("thumbnail_size_invalid", 422, f"Use one of {', '.join(map(str, THUMBNAIL_SIZES))} pixels.")
-        record = {"media_hash": store.image_media_hash(identity, image_id)}
-        tag = thumbnails.etag(record["media_hash"], size)
+
+        def locate():
+            digest = store.image_media_hash(identity, image_id)
+            path = thumbnails.path(digest, size)
+            return digest, path if path.is_file() else None
+        digest, path = await run_in_threadpool(locate)
+        tag = thumbnails.etag(digest, size)
         headers = {"ETag": tag, "Cache-Control": "private, max-age=604800, immutable", "Vary": "Cookie"}
         request.state.private_cacheable_response = True
         if tag in request.headers.get("if-none-match", ""):
             return Response(status_code=304, headers=headers)
-        try:
-            path = thumbnails.get(record["media_hash"], size)
-        except OSError as error:
-            raise image_file_unavailable() from error
+        if path is None:
+            try:
+                async with thumbnail_slots:
+                    path = await run_in_threadpool(thumbnails.get, digest, size)
+            except OSError as error:
+                raise image_file_unavailable() from error
         return FileResponse(path, media_type="image/jpeg", headers=headers)
 
     @app.get("/api/hosted/images/{image_id}/original")

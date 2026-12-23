@@ -43978,9 +43978,7 @@ def _class_analysis_source_locator(payload: Mapping[str, Any]) -> Dict[str, Any]
             )
         session = _resolve_transient_session(session_id)
         return {
-            "dataset_root": _validate_linked_dataset_path(
-                str(session.get("dataset_root") or "")
-            ),
+            "dataset_root": _transient_session_dataset_root(session),
             "yolo_layout": str(session.get("yolo_layout") or "flat"),
         }
     raise HTTPException(
@@ -51735,9 +51733,7 @@ def _class_analysis_vignette_current_annotation_target_class(
             )
         else:
             session = _resolve_transient_session(target["source_id"])
-            dataset_root = _validate_linked_dataset_path(
-                str(session.get("dataset_root") or "")
-            )
+            dataset_root = _transient_session_dataset_root(session)
             layout = str(session.get("yolo_layout") or "flat")
             labelmap = [
                 str(name or "").strip()
@@ -51756,15 +51752,19 @@ def _class_analysis_vignette_current_annotation_target_class(
                     if str(line or "").strip()
                 ]
             else:
-                source_path = _annotation_source_label_path(
+                annotation_source_root = _transient_session_annotation_source_root(
+                    session,
                     dataset_root,
+                )
+                source_path = _annotation_source_label_path(
+                    annotation_source_root,
                     layout,
                     split,
                     rel,
                 )
                 source_text = _annotation_read_text_within_root(
                     source_path,
-                    dataset_root,
+                    annotation_source_root,
                 )
                 label_lines = (
                     [
@@ -54101,9 +54101,7 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
                 )
     else:
         session = _resolve_transient_session(source_id)
-        dataset_root = _validate_linked_dataset_path(
-            str(session.get("dataset_root") or "")
-        )
+        dataset_root = _transient_session_dataset_root(session)
         layout = str(session.get("yolo_layout") or "flat")
         image_path = _resolve_annotation_image_path(
             dataset_root,
@@ -54120,15 +54118,19 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
             yolo_layout=layout,
         )
         labelmap = list(session.get("classes") or [])
-        source_label_path = _annotation_source_label_path(
+        annotation_source_root = _transient_session_annotation_source_root(
+            session,
             dataset_root,
+        )
+        source_label_path = _annotation_source_label_path(
+            annotation_source_root,
             layout,
             split,
             rel,
         )
         source_label_text = _annotation_read_text_within_root(
             source_label_path,
-            dataset_root,
+            annotation_source_root,
         )
         source_lines = (
             [line.strip() for line in source_label_text.splitlines() if line.strip()]
@@ -54730,9 +54732,7 @@ def _class_analysis_validate_dual_bbox_annotation_commit_attestation(
             )
     else:
         session = _resolve_transient_session(source_id)
-        dataset_root = _validate_linked_dataset_path(
-            str(session.get("dataset_root") or "")
-        )
+        dataset_root = _transient_session_dataset_root(session)
         layout = str(session.get("yolo_layout") or "flat")
         image_path = _resolve_annotation_image_path(
             dataset_root,
@@ -54749,15 +54749,19 @@ def _class_analysis_validate_dual_bbox_annotation_commit_attestation(
         if key in overlay:
             current_lines = list(overlay.get(key) or [])
         else:
-            source_path = _annotation_source_label_path(
+            annotation_source_root = _transient_session_annotation_source_root(
+                session,
                 dataset_root,
+            )
+            source_path = _annotation_source_label_path(
+                annotation_source_root,
                 layout,
                 split,
                 rel,
             )
             source_text = _annotation_read_text_within_root(
                 source_path,
-                dataset_root,
+                annotation_source_root,
             )
             current_lines = (
                 [line.strip() for line in source_text.splitlines() if line.strip()]
@@ -55028,9 +55032,7 @@ def _class_analysis_reassignment_annotation_state(
         )
     else:
         session = _resolve_transient_session(source_id)
-        dataset_root = _validate_linked_dataset_path(
-            str(session.get("dataset_root") or "")
-        )
+        dataset_root = _transient_session_dataset_root(session)
         layout = str(session.get("yolo_layout") or "flat")
         image_path = _resolve_annotation_image_path(
             dataset_root,
@@ -55051,15 +55053,19 @@ def _class_analysis_reassignment_annotation_state(
                 if str(line or "").strip()
             ]
         else:
-            source_path = _annotation_source_label_path(
+            annotation_source_root = _transient_session_annotation_source_root(
+                session,
                 dataset_root,
+            )
+            source_path = _annotation_source_label_path(
+                annotation_source_root,
                 layout,
                 split,
                 rel,
             )
             source_text = _annotation_read_text_within_root(
                 source_path,
-                dataset_root,
+                annotation_source_root,
             )
             current_lines = (
                 [
@@ -55476,9 +55482,7 @@ def _class_analysis_validate_single_bbox_deletion_commit(
         current_lines = _annotation_effective_label_lines(entry, split, rel)
     else:
         session = _resolve_transient_session(target["source_id"])
-        dataset_root = _validate_linked_dataset_path(
-            str(session.get("dataset_root") or "")
-        )
+        dataset_root = _transient_session_dataset_root(session)
         layout = str(session.get("yolo_layout") or "flat")
         image_path = _resolve_annotation_image_path(
             dataset_root,
@@ -55499,15 +55503,19 @@ def _class_analysis_validate_single_bbox_deletion_commit(
                 if str(line or "").strip()
             ]
         else:
-            source_path = _annotation_source_label_path(
+            annotation_source_root = _transient_session_annotation_source_root(
+                session,
                 dataset_root,
+            )
+            source_path = _annotation_source_label_path(
+                annotation_source_root,
                 layout,
                 split,
                 rel,
             )
             source_text = _annotation_read_text_within_root(
                 source_path,
-                dataset_root,
+                annotation_source_root,
             )
             current_lines = (
                 [
@@ -82910,7 +82918,7 @@ def _class_analysis_qwen_review_source_entry(
         return entry, None, _dataset_effective_root_from_entry(entry), str(entry.get("yolo_layout") or "flat")
     if source_mode == "transient":
         transient = _resolve_transient_session(source_id)
-        return None, transient, _validate_linked_dataset_path(str(transient.get("dataset_root") or "")), str(transient.get("yolo_layout") or "flat")
+        return None, transient, _transient_session_dataset_root(transient), str(transient.get("yolo_layout") or "flat")
     if source_mode == "active_workspace":
         if str(request_payload.get("workspace_dir") or "").strip():
             source = _class_analysis_source_locator({**request_payload, "source_mode": "active_workspace"})

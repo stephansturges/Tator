@@ -54183,28 +54183,29 @@ async function cancelRfDetrTrainingJobRequest() {
     }
 
     function normalizeClassSplitProjectionChoice(value) {
-        const raw = String(value || "").trim().toLowerCase().replace(/-/g, "_");
-        const aliases = {
-            pca: "global_pca",
-            global: "global_pca",
-            global_pca: "global_pca",
-            balanced: "class_balanced_pca",
-            balanced_pca: "class_balanced_pca",
-            class_balanced: "class_balanced_pca",
-            class_balanced_pca: "class_balanced_pca",
-            between: "between_class_pca",
-            between_pca: "between_class_pca",
-            between_class: "between_class_pca",
-            between_class_pca: "between_class_pca",
-            within: "within_filter_pca",
-            within_pca: "within_filter_pca",
-            within_class: "within_filter_pca",
-            within_class_pca: "within_filter_pca",
-            within_filter: "within_filter_pca",
-            within_filter_pca: "within_filter_pca",
-            umap: "umap",
-        };
-        return aliases[raw] || "class_balanced_pca";
+        // A switch, not an alias object: map traces call this once per point and axis.
+        switch (String(value || "").trim().toLowerCase().replace(/-/g, "_")) {
+            case "pca":
+            case "global":
+            case "global_pca":
+                return "global_pca";
+            case "between":
+            case "between_pca":
+            case "between_class":
+            case "between_class_pca":
+                return "between_class_pca";
+            case "within":
+            case "within_pca":
+            case "within_class":
+            case "within_class_pca":
+            case "within_filter":
+            case "within_filter_pca":
+                return "within_filter_pca";
+            case "umap":
+                return "umap";
+            default: // balanced, balanced_pca, class_balanced, class_balanced_pca and anything unknown
+                return "class_balanced_pca";
+        }
     }
 
     function classSplitProjectionChoiceLabel(choice) {
@@ -54323,11 +54324,10 @@ async function cancelRfDetrTrainingJobRequest() {
             && (getClassSplitGraphClassNames()?.length !== 1);
     }
 
-    function getClassSplitPointProjection(point, axisIndex) {
+    function getClassSplitPointProjection(point, axisIndex, choice = getClassSplitProjectionChoice()) {
         if (!point) {
             return 0;
         }
-        const choice = getClassSplitProjectionChoice();
         if (classSplitProjectionNeedsClassFilter(choice)) {
             return 0;
         }
@@ -60981,6 +60981,7 @@ async function cancelRfDetrTrainingJobRequest() {
         const markerColors = [];
         const markerLineColors = [];
         const markerLineWidths = [];
+        const projectionChoice = getClassSplitProjectionChoice();
         filtered.forEach((point, index) => {
             const pointId = String(point.point_id || "");
             if (selectedPointIds.has(pointId)) {
@@ -60988,8 +60989,8 @@ async function cancelRfDetrTrainingJobRequest() {
             }
             const markerLine = getClassSplitPointMarkerLine(point, { suspiciousTrace });
             pointIds.push(pointId);
-            xs.push(getClassSplitPointProjection(point, 0));
-            ys.push(getClassSplitPointProjection(point, 1));
+            xs.push(getClassSplitPointProjection(point, 0, projectionChoice));
+            ys.push(getClassSplitPointProjection(point, 1, projectionChoice));
             hoverText.push(formatClassSplitPointHoverText(point));
             markerSizes.push(getClassSplitPointMarkerSize(point, { suspiciousTrace }));
             markerColors.push(options.color || getClassSplitPointColor(point));

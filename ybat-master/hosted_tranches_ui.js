@@ -386,6 +386,8 @@
                         const range = event.shiftKey && from >= 0 && at >= 0 ? selectable.slice(Math.min(at, from), Math.max(at, from) + 1) : [member];
                         for (const m of range) { if (check.checked) selected.set(m.image_id, m.image); else selected.delete(m.image_id); }
                         selectionAnchor = image.id; renderDetail();
+                        // The page was redrawn: the keyboard stays on the same image.
+                        panel.querySelector(`.hosted-card[data-image-id="${CSS.escape(image.id)}"] > input[type=checkbox]`)?.focus({preventScroll: true});
                     }; card.append(check);
                 }
                 if (admin() && member.state === "awaiting_review") card.append(button("Withdraw to Incoming…", () => withdraw(image)));

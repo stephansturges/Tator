@@ -596,14 +596,16 @@ class RuntimeSupervisor:
                 self._authorized(record["context"], "dispatch")
                 with self._condition:
                     worker = owner.worker
-                if worker and worker.process.poll() is not None:
-                    # It died while idle (for example killed by the system).
+                if worker and (worker.doomed or worker.process.poll() is not None):
+                    # It died while idle (for example killed by the system), or
+                    # cancelling the previous request is about to kill it.
                     # Start a fresh one for this request instead of failing it.
                     worker.close()
                     with self._condition:
                         owner.worker = None
-                        owner.failures += 1
-                        self._event_locked("runtime_worker_exited", owner=owner.key)
+                        if not worker.doomed:
+                            owner.failures += 1
+                            self._event_locked("runtime_worker_exited", owner=owner.key)
                     worker = None
                 if worker and worker.spec.identity != spec.identity and record["runtime_identity"] == spec.identity:
                     # A changed class link or recipe keeps the loaded weights.

@@ -31,10 +31,10 @@
     function section(title, explanation) {
         const result = node("section"); result.append(node("h3", title), node("p", explanation)); content.append(result); return result;
     }
-    function choices(parent, label, models, selected) {
+    function choices(parent, label, models, selected, none = "Choose a model") {
         const wrap = node("label", label), select = node("select");
         select.setAttribute("aria-label", label);
-        const empty = node("option", "Choose a model"); empty.value = ""; select.append(empty);
+        const empty = node("option", none); empty.value = ""; select.append(empty);
         for (const model of models) { const option = node("option", model.model_id); option.value = model.model_id; select.append(option); }
         select.value = selected || ""; wrap.append(select); parent.append(wrap); return select;
     }
@@ -75,12 +75,18 @@
                 ["edr", "Dataset detection recipe", "Run the dataset's saved detection recipe, including its trained ensemble and selected model stages. Requests share the dataset's inference queue."],
             ]) {
                 const panel = section(title, explanation);
-                panel.append(node("p", `Current model: ${catalog[kind]?.model_id || "Not selected"}`));
+                const current = catalog[kind]?.model_id, predictor = kind === "classifier";
+                panel.append(node("p", `Current model: ${current || (predictor ? "No class predictor; Auto Class is off" : "Not selected")}`));
                 if (user()?.role !== "admin") continue;
                 const models = catalog.models.filter((model) => kind === "detector" ? ["yolo", "rfdetr"].includes(model.kind) : model.kind === kind);
                 const setLabel = {detector: "Set dataset detector", classifier: "Set dataset class predictor", edr: "Set detection recipe"}[kind];
                 const offered = models.some((model) => model.model_id === proposed[kind]) && proposed[kind] !== catalog[kind]?.model_id ? proposed[kind] : null;
-                const choice = choices(panel, `${title} model`, models, offered || catalog[kind]?.model_id), mapping = node("div"); mapping.className = "hosted-model-mapping";
+                const choice = choices(panel, `${title} model`, models, offered || current, predictor ? "No class predictor" : undefined), mapping = node("div"); mapping.className = "hosted-model-mapping";
+                if (current && !models.some((model) => model.model_id === current)) {
+                    // Never show a lost model as "no model".
+                    const lost = node("option", `${current} · unavailable on this server`); lost.value = current; lost.disabled = true; choice.append(lost);
+                    if (!offered) choice.value = current;
+                }
                 const origin = node("p"); panel.append(origin, mapping);
                 if (offered) {
                     panel.append(node("p", `${offered} is proposed, not yet in use. Check that each of its labels links to the right dataset class, then select ${setLabel}.`));
@@ -89,6 +95,7 @@
                 function drawMapping() {
                     mapping.replaceChildren(); origin.hidden = true;
                     const model = models.find((item) => item.model_id === choice.value);
+                    if (predictor && current && !choice.value) mapping.append(node("p", "Auto Class will be off for everyone on this dataset. The class predictor stays installed and can be set again."));
                     if (!model) return;
                     // A model trained by a server job says where it came from, and links
                     // its labels to the classes it was trained on while they still exist.
@@ -111,11 +118,23 @@
                 }
                 choice.onchange = drawMapping; drawMapping();
                 action(panel, setLabel, async (valid) => {
-                    if (!choice.value) throw new Error("Choose an installed model.");
+                    if (predictor && !choice.value) {
+                        if (!current) throw new Error("This dataset has no class predictor. Choose an installed one to set it.");
+                        await api(`/tools/datasets/${encodeURIComponent(id)}/classifier/clear`, { expected_revision: catalog.dataset_revision, operation_id: crypto.randomUUID() });
+                        if (!valid()) return; await render(); await poll(); return;
+                    }
+                    if (!models.some((model) => model.model_id === choice.value)) throw new Error("Choose an installed model.");
                     const pairs = [...mapping.querySelectorAll("select")].map((item) => [item.dataset.modelLabel, item.value]);
                     if (pairs.some(([, value]) => !value)) throw new Error("Link every model label to a dataset class, or choose “Ignore this label”.");
                     if (pairs.every(([, value]) => value === IGNORE_LABEL)) throw new Error("Link at least one model label to a dataset class.");
                     await api(`/tools/datasets/${encodeURIComponent(id)}/${kind}`, { model_id: choice.value, expected_revision: catalog.dataset_revision, class_mapping: Object.fromEntries(pairs.map(([label, value]) => [label, value === IGNORE_LABEL ? null : value])), operation_id: crypto.randomUUID() });
+                    if (!valid()) return; await render(); await poll();
+                });
+                if (predictor && models.length) action(panel, "Remove from server…", async (valid) => {
+                    const model_id = choice.value;
+                    if (!models.some((model) => model.model_id === model_id)) throw new Error("Choose the installed class predictor to remove.");
+                    if (!window.confirm(`Remove the class predictor "${model_id}" from this server?\n\nThis is refused while any dataset uses it. The training result it came from is kept.`)) return;
+                    await api(`/tools/models/${encodeURIComponent(model_id)}/remove`, { operation_id: crypto.randomUUID() });
                     if (!valid()) return; await render(); await poll();
                 });
             }

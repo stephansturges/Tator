@@ -110,16 +110,18 @@
       }
     },
     "clip_training": {
-      "label": "Train class predictor",
+      "label": "Standard class predictor (ViT-B/32)",
+      "description": "The quick recipe: CLIP ViT-B/32 with a linear head. Annotators' tools load it fast and use little memory.",
       "factory": "services.hosted.native_analysis:NativeAnalysisAdapter",
       "operation": "clip_training",
       "device": "cuda:0",
       "timeout": 86400,
-      "allowed_parameters": ["clip_model", "max_iter", "random_seed"],
-      "defaults": {"clip_model": "ViT-B/32", "max_iter": 1000, "random_seed": 42},
+      "allowed_parameters": ["max_iter", "random_seed"],
+      "defaults": {"max_iter": 1000, "random_seed": 42},
       "config": {
         "native_root": "/var/lib/tator-hosted/native-heavy",
         "timeout": 86400,
+        "parameters": {"clip_model": "ViT-B/32"},
         "cache_input_roots": ["/srv/tator-models"],
         "cache_inputs": [
           {"namespace": "clip", "relative_path": "ViT-B-32.pt",
@@ -127,17 +129,26 @@
         ]
       }
     },
-    "yolo_training": {
-      "label": "Train YOLO detector",
+    "clip_training_strong": {
+      "label": "Stronger class predictor (ViT-L/14, MLP head)",
+      "description": "The larger CLIP ViT-L/14 with a small neural network head. Usually more accurate on classes that look alike; training takes longer, and every annotator's tools load a larger encoder.",
       "factory": "services.hosted.native_analysis:NativeAnalysisAdapter",
-      "operation": "yolo_training",
+      "operation": "clip_training",
       "device": "cuda:0",
-      "timeout": 172800,
-      "allowed_parameters": ["task", "variant", "epochs", "img_size", "batch", "seed"],
-      "defaults": {"task": "detect", "epochs": 100, "img_size": 640},
+      "timeout": 86400,
+      "allowed_parameters": [],
       "config": {
         "native_root": "/var/lib/tator-hosted/native-heavy",
-        "timeout": 172800
+        "timeout": 86400,
+        "parameters": {"encoder_type": "clip", "encoder_model": "ViT-L/14", "clip_model": "ViT-L/14",
+                       "classifier_type": "mlp", "mlp_hidden_sizes": "768,384", "mlp_activation": "gelu", "mlp_layer_norm": true,
+                       "mlp_label_smoothing": 0.1, "embedding_standardize": true, "class_weight": "effective",
+                       "calibration_mode": "temperature", "hard_example_mining": true},
+        "cache_input_roots": ["/srv/tator-models"],
+        "cache_inputs": [
+          {"namespace": "clip", "relative_path": "ViT-L-14.pt",
+           "path": "/srv/tator-models/clip/ViT-L-14.pt", "sha256": "<sha256 of the file>", "size_bytes": 0}
+        ]
       }
     }
   }

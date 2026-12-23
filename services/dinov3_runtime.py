@@ -6,8 +6,8 @@ import os
 from pathlib import Path
 
 
-def native_dinov3_package(model_name):
-    root = os.environ.get("DINOV3_TORCH_MODEL_ROOT")
+def native_dinov3_package(model_name, root=None):
+    root = root or os.environ.get("DINOV3_TORCH_MODEL_ROOT")
     if not root:
         return None
     if any(part in {"", ".", ".."} for part in model_name.split("/")) or "\\" in model_name:
@@ -40,6 +40,39 @@ class DinoV3RecipeProcessor:
         batch = np.stack(pixels) / np.float32(255)
         batch = (batch - np.array([.485, .456, .406], dtype=np.float32)) / np.array([.229, .224, .225], dtype=np.float32)
         return {"pixel_values": torch.from_numpy(batch.transpose(0, 3, 1, 2).copy())}
+
+
+def load_dinov3_torch(model_name, device, *, root=None):
+    """The one Torch loader for a class predictor's training and for its use by annotators.
+
+    ``root`` is a folder of stored packages (default ``DINOV3_TORCH_MODEL_ROOT``).
+    Without one, the model is loaded by its public name.
+    """
+    from transformers import AutoImageProcessor, AutoModel
+    package = native_dinov3_package(model_name, root)
+    processor = DinoV3RecipeProcessor() if package else AutoImageProcessor.from_pretrained(model_name)
+    model = AutoModel.from_pretrained(str(package), local_files_only=True) if package else AutoModel.from_pretrained(model_name)
+    model.eval()
+    model.to(device)
+    return model, processor
+
+
+def pool_dinov3_outputs(model, outputs, pooling):
+    """One feature row per image; register tokens are not image patches."""
+    import torch
+    hidden = getattr(outputs, "last_hidden_state", None)
+    if pooling == "pooler" and getattr(outputs, "pooler_output", None) is not None:
+        return outputs.pooler_output
+    if hidden is None:
+        raise ValueError("DINOv3 output missing pooler_output/last_hidden_state.")
+    start = 1 + max(0, int(getattr(getattr(model, "config", None), "num_register_tokens", 0) or 0))
+    if hidden.ndim == 3 and hidden.shape[1] > start:
+        if pooling == "patch_mean":
+            return hidden[:, start:, :].mean(dim=1)
+        if pooling == "cls_patch_concat":
+            return torch.cat([torch.nn.functional.normalize(hidden[:, 0, :], dim=-1),
+                              torch.nn.functional.normalize(hidden[:, start:, :].mean(dim=1), dim=-1)], dim=-1)
+    return hidden[:, 0, :]
 
 
 def _dinov3_resolve_device_impl(requested: str, *, cuda_disabled: bool) -> str:

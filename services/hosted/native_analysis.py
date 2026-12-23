@@ -76,6 +76,8 @@ def _failure_reason(error: BaseException) -> str | None:
         return detail
     if text.startswith("Training needs training and validation images"):
         return "training_validation_split_required"
+    if text.startswith(("Failed to load CLIP backbone", "Failed to load DINOv3 backbone", "cradio_load_failed", "cradio_transformers_unavailable")):
+        return "model_unavailable"
     if text.startswith(("The fixed training split lacks classes", "Classifier samples require nonempty")):
         return "classifier_classes_missing"
     if "CUDA" in text and any(marker in text for marker in ("not available", "Invalid CUDA", "not compiled", "no CUDA GPUs", "No CUDA GPUs")):
@@ -318,6 +320,9 @@ class NativeAnalysisAdapter:
             if relative != 'models/review' or not any(item['namespace'] == 'models' and item['relative_path'] == 'review/config.json' for item in copied):
                 raise DomainError('dqe_review_model_not_verified', 409)
             request.update(parent_analysis=parent, review_model_directory=relative)
+        # The child reports how far it is here, outside the retained run directory.
+        progress = self.root / f"progress-{context['background_job_id']}.json" if context.get("background_job_id") else None
+        request["progress_file"] = str(progress) if progress else None
         _write_json(directory / "request.json", request)
         environment = native_environment(directory, self.device)
         # Model paths are trusted, relative references to the verified copies.
@@ -352,6 +357,8 @@ class NativeAnalysisAdapter:
         with (directory / "native.log").open("xb") as log:
             process = subprocess.run([sys.executable, "-m", "services.hosted.native_analysis", "--child", str(directory)],
                 cwd=directory, env=environment, stdout=log, stderr=subprocess.STDOUT, check=False)
+        if progress:
+            progress.unlink(missing_ok=True)
         if process.returncode:
             raise DomainError(_recorded_failure(directory) or "native_engine_failed", 409,
                               {"exit_code": process.returncode, "diagnostic_directory": str(directory)})
@@ -473,8 +480,28 @@ def _classifier_split(membership):
     return split
 
 
+def _progress_writer(path):
+    """Progress callback for a trainer: the last step and how much is done, for the launcher."""
+    if not path:
+        return None
+    path, written = Path(path), 0.0
+    def report(fraction, message):
+        nonlocal written
+        now = time.monotonic()
+        if now - written < 0.5:
+            return
+        written = now
+        staged = path.with_suffix(".tmp")
+        staged.write_text(_json({"fraction": round(float(fraction), 3), "message": str(message)[:200]}))
+        os.replace(staged, path)
+    return report
+
+
 def _run_classifier(request, manifest, dataset, directory):
+    # Annotators' workers run the encoder in Torch; train with the same one.
+    os.environ["DINOV3_BACKEND"] = "torch"
     from tools import clip_training
+    from .classifier_encoders import used_encoder_files
     membership = _training_membership(manifest)
     inputs, outputs = directory / "classifier-input", directory / "classifier-output"
     (inputs / "images").mkdir(parents=True)
@@ -495,14 +522,17 @@ def _run_classifier(request, manifest, dataset, directory):
     clip_training._split_train_test_indices = _classifier_split(membership)
     artifacts = clip_training.train_clip_from_yolo(str(inputs / "images"), str(inputs / "labels"),
         str(outputs / "classifier.pkl"), str(outputs / "labelmap.pkl"),
-        input_labelmap=str(dataset / "labelmap.txt"), device=request["device"], **request["parameters"])
+        input_labelmap=str(dataset / "labelmap.txt"), device=request["device"],
+        progress_cb=_progress_writer(request.get("progress_file")), **request["parameters"])
     # The working copy of the inputs is not part of the result.
     shutil.rmtree(inputs)
     # The head's classes in plain JSON, read here from the file this process just
     # wrote, so installing the head never has to unpickle anything in the server.
     import joblib
     classes = [str(name) for name in joblib.load(outputs / "labelmap.pkl")]
-    _write_json(outputs / "classes.json", {"classes": classes, "background_classes": list(artifacts.background_classes)})
+    encoder = {"type": artifacts.encoder_type, "model": artifacts.encoder_model,
+               "files": used_encoder_files(artifacts.encoder_type, artifacts.encoder_model, directory)}
+    _write_json(outputs / "classes.json", {"classes": classes, "background_classes": list(artifacts.background_classes), "encoder": encoder})
     return {"artifacts": asdict(artifacts), "head_classes": classes, "sample_split": "canonical_train_val",
             "held_out_test_images": sum(value == "test" for value in membership.values())}
 

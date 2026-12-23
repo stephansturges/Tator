@@ -16,6 +16,8 @@ import tempfile
 import numpy as np
 
 from services.hosted.artifacts import open_regular, validate_digest
+from services.hosted.classifier_encoders import clip_file_name
+from services.hosted.config import file_digest
 from utils.classifier_utils import _clip_head_background_indices, _clip_head_classes, _is_background_class_name
 from utils.embedding_recipe import (
     apply_size_bias_residualizer, covariates_from_records, make_embedding_crop_views,
@@ -81,26 +83,31 @@ def load_trained_head(config):
     classes = _clip_head_classes(head)
     if not classes or any(label not in labels and not _is_background_class_name(label) for label in classes):
         raise ValueError("hosted_classifier_registered_labels_changed")
+    # The encoder files kept with the head: training loaded these exact files.
+    folder, files = config.get("encoder_path"), (config.get("source") or {}).get("encoder", {}).get("files", {})
+    if folder and files:
+        for name, digest in files.items():
+            if file_digest(Path(folder) / name) != digest:
+                raise ValueError("hosted_classifier_encoder_changed")
+        head["encoder_path"] = folder
     return head
 
 
 def _build_encoder(head, device):
-    """Instantiate a separate native backbone for this user worker."""
+    """Instantiate a separate native backbone for this user worker, as training did."""
     kind = str(head["encoder_type"]).lower()
     name = head.get("encoder_model") or head.get("clip_model")
+    folder = head.get("encoder_path")  # Without kept files, load by public name.
     if kind == "clip":
         import clip
-        model, processor = clip.load(name, device=device)
+        model, processor = clip.load(str(Path(folder) / clip_file_name(name)) if folder else name, device=device)
         model.eval()
         return model, processor
     if kind == "dinov3":
-        from transformers import AutoImageProcessor, AutoModel
-        processor = AutoImageProcessor.from_pretrained(name)
-        model = AutoModel.from_pretrained(name)
-        model.eval().to(device)
-        return model, processor
+        from services.dinov3_runtime import load_dinov3_torch
+        return load_dinov3_torch(name, device, root=folder)
     from utils.cradio_embedding import load_cradio_backbone
-    model, processor, _, loaded_device = load_cradio_backbone(name, device, backend="torch")
+    model, processor, _, loaded_device = load_cradio_backbone(name, device, backend="torch", package_root=folder)
     if str(loaded_device) != str(device):
         raise ValueError("hosted_classifier_device_changed")
     return model, processor
@@ -119,22 +126,8 @@ def _encode_views(model, processor, views, head, device):
             features = model.encode_image(inputs).float()
         else:
             inputs = {key: value.to(device) for key, value in processor(images=views, return_tensors="pt").items()}
-            output = model(**inputs)
-            hidden = getattr(output, "last_hidden_state", None)
-            start = 1 + max(0, int(getattr(getattr(model, "config", None), "num_register_tokens", 0) or 0))
-            spatial = hidden[:, start:, :] if hidden is not None and hidden.ndim == 3 and hidden.shape[1] > start else None
-            pooling = normalize_dinov3_pooling(head.get("dinov3_pooling"))
-            if pooling == "pooler" and getattr(output, "pooler_output", None) is not None:
-                features = output.pooler_output
-            elif pooling == "patch_mean" and spatial is not None:
-                features = spatial.mean(dim=1)
-            elif pooling == "cls_patch_concat" and spatial is not None:
-                features = torch.cat([torch.nn.functional.normalize(hidden[:, 0, :], dim=-1),
-                                      torch.nn.functional.normalize(spatial.mean(dim=1), dim=-1)], dim=-1)
-            elif hidden is not None:
-                features = hidden[:, 0, :]
-            else:
-                features = output[0]
+            from services.dinov3_runtime import pool_dinov3_outputs
+            features = pool_dinov3_outputs(model, model(**inputs), normalize_dinov3_pooling(head.get("dinov3_pooling")))
     return features.detach().float().cpu().numpy()
 
 

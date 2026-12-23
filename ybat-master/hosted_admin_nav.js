@@ -10,18 +10,14 @@
         ["ingestion", "Data ingestion"],
     ];
     const training = [
-        ["clip_training", "Class predictor"], ["yolo_training", "YOLO"],
-        ["rfdetr_training", "RF-DETR"], ["qwen_training", "Qwen"],
-        ["salad_training", "SALAD descriptor"],
+        ["clip_training", "Class predictor"], ["salad_training", "SALAD descriptor"],
     ];
     // With a workbench service, these open the full legacy tabs instead of the
-    // hosted snapshot launcher, which stays available as "Server jobs".
-    const workbenchTabs = {dqe: "class-split", pruning: "dataset-pruning", ingestion: "data-ingestion", clip_training: "training",
-        yolo_training: "yolo-train", rfdetr_training: "rfdetr-train", qwen_training: "qwen-train",
-        salad_training: "data-ingestion", recipes: "prepass-builder", mining: "agent-mining", vocabulary: "prompt-helper",
+    // hosted snapshot launcher, which stays available as "Server jobs". The class
+    // predictor always trains there: only that result can be given to annotators.
+    const workbenchTabs = {dqe: "class-split", pruning: "dataset-pruning", ingestion: "data-ingestion", salad_training: "data-ingestion",
         workbench_datasets: "datasets", model_settings: "detectors", workbench_labeling: "labeling"};
-    const moreTools = [["recipes", "Detection recipes"], ["mining", "SAM3 recipe mining"], ["vocabulary", "SAM3 vocabulary explorer"],
-        ["workbench_labeling", "Workbench annotation"], ["workbench_datasets", "Workbench datasets"], ["model_settings", "Model settings"]];
+    const moreTools = [["workbench_labeling", "Workbench annotation"], ["workbench_datasets", "Workbench datasets"], ["model_settings", "Model settings"]];
     const workbench = () => Boolean(canvas ? window.TatorHostedBoot?.workbench : workspace.session?.workbench);
     let nav, toggle, openedLink = false, failures, listed = "", checked = 0;
     const node = (tag, text) => { const item = document.createElement(tag); if (text !== undefined) item.textContent = text; return item; };

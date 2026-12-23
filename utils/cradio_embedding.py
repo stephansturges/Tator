@@ -41,8 +41,8 @@ CRADIO_MLX_IMPLEMENTATION_ABI = "cradio-mlx-python-v4-compiled-native-batches"
 CRADIO_INFERENCE_LOCK = threading.RLock()
 
 
-def _cradio_native_package(model_name):
-    root = os.environ.get("CRADIO_TORCH_MODEL_ROOT")
+def _cradio_native_package(model_name, root=None):
+    root = root or os.environ.get("CRADIO_TORCH_MODEL_ROOT")
     if not root:
         return None
     if model_name not in CRADIO_SUPPORTED_MODELS:
@@ -397,6 +397,7 @@ def load_cradio_backbone(
     device_name: Optional[str] = None,
     *,
     backend: Optional[str] = None,
+    package_root: Optional[str] = None,
 ) -> Tuple[Any, Any, str, str]:
     resolved_model = normalize_cradio_model(model_name)
     target_device = device_name or resolve_cradio_torch_device(backend, model_name=resolved_model)
@@ -438,7 +439,7 @@ def load_cradio_backbone(
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(f"cradio_transformers_unavailable:{exc}") from exc
     try:
-        package = _cradio_native_package(resolved_model)
+        package = _cradio_native_package(resolved_model, package_root)
         source = str(package) if package else resolved_model
         processor = CLIPImageProcessor.from_pretrained(source, local_files_only=bool(package))
         model = _load_pinned_native_model(package) if package else AutoModel.from_pretrained(source, trust_remote_code=True)

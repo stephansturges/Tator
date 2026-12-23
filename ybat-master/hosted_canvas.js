@@ -1874,10 +1874,8 @@
         editorId, get imageId() { return imageId; }, instanceId: boot.instance_id, get mediaUrl() { return `${base}/media`; }, save, navigate,
         mediaUrlFor: (id) => `/api/hosted/images/${encodeURIComponent(id)}/media`,
         mediaBlobFor,
-        get mediaPrefetchState() { return mediaPrefetch?.stats || {entries: 0, bytes: 0, inFlight: 0}; },
         get datasetId() { return dataset?.id; }, api, step,
         get queueScope() { return queue?.scope; }, nextQueuedIds: count => queue?.peek(imageId, count) || [],
-        async loadMoreQueue() { await queue?.more(); },
         async capturePaidBatchContext() {
             if (!window.TatorHosted.editable) throw new Error("Reconnect editing before preparing a paid caption batch.");
             busy = true; update();

@@ -22,10 +22,6 @@
             this._epoch = 0;
         }
 
-        get stats() {
-            return Object.freeze({entries: this._entries.size, bytes: this._bytes(), inFlight: this._loading});
-        }
-
         schedule(ids) {
             const next = [...new Set((Array.isArray(ids) ? ids : []).filter(id => typeof id === "string" && id))].slice(0, AHEAD);
             for (const id of this._entries.keys()) if (!next.includes(id)) this._drop(id);

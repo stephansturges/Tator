@@ -104,7 +104,6 @@
             return `/annotate?${params}`;
         }
         back(at = null) { return workspaceUrl(this.scope, this.context, at); }
-        get backUrl() { return this.back(); }
     }
     HostedQueue.pageContext = pageContext;
     HostedQueue.workspaceUrl = workspaceUrl;

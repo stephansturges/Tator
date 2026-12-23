@@ -247,7 +247,6 @@
         const post = value => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
         const payload = () => ({ removed_count: state.removed, selection_revision: state.result.selection_revision });
         const reviewPayload = () => ({ ...payload(), expected_review_revision: state.review?.review_revision ?? state.plan?.review_revision ?? state.result?.review_revision ?? 0, plan_revision: state.review?.plan_revision ?? state.plan?.plan_revision ?? state.result?.plan_revision ?? 0, expected_plan_revision: state.review?.plan_revision ?? state.plan?.plan_revision ?? state.result?.plan_revision ?? 0 });
-        const maxRemoved = () => state.result?.max_removed_count ?? 0;
         const clamp = v => Math.min(state.result?.image_count ?? 0, Math.max(0, Math.round(Number(v) || 0)));
         const active = () => document.getElementById("tabDatasetPruning")?.classList.contains("active");
         const heads = () => state.capabilities?.heads || [];

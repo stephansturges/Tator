@@ -108,7 +108,7 @@
     function loginView() {
         state.session = null; state.sessionEpoch++; state.sequence++; state.workspaceSequence++; state.userSequence++; state.classSequence++; state.submissionSequence++; state.countSequence++;
         state.images = []; state.datasets = []; state.users = []; state.submissions = []; state.classDataset = null; state.detail = state.counts = null; state.detailFresh = false; state.selected.clear();
-        for (const id of ["imageGrid", "userList", "classList", "classRequestList", "submissionList", "datasetChoice", "assignee"]) $(id).replaceChildren();
+        for (const id of ["imageGrid", "userList", "classList", "classRequestList", "submissionList", "datasetChoice"]) $(id).replaceChildren();
         document.querySelectorAll("dialog[open]").forEach((dialog) => dialog.close());
         $("invitationLink").value = ""; $("invitation").hidden = true;
         $("workspace").hidden = true; $("loginPanel").hidden = false; $("logout").hidden = true; $("people").hidden = true; $("accountName").textContent = "";
@@ -285,7 +285,7 @@
         $("selectionCount").textContent = `${count(size, "image")} selected`;
         $("selectionBreakdown").textContent = incoming && size ? `${bulk.labelled.toLocaleString()} with labels · ${bulk.empty.toLocaleString()} without${size - bulk.labelled - bulk.empty ? ` · ${(size - bulk.labelled - bulk.empty).toLocaleString()} need a decision` : ""}` : "";
         if (incoming && size > 500) $("selectionBreakdown").textContent += " · A tranche takes up to 500 images per selection";
-        $("assign").hidden = !incoming; $("assigneeLabel").hidden = true; $("assign").textContent = "Create tranche from selection";
+        $("assign").hidden = !incoming; $("assign").textContent = "Create tranche from selection";
         $("approveIncoming").hidden = !incoming || !bulk.labelled; $("approveIncoming").textContent = `Approve selected (${bulk.labelled.toLocaleString()})`;
         $("confirmBackground").hidden = !incoming || !bulk.empty; $("confirmBackground").textContent = `Confirm as background (${bulk.empty.toLocaleString()})`;
         $("approveSelected").hidden = state.view !== "submitted";
@@ -377,13 +377,10 @@
         fill().catch(error => { if (!error.stale && ticket === state.reviewTrancheTicket) notice(error.message, true); });
     }
     async function refreshUsers() {
-        const sequence = ++state.userSequence, previous = $("assignee").value;
+        const sequence = ++state.userSequence;
         const result = await api("/users");
         if (sequence !== state.userSequence) return;
         state.users = result.users;
-        $("assignee").replaceChildren();
-        for (const user of state.users.filter((row) => row.role === "annotator" && !row.disabled)) { const option = node("option", personLabel(user)); option.value = user.id; $("assignee").append(option); }
-        if (state.users.some((row) => row.id === previous && row.role === "annotator" && !row.disabled)) $("assignee").value = previous;
         selection();
         drawUsers();
     }
@@ -1100,7 +1097,7 @@
     $("datasetChoice").onchange = () => { notice(""); switchDataset($("datasetChoice").value).catch((error) => { if (!error.stale) notice(error.message, true); }); };
     $("more").onclick = () => action($("more"), () => loadImages(true));
     $("moreAll").onclick = () => action($("moreAll"), loadAll);
-    $("clearSelection").onclick = clearSelection; $("assignee").onchange = selection;
+    $("clearSelection").onclick = clearSelection;
     $("createDataset").onclick = () => { notice(""); $("datasetDialog").showModal(); };
     document.querySelectorAll("[data-close]").forEach((button) => { button.onclick = () => button.closest("dialog").close(); });
     $("datasetForm").onsubmit = (event) => {

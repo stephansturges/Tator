@@ -1107,8 +1107,6 @@ async def _imports_and_recovery(origin, paths):
         await page.get_by_role("navigation", name="Administrator tools").get_by_role("button", name="Tools & models", exact=True).click()
         await expect(page.locator("#hostedToolsDialog")).to_contain_text("No server model files have been configured yet")
         await page.locator("#hostedToolsDialog").get_by_role("button", name="Close", exact=True).click()
-        # Paid services stay hidden until a provider is offered.
-        await expect(page.locator("#hostedProviders")).to_be_hidden()
         await page.locator("#operations").click()
         await page.get_by_role("button", name="Archive this dataset…", exact=True).click()
         await expect(page.locator("#operationsDialog")).not_to_be_visible()

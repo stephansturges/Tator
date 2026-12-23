@@ -348,5 +348,5 @@
         parent.insertBefore(chip, before && before.parentNode === parent ? before : null);
         refresh();
     }
-    window.TatorHostedEarnings = { mount, submitted, refresh };
+    window.TatorHostedEarnings = { mount, submitted };
 })();

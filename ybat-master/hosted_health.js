@@ -91,5 +91,5 @@
     window.addEventListener("online", poll);
     window.addEventListener("offline", render);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
-    window.TatorHostedHealth = { mount, check: poll };
+    window.TatorHostedHealth = { mount };
 })();

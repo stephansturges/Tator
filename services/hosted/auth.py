@@ -112,6 +112,9 @@ class AuthService:
                 db.execute("ALTER TABLE hosted_users ADD COLUMN box_rate REAL")
             if "box_currency" not in columns:
                 db.execute("ALTER TABLE hosted_users ADD COLUMN box_currency TEXT")
+            # The rate a reset settled at; NULL means nothing was paid by it.
+            if "box_rate" not in {row[1] for row in db.execute("PRAGMA table_info(hosted_work_count_resets)")}:
+                db.execute("ALTER TABLE hosted_work_count_resets ADD COLUMN box_rate REAL")
             if "password_state" not in columns:
                 db.execute("ALTER TABLE hosted_users ADD COLUMN password_state TEXT NOT NULL DEFAULT 'set'")
                 # Before this column, a known password came only from bootstrap
@@ -304,9 +307,9 @@ class AuthService:
     @staticmethod
     def _settled_versions(db, wanted: set[tuple[str, str]], user_id: str | None) -> dict[tuple[str, str], set[str]]:
         """For each wanted (person, image): the versions that counted at one of
-        the person's resets, being the latest hand-in then and not returned."""
+        the person's paid resets, being the latest hand-in then and not returned."""
         resets: dict[str, list[float]] = {}
-        for row in db.execute(f"SELECT user_id, reset_at FROM hosted_work_count_resets{' WHERE user_id=?' if user_id else ''} ORDER BY reset_at",
+        for row in db.execute(f"SELECT user_id, reset_at FROM hosted_work_count_resets WHERE box_rate > 0{' AND user_id=?' if user_id else ''} ORDER BY reset_at",
                               (user_id,) if user_id else ()):
             resets.setdefault(row["user_id"], []).append(row["reset_at"])
         settled: dict[tuple[str, str], set[str]] = {}
@@ -403,7 +406,8 @@ class AuthService:
             self.require_admin(actor, db)
             self._account(db, user_id)
             now = self.clock()
-            db.execute("INSERT INTO hosted_work_count_resets(user_id,reset_at,actor_id) VALUES (?,?,?)", (user_id, now, actor.user_id))
+            db.execute("""INSERT INTO hosted_work_count_resets(user_id,reset_at,actor_id,box_rate)
+                          SELECT id,?,?,box_rate FROM hosted_users WHERE id=?""", (now, actor.user_id, user_id))
             return {"user_id": user_id, "counted_since": now}
 
     def set_profile(self, actor: Actor, user_id: str, display_name) -> dict:

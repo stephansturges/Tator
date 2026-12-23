@@ -308,7 +308,8 @@
         remember({ user: next.user_id, value: next.value, pending: null });
         if (celebrating) {
             let from = before;
-            if (from === null || from >= next.value) from = Math.max(0, next.value - pending.boxes * next.rate);
+            // An unchanged total means this hand-in added nothing; a lower one, that the count restarted.
+            if (from === null || from > next.value) from = Math.max(0, next.value - pending.boxes * next.rate);
             if (from < next.value) {
                 drawChip(before ?? from);
                 celebrate(from, next.value, { ...next, streak: pending.streak || 1 });

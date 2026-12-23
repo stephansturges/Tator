@@ -345,7 +345,8 @@ Every box in a handed-in image counts, including pre-labels they kept. The
 annotator sees the same total roll up after each hand-in. **Reset count** also
 starts the earnings again from zero, for example after paying them. If an image
 that counted before the reset is handed in again later, only the boxes above
-the number already counted are added.
+the number already counted are added. A reset made while no price was set paid
+nothing, so it does not count here.
 
 After ten wrong passwords for one username, signing in is paused for 15
 minutes. Setting a new password, by a link or by an administrator, ends that

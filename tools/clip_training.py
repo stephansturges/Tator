@@ -83,6 +83,9 @@ CACHE_VERSION = 1
 logger = logging.getLogger(__name__)
 
 
+SOLVER_ROUND = 25  # logistic regression steps between two progress reports
+
+
 def _make_logistic_regression(**kwargs: Any) -> LogisticRegression:
     """Create LogisticRegression across scikit-learn versions."""
 
@@ -1557,6 +1560,8 @@ def train_clip_from_yolo(
         "embedding_adjustment": embedding_adjustment,
         "dinov3_pooling": dinov3_pooling,
         "dinov3_backend": dinov3_backend,
+        # Features cached while register tokens still counted as patches differ.
+        **({} if dinov3_pooling == "pooler" else {"dinov3_registers": "excluded"}),
         "cradio_pooling": cradio_pooling,
         "embedding_aggregation": embedding_aggregation,
         "embedding_salad_head_id": embedding_salad_head_id,
@@ -2695,7 +2700,7 @@ def train_clip_from_yolo(
         else:
             clf = _make_logistic_regression(
                 random_state=random_seed,
-                max_iter=1,
+                max_iter=min(SOLVER_ROUND, max_iter),
                 solver=solver,
                 class_weight=class_weight_param,
                 C=C,
@@ -2745,7 +2750,9 @@ def train_clip_from_yolo(
 
             iteration_counter = 0
 
-            for iteration in range(1, max_iter + 1):
+            # One round per check: a solver restarted after every single step
+            # crawls, and its tiny steps look like convergence.
+            for iteration in range(clf.max_iter, max_iter + clf.max_iter, clf.max_iter):
                 _check_cancel()
                 if effective_sample_weight is not None:
                     clf.fit(X_train, y_train, sample_weight=effective_sample_weight)
@@ -2801,9 +2808,9 @@ def train_clip_from_yolo(
                         metrics_cb(metric_payload)
                     except Exception:
                         pass
-                iteration_counter += 1
+                iteration_counter = min(iteration, max_iter)
 
-                progress_fraction = 0.45 + 0.15 * (iteration / max(1, max_iter))
+                progress_fraction = 0.45 + 0.15 * min(1.0, iteration / max(1, max_iter))
                 status_parts = [
                     f"iter {iteration}",
                     f"train_loss={train_loss:.4f}",
@@ -2860,7 +2867,7 @@ def train_clip_from_yolo(
                 if not np.any(sample_weight != 1.0):
                     _safe_progress(progress_cb, 0.7, "Hard mining skipped — no samples met weighting criteria.")
                 else:
-                    extra_iters = max(5, min(200, max_iter // 5))
+                    extra_iters = max(1, max(5, min(200, max_iter // 5)) // clf.max_iter)
                     for extra_iter in range(1, extra_iters + 1):
                         _check_cancel()
                         clf.fit(X_train, y_train, sample_weight=sample_weight)
@@ -2890,7 +2897,7 @@ def train_clip_from_yolo(
                         coef_delta = float(np.linalg.norm(clf.coef_ - prev_coef)) if prev_coef is not None else None
                         loss_delta = float(abs(prev_loss - train_loss)) if prev_loss is not None else None
 
-                        iteration_counter += 1
+                        iteration_counter += clf.max_iter
                         convergence_trace.append({
                             "iteration": iteration_counter,
                             "train_loss": train_loss,

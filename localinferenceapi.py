@@ -5914,6 +5914,11 @@ def _run_sam3_text_inference(
     masks_arr: Optional[np.ndarray] = None
     try:
         output = processor.set_text_prompt(state=img_state, prompt=text_prompt)
+    except torch.cuda.OutOfMemoryError as exc:
+        raise HTTPException(
+            status_code=HTTP_503_SERVICE_UNAVAILABLE,
+            detail="sam3_text_out_of_memory: use windowed mode or a higher threshold",
+        ) from exc
     except KeyError:
         # Box-only checkpoints (enable_segmentation=False) do not emit pred_masks.
         # Fall back to raw model output and extract boxes/scores manually.
@@ -103528,7 +103533,6 @@ def _run_agent_mining_job(job: AgentMiningJob, payload: AgentMiningRequest) -> N
                                 getattr(eval_payload, "steps_refine_prompt_subset_top_k", 6) or 6
                             ),
                             base_seed_threshold=float(eval_payload.seed_threshold),
-                            log_fn=_log,
                         )
                     if isinstance(early_stop_info, dict):
                         early_stop_info["selected_steps_final"] = int(len(selected))
@@ -105842,6 +105846,7 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
     )
 
     def worker() -> None:
+        unfinished_root: Optional[Path] = None
         try:
             _seg_job_update(
                 job,
@@ -105891,6 +105896,7 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
                 )
             )
             output_root = _prepare_segmentation_output_root(planned_meta, planned_layout)
+            unfinished_root = output_root
             train_out = output_root / "train"
             val_out = output_root / "val"
             (train_out / "images").mkdir(parents=True, exist_ok=True)
@@ -106214,6 +106220,7 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
                     f" No usable mask for {maskless_boxes} of {total_boxes} boxes, which kept"
                     " their rectangle."
                 )
+            unfinished_root = None  # Every label is written: keep them even if COCO fails.
             _seg_job_log(job, "Converting output to COCO…")
             try:
                 coco_meta = _convert_yolo_dataset_to_coco_impl(output_root)
@@ -106263,6 +106270,10 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
             _seg_job_update(job, status="failed", message=str(exc.detail), error=str(exc.detail))
         except Exception as exc:  # noqa: BLE001
             _seg_job_update(job, status="failed", message=str(exc), error=str(exc))
+        finally:
+            # A stopped build must not block its output name for the next try.
+            if unfinished_root is not None:
+                shutil.rmtree(unfinished_root, ignore_errors=True)
 
     _register_job_and_start_thread(
         job=job,

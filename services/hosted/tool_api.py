@@ -1571,6 +1571,11 @@ class ToolController:
         directory = None
         try:
             runtime = self._ensure_runtime()
+            # Refuse now what begin_heavy() would refuse after the snapshot and
+            # every image were prepared. "restoring" is left out: it normally
+            # ends long before this job is ready to start.
+            if runtime.snapshot()["phase"] in {"pausing", "draining", "unloading", "heavy"}:
+                raise RuntimeRejected("runtime_heavy_window_busy")
             parameters = dict(body.parameters)
             capture_provenance = {}
             candidate_reference = None

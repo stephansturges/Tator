@@ -2373,18 +2373,6 @@ class CalibrationRequest(BaseModel):
     policy_layer_variant: Optional[Literal["none", "bakeoff", "xgb", "lreg"]] = "none"
 
 
-class AgentToolCall(BaseModel):
-    name: str
-    arguments: Dict[str, Any] = Field(default_factory=dict)
-    call_id: Optional[str] = None
-
-
-class AgentToolResult(BaseModel):
-    name: str
-    result: Dict[str, Any] = Field(default_factory=dict)
-    error: Optional[str] = None
-
-
 class AgentTraceEvent(BaseModel):
     step_id: int
     phase: Literal["intent", "tool_call", "tool_result", "merge"] = "intent"

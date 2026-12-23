@@ -49,7 +49,6 @@ def test_deep_prepass_runs_detectors_and_similarity(monkeypatch):
     monkeypatch.setattr(api, "_agent_tool_run_detector", fake_run_detector)
     monkeypatch.setattr(api, "_agent_tool_sam3_similarity", fake_sam3_similarity)
     monkeypatch.setattr(api, "_sam3_similarity_payloads_from_state", fake_similarity_payloads)
-    monkeypatch.setattr(api, "_agent_tool_sam3_text", lambda **_: {"detections": []})
     monkeypatch.setattr(
         api,
         "_agent_generate_sam3_synonyms",

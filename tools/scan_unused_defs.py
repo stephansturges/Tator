@@ -54,9 +54,6 @@ ROUTE_DECORATOR_NAMES = {
     "trace",
     "websocket",
 }
-INDIRECT_DECORATOR_NAMES = {
-    "_register_agent_tool",
-}
 
 
 class DefUseCollector(ast.NodeVisitor):
@@ -72,9 +69,9 @@ class DefUseCollector(ast.NodeVisitor):
         if isinstance(target, ast.Call):
             target = target.func
         if isinstance(target, ast.Attribute):
-            return target.attr in ROUTE_DECORATOR_NAMES or target.attr in INDIRECT_DECORATOR_NAMES
+            return target.attr in ROUTE_DECORATOR_NAMES
         if isinstance(target, ast.Name):
-            return target.id in ROUTE_DECORATOR_NAMES or target.id in INDIRECT_DECORATOR_NAMES
+            return target.id in ROUTE_DECORATOR_NAMES
         return False
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:

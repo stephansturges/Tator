@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Sequence, Set, Union
+from typing import Dict, List, Optional, Sequence, Set, Union
 import re
 import colorsys
 
@@ -161,22 +161,6 @@ def _agent_label_prefix_map(labels: Sequence[str]) -> Dict[str, str]:
         prefixes[label_str] = chosen
         used.add(chosen)
     return prefixes
-
-
-def _agent_overlay_key_text(
-    label_colors: Mapping[str, str],
-    label_prefixes: Optional[Mapping[str, str]] = None,
-) -> str:
-    if not label_colors:
-        return ""
-    lines: List[str] = []
-    for label, color in label_colors.items():
-        prefix = label_prefixes.get(label) if label_prefixes else None
-        if prefix:
-            lines.append(f"{label} ({prefix}) -> {color}")
-        else:
-            lines.append(f"{label} -> {color}")
-    return "\n".join(lines)
 
 
 def _agent_fuzzy_align_label(label: Optional[str], labelmap: Sequence[str]) -> Optional[str]:

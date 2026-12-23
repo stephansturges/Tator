@@ -135,8 +135,6 @@ from models.schemas import (
     AutoLabelPlannerDecision,
     AutoLabelRequest,
     CalibrationRequest,
-    AgentToolCall,
-    AgentToolResult,
     AgentTraceEvent,
     QwenPromptSection,
     QwenPromptConfig,
@@ -241,7 +239,6 @@ from utils.labels import (
     _raise_on_labelmap_mismatch,
     _agent_label_color_map,
     _agent_label_prefix_map,
-    _agent_overlay_key_text,
     _agent_fuzzy_align_label,
 )
 from utils.classifier_utils import (
@@ -257,7 +254,6 @@ from utils.parsing import (
     _normalise_optional_path,
     _parse_bool,
     _safe_run_name,
-    _agent_extract_json_array,
 )
 from utils.gpu import (
     _resolve_torch_inference_device_impl as _resolve_torch_inference_device_impl,
@@ -268,7 +264,6 @@ from utils.sam3_compat import (
     _sam3_finalize_macos_import_impl as _sam3_finalize_macos_import_impl,
     _sam3_prepare_macos_import_impl as _sam3_prepare_macos_import_impl,
 )
-from utils.errors import _agent_error_payload, _agent_error_from_detail
 from utils.hashing import _stable_hash_impl as _stable_hash_impl
 from utils.glossary import (
     _glossary_label_key,
@@ -659,21 +654,10 @@ from services.prepass import (
     _build_deep_prepass_runners_impl,
 )
 from services.cluster_helpers import _cluster_label_counts, _cluster_summaries
-from services.context_store import (
-    _agent_context_store as _agent_context_store_impl,
-    _agent_context_chunk as _agent_context_chunk_impl,
-)
-from services.tile_context import _build_tile_context_payloads as _build_tile_context_payloads_impl
 from services.prepass_grid import (
     _agent_grid_spec_for_payload,
-    _agent_grid_cell_xyxy,
     _agent_grid_cell_for_window_bbox,
     _agent_grid_cell_for_detection,
-    _agent_grid_usage_rows,
-    _agent_grid_usage_text,
-    _agent_grid_label_counts,
-    _agent_tool_grid_cell_from_args as _grid_cell_from_args,
-    _agent_record_grid_tool_usage as _record_grid_usage,
 )
 from utils.coords import (
     _xyxy_to_qwen_bbox,
@@ -682,8 +666,6 @@ from utils.coords import (
     _window_local_bbox_2d_to_full_xyxy,
     _resolve_agent_bbox_xyxy,
     _agent_round_bbox_2d,
-    _agent_clip_xyxy,
-    _agent_expand_window_xyxy,
     _agent_xyxy_to_xywh,
     _xywh_to_xyxy,
     _yolo_to_xyxy,
@@ -697,11 +679,6 @@ from utils.coords import (
     _scale_bbox_to_image,
     _scale_point_to_image,
 )
-from utils.overlay import (
-    _agent_render_detection_overlay,
-    _agent_render_grid_overlay,
-    _agent_overlay_labels,
-)
 from utils.trace_utils import (
     _agent_trace_sanitize_payload,
     _agent_trace_full_jsonable,
@@ -709,9 +686,7 @@ from utils.trace_utils import (
 from services.readable import (
     _agent_readable_banner,
     _agent_detection_summary_lines,
-    _agent_clean_observation_text,
     _agent_readable_format_bbox,
-    _agent_readable_write as _agent_readable_write_impl,
 )
 from services.prepass_windows import _agent_sam3_text_windows
 from services.prepass_similarity import (
@@ -726,14 +701,12 @@ from services.sam3_synonyms import _agent_generate_sam3_synonyms, _sam3_prompt_v
 from services.cluster_handles import (
     _agent_refresh_handle_index as _refresh_handle_index,
     _agent_cluster_handle as _cluster_handle,
-    _agent_cluster_id_from_handle as _cluster_id_from_handle,
     _agent_handles_from_cluster_ids as _handles_from_cluster_ids,
     _agent_cluster_ids_from_handles as _cluster_ids_from_handles,
 )
 from services.classifier_select import (
     _agent_default_classifier_for_dataset as _select_default_classifier,
     _agent_classifier_matches_labelmap as _classifier_matches_labelmap,
-    _agent_classifier_classes_for_path as _classifier_classes_for_path,
 )
 from services.classifier_batch import (
     _resolve_classifier_batch_size as _resolve_classifier_batch,
@@ -754,15 +727,6 @@ from services.classifier import (
     _find_labelmap_for_classifier_impl as _find_labelmap_for_classifier_impl,
     _list_clip_labelmaps_impl as _list_clip_labelmaps_impl,
     _list_clip_classifiers_impl as _list_clip_classifiers_impl,
-)
-from services.overlay_tools import (
-    _agent_overlay_base_image as _overlay_base_image,
-    _agent_overlay_crop_xyxy as _overlay_crop_xyxy,
-)
-from services.overlay_views import (
-    _view_cell_raw as _view_cell_raw_impl,
-    _view_cell_overlay as _view_cell_overlay_impl,
-    _view_full_overlay as _view_full_overlay_impl,
 )
 from services.detector_merge import (
     _agent_merge_detections as _merge_detections,
@@ -1139,50 +1103,6 @@ except Exception as exc:  # noqa: BLE001
 else:
     MLX_VLM_IMPORT_ERROR = None
 
-
-def _try_import_qwen_agent() -> (
-    Tuple[Optional[Any], Optional[Any], Optional[Any], Optional[Any], Optional[Exception]]
-):
-    try:
-        from qwen_agent.agents import FnCallAgent as _QwenFnCallAgent  # type: ignore
-        from qwen_agent.llm.schema import Message as QwenAgentMessage, ContentItem as QwenAgentContentItem  # type: ignore
-        from qwen_agent_llm import LocalQwenVLChatModel  # type: ignore
-        from qwen_agent_tools import build_local_agent_tools  # type: ignore
-
-        return (
-            _QwenFnCallAgent,
-            QwenAgentMessage,
-            QwenAgentContentItem,
-            (LocalQwenVLChatModel, build_local_agent_tools),
-            None,
-        )
-    except Exception as exc:  # noqa: BLE001
-        return None, None, None, None, exc
-
-
-(
-    QwenAgentAssistant,
-    QwenAgentMessage,
-    QwenAgentContentItem,
-    _agent_payload,
-    QWEN_AGENT_IMPORT_ERROR,
-) = _try_import_qwen_agent()
-if QWEN_AGENT_IMPORT_ERROR is not None:
-    local_repo = (Path(__file__).resolve().parent / "Qwen-Agent").resolve()
-    if local_repo.exists():
-        sys.path.insert(0, str(local_repo))
-        (
-            QwenAgentAssistant,
-            QwenAgentMessage,
-            QwenAgentContentItem,
-            _agent_payload,
-            QWEN_AGENT_IMPORT_ERROR,
-        ) = _try_import_qwen_agent()
-if _agent_payload is not None:
-    LocalQwenVLChatModel, build_local_agent_tools = _agent_payload
-else:
-    LocalQwenVLChatModel = None  # type: ignore[assignment]
-    build_local_agent_tools = None  # type: ignore[assignment]
 
 BASE64_IMAGE_MAX_BYTES = int(os.environ.get("IMAGE_MAX_BYTES", str(100 * 1024 * 1024)))
 # 0 keeps the full size. Clicks, boxes, masks and detections are all exchanged in
@@ -4281,7 +4201,6 @@ cradio_initialized = False
 cradio_lock = threading.Lock()
 _agent_dinov3_backbones: Dict[Tuple[str, str], Tuple[Any, Any]] = {}
 _agent_dinov3_locks: Dict[Tuple[str, str], threading.Lock] = {}
-_agent_dinov3_backbones_lock = threading.Lock()
 
 
 def _suspend_clip_backbone() -> None:
@@ -10574,16 +10493,7 @@ def resolve_image_payload(
 
 
 sam_preload_manager = SamPreloadManager()
-AGENT_TOOL_REGISTRY: Dict[str, Any] = {}
-_AGENT_ACTIVE_IMAGE_TOKEN: Optional[str] = None
-_AGENT_ACTIVE_IMAGE_BASE64: Optional[str] = None
-_AGENT_ACTIVE_DATASET_ID: Optional[str] = None
 _AGENT_ACTIVE_LABELMAP: Optional[List[str]] = None
-_AGENT_ACTIVE_GLOSSARY: Optional[str] = None
-_AGENT_ACTIVE_OVERALL_CAPTION: Optional[str] = None
-_AGENT_ACTIVE_WINDOWED_CAPTIONS: Optional[List[Dict[str, Any]]] = None
-_AGENT_ACTIVE_INSPECTED_WINDOWS: Optional[Set[Tuple[int, int, int, int]]] = None
-_AGENT_ACTIVE_CLASSIFIER_ID: Optional[str] = None
 _AGENT_ACTIVE_TIGHTEN_FP: bool = False
 _AGENT_ACTIVE_DETECTOR_CONF: Optional[float] = None
 _AGENT_ACTIVE_SAM3_SCORE_THR: Optional[float] = None
@@ -10592,31 +10502,19 @@ _AGENT_ACTIVE_CLASSIFIER_MIN_PROB: Optional[float] = None
 _AGENT_ACTIVE_CLASSIFIER_MARGIN: Optional[float] = None
 _AGENT_ACTIVE_CLASSIFIER_BG_MARGIN: Optional[float] = None
 _AGENT_ACTIVE_SCORELESS_IOU: Optional[float] = None
-_AGENT_ACTIVE_DETECTIONS: Optional[List[Dict[str, Any]]] = None
 _AGENT_ACTIVE_CANDIDATES: Optional[List[Dict[str, Any]]] = None
 _AGENT_ACTIVE_CANDIDATE_INDEX: Dict[int, Dict[str, Any]] = {}
 _AGENT_ACTIVE_CLUSTERS: Optional[List[Dict[str, Any]]] = None
 _AGENT_ACTIVE_CLUSTER_INDEX: Dict[int, Dict[str, Any]] = {}
 _AGENT_ACTIVE_GRID: Optional[Dict[str, Any]] = None
-_AGENT_ACTIVE_GRID_IMAGE: Optional[Image.Image] = None
-_AGENT_ACTIVE_OVERLAY_IMAGE: Optional[Image.Image] = None
 _AGENT_ACTIVE_LABEL_COLORS: Optional[Dict[str, str]] = None
 _AGENT_ACTIVE_LABEL_PREFIXES: Optional[Dict[str, str]] = None
-_AGENT_ACTIVE_OVERLAY_DOT_RADIUS: Optional[int] = None
-_AGENT_GRID_TOOL_USAGE: Dict[str, Dict[str, int]] = {}
-_AGENT_GRID_TOOL_LAST: Dict[str, Dict[str, Any]] = {}
 _AGENT_HANDLE_INDEX: Dict[str, int] = {}
 _AGENT_NEXT_CANDIDATE_ID = 1
 _AGENT_NEXT_CLUSTER_ID = 1
 _AGENT_LAST_SUBMIT_DETECTIONS: Optional[List[Dict[str, Any]]] = None
 _AGENT_PENDING_CLASSIFY_IDS: List[int] = []
-_AGENT_CLASSIFIER_CLASS_CACHE: Dict[str, List[str]] = {}
 _AGENT_TRACE_FULL_WRITER: Optional[Callable[[Dict[str, Any]], None]] = None
-_AGENT_TRACE_READABLE_WRITER: Optional[Callable[[str], None]] = None
-_AGENT_TILE_CONTEXT_STORE: Dict[str, Dict[str, Any]] = {}
-_AGENT_GLOBAL_CONTEXT_STORE: Dict[str, Dict[str, Any]] = {}
-_AGENT_TILE_SUMMARIES: List[Dict[str, Any]] = []
-_AGENT_PREPASS_COMPLETE: bool = False
 
 PREPASS_TIGHT_DEFAULT_DETECTOR_CONF = 0.45
 PREPASS_TIGHT_DEFAULT_SAM3_SCORE = 0.5
@@ -10631,34 +10529,21 @@ PREPASS_CLASSIFIER_STRICT_MARGIN = 0.15
 PREPASS_CLASSIFIER_STRICT_BG_MARGIN = 0.15
 PREPASS_STRICT_SAM3_MIN_SCORE = 0.7
 PREPASS_GRID_OVERLAP_RATIO = 0.2
-PREPASS_CONTEXT_CHUNK_BYTES = 5 * 1024 * 1024
-PREPASS_MIN_ZOOM_WINDOW_PX = 200
 PREPASS_READABLE_TO_CONSOLE = str(
     os.environ.get("PREPASS_READABLE_TO_CONSOLE", "1")
 ).lower() not in {"0", "false", "no"}
 PREPASS_CLUSTER_IOU = 0.75
-PREPASS_INSPECT_MAX_OBJECTS = 0
-
-
-def _register_agent_tool(name: str):
-    def _wrap(func):
-        AGENT_TOOL_REGISTRY[name] = func
-        return func
-
-    return _wrap
 
 
 def _agent_set_active_clusters(clusters: Optional[Sequence[Dict[str, Any]]]) -> None:
-    global _AGENT_ACTIVE_CLUSTERS, _AGENT_ACTIVE_DETECTIONS, _AGENT_ACTIVE_CLUSTER_INDEX
+    global _AGENT_ACTIVE_CLUSTERS, _AGENT_ACTIVE_CLUSTER_INDEX
     if not clusters:
         _AGENT_ACTIVE_CLUSTERS = []
-        _AGENT_ACTIVE_DETECTIONS = []
         _AGENT_ACTIVE_CLUSTER_INDEX = {}
         _agent_refresh_handle_index()
         return
     cluster_list = [dict(item) for item in clusters if isinstance(item, dict)]
     _AGENT_ACTIVE_CLUSTERS = cluster_list
-    _AGENT_ACTIVE_DETECTIONS = cluster_list
     _AGENT_ACTIVE_CLUSTER_INDEX = {
         int(item.get("cluster_id")): item
         for item in cluster_list
@@ -10673,11 +10558,8 @@ def _agent_reset_registries() -> None:
     global _AGENT_NEXT_CANDIDATE_ID, _AGENT_NEXT_CLUSTER_ID
     global _AGENT_LAST_SUBMIT_DETECTIONS
     global _AGENT_PENDING_CLASSIFY_IDS
-    global _AGENT_ACTIVE_LABEL_COLORS, _AGENT_ACTIVE_LABEL_PREFIXES, _AGENT_ACTIVE_OVERLAY_DOT_RADIUS
-    global _AGENT_GRID_TOOL_USAGE, _AGENT_GRID_TOOL_LAST
-    global _AGENT_TILE_CONTEXT_STORE, _AGENT_GLOBAL_CONTEXT_STORE
-    global _AGENT_ACTIVE_OVERALL_CAPTION, _AGENT_ACTIVE_WINDOWED_CAPTIONS
-    global _AGENT_TILE_SUMMARIES, _AGENT_HANDLE_INDEX, _AGENT_PREPASS_COMPLETE
+    global _AGENT_ACTIVE_LABEL_COLORS, _AGENT_ACTIVE_LABEL_PREFIXES
+    global _AGENT_HANDLE_INDEX
     _AGENT_ACTIVE_CANDIDATES = []
     _AGENT_ACTIVE_CANDIDATE_INDEX = {}
     _AGENT_ACTIVE_CLUSTERS = []
@@ -10688,16 +10570,7 @@ def _agent_reset_registries() -> None:
     _AGENT_PENDING_CLASSIFY_IDS = []
     _AGENT_ACTIVE_LABEL_COLORS = None
     _AGENT_ACTIVE_LABEL_PREFIXES = None
-    _AGENT_ACTIVE_OVERLAY_DOT_RADIUS = None
-    _AGENT_GRID_TOOL_USAGE = {}
-    _AGENT_GRID_TOOL_LAST = {}
     _AGENT_HANDLE_INDEX = {}
-    _AGENT_TILE_CONTEXT_STORE = {}
-    _AGENT_GLOBAL_CONTEXT_STORE = {}
-    _AGENT_ACTIVE_OVERALL_CAPTION = None
-    _AGENT_ACTIVE_WINDOWED_CAPTIONS = None
-    _AGENT_TILE_SUMMARIES = []
-    _AGENT_PREPASS_COMPLETE = False
 
 
 def _agent_default_classifier_for_dataset(dataset_id: Optional[str]) -> Optional[str]:
@@ -10707,16 +10580,6 @@ def _agent_default_classifier_for_dataset(dataset_id: Optional[str]) -> Optional
         classifier_matches_fn=_agent_classifier_matches_labelmap,
         root_dir=UPLOAD_ROOT / "classifiers",
     )
-
-
-def _agent_classifier_classes_for_path(path: Path) -> List[str]:
-    key = str(path.resolve())
-    cached = _AGENT_CLASSIFIER_CLASS_CACHE.get(key)
-    if cached is not None:
-        return cached
-    classes = _classifier_classes_for_path(path, load_model_fn=_joblib_load)
-    _AGENT_CLASSIFIER_CLASS_CACHE[key] = classes
-    return classes
 
 
 def _agent_classifier_matches_labelmap(path: Path, labelmap: Sequence[str]) -> bool:
@@ -10735,573 +10598,9 @@ def _agent_classifier_matches_labelmap(path: Path, labelmap: Sequence[str]) -> b
 ## NOTE: clip head loader uses *_impl directly to avoid wrapper drift.
 
 
-def _dispatch_agent_tool(call: AgentToolCall) -> AgentToolResult:
-    handler = AGENT_TOOL_REGISTRY.get(call.name)
-    if handler is None:
-        _agent_full_trace_write(
-            {
-                "type": "tool_dispatch_error",
-                "tool": call.name,
-                "error": "tool_not_found",
-                "ts": time.time(),
-            }
-        )
-        return AgentToolResult(
-            name=call.name,
-            result=_agent_error_payload(
-                "tool_failed", "tool_not_found", "Use a supported tool name."
-            ),
-        )
-    try:
-        args = dict(call.arguments or {})
-        try:
-            import inspect
-
-            handler_params = inspect.signature(handler).parameters
-        except Exception:
-            handler_params = {}
-        if (
-            ("image_token" in handler_params or "image_base64" in handler_params)
-            and not args.get("image_token")
-            and not args.get("image_base64")
-        ):
-            if _AGENT_ACTIVE_IMAGE_TOKEN:
-                args["image_token"] = _AGENT_ACTIVE_IMAGE_TOKEN
-            elif _AGENT_ACTIVE_IMAGE_BASE64:
-                args["image_base64"] = _AGENT_ACTIVE_IMAGE_BASE64
-        grid_cell = args.get("grid_cell")
-        if grid_cell is not None:
-            grid_cell = str(grid_cell).strip().upper()
-            if grid_cell:
-                args["grid_cell"] = grid_cell
-        grid_tools = {
-            "look_and_inspect",
-            "image_zoom_in_tool",
-            "zoom_and_detect",
-            "run_detector",
-            "sam3_text",
-            "sam3_similarity",
-            "qwen_infer",
-            "view_cell_raw",
-            "view_cell_overlay",
-        }
-        inspect_window_key: Optional[Tuple[int, int, int, int]] = None
-        if grid_cell and call.name in grid_tools:
-            if not _AGENT_ACTIVE_GRID:
-                return AgentToolResult(
-                    name=call.name,
-                    result=_agent_error_payload(
-                        "missing_grid_cell",
-                        "grid_unavailable",
-                        "Enable grid overlay or provide window_bbox_2d.",
-                    ),
-                )
-            cell_xyxy = _agent_grid_cell_xyxy(
-                _AGENT_ACTIVE_GRID,
-                str(grid_cell),
-                overlap_ratio=PREPASS_GRID_OVERLAP_RATIO,
-            )
-            if not cell_xyxy:
-                cols = int(_AGENT_ACTIVE_GRID.get("cols") or 0)
-                rows = int(_AGENT_ACTIVE_GRID.get("rows") or 0)
-                labels = _AGENT_ACTIVE_GRID.get("col_labels") or []
-                if labels:
-                    col_range = f"{labels[0]}-{labels[-1]}"
-                else:
-                    col_range = "unknown"
-                return AgentToolResult(
-                    name=call.name,
-                    result=_agent_error_payload(
-                        "missing_grid_cell",
-                        f"grid_cell_invalid:valid_cols={col_range},rows=1-{rows or 0}",
-                        "Provide a valid grid_cell (e.g., C2).",
-                    ),
-                )
-            img_w = int(_AGENT_ACTIVE_GRID.get("img_w") or 0)
-            img_h = int(_AGENT_ACTIVE_GRID.get("img_h") or 0)
-            if img_w <= 0 or img_h <= 0:
-                return AgentToolResult(
-                    name=call.name,
-                    result=_agent_error_payload(
-                        "missing_grid_cell",
-                        "grid_unavailable",
-                        "Enable grid overlay or provide window_bbox_2d.",
-                    ),
-                )
-            cell_bbox_2d = list(_xyxy_to_qwen_bbox(img_w, img_h, *cell_xyxy))
-            if call.name in {"view_cell_raw", "view_cell_overlay"}:
-                pass
-            elif call.name == "image_zoom_in_tool":
-                if (
-                    not args.get("bbox_2d")
-                    and not args.get("bbox_xyxy_px")
-                    and not args.get("window_bbox_2d")
-                ):
-                    args["bbox_2d"] = cell_bbox_2d
-            else:
-                if not args.get("window_bbox_2d"):
-                    args["window_bbox_2d"] = cell_bbox_2d
-                if call.name == "look_and_inspect" and not args.get("bbox_space"):
-                    args["bbox_space"] = "window"
-        if call.name == "run_detector":
-            if args.get("conf") is None and _AGENT_ACTIVE_DETECTOR_CONF is not None:
-                args["conf"] = _AGENT_ACTIVE_DETECTOR_CONF
-        bbox_2d = args.get("bbox_2d")
-        if isinstance(bbox_2d, (list, tuple)) and len(bbox_2d) < 4:
-            args.pop("bbox_2d", None)
-        bbox_xyxy_px = args.get("bbox_xyxy_px")
-        if isinstance(bbox_xyxy_px, (list, tuple)) and len(bbox_xyxy_px) < 4:
-            args.pop("bbox_xyxy_px", None)
-        window_bbox_2d = args.get("window_bbox_2d")
-        if isinstance(window_bbox_2d, (list, tuple)) and len(window_bbox_2d) < 4:
-            args.pop("window_bbox_2d", None)
-        if call.name == "look_and_inspect":
-            if _AGENT_ACTIVE_IMAGE_TOKEN and not args.get("image_base64"):
-                args["image_token"] = _AGENT_ACTIVE_IMAGE_TOKEN
-            if _AGENT_ACTIVE_LABELMAP:
-                args["labelmap"] = list(_AGENT_ACTIVE_LABELMAP)
-            if _AGENT_PREPASS_COMPLETE and "register" not in args:
-                args["register"] = False
-            if _AGENT_ACTIVE_GLOSSARY:
-                args["labelmap_glossary"] = str(_AGENT_ACTIVE_GLOSSARY)
-                model_id = str(args.get("model_id") or "").strip().lower()
-                if model_id in {"qwen", "default", "auto"}:
-                    args.pop("model_id", None)
-                window_vals = args.get("window_bbox_2d") or args.get("bbox_2d")
-                if isinstance(window_vals, (list, tuple)) and len(window_vals) >= 4:
-                    try:
-                        window_key = tuple(int(round(float(v))) for v in window_vals[:4])
-                    except Exception:
-                        window_key = None
-                    if window_key and _AGENT_ACTIVE_INSPECTED_WINDOWS is not None:
-                        if window_key in _AGENT_ACTIVE_INSPECTED_WINDOWS:
-                            already_result = {
-                                "candidates": [],
-                                "window_bbox_2d": list(window_vals[:4]),
-                                "already_inspected": True,
-                            }
-                            _agent_full_trace_write(
-                                {
-                                    "type": "tool_dispatch",
-                                    "tool": call.name,
-                                    "args": args,
-                                    "ts": time.time(),
-                                }
-                            )
-                            _agent_full_trace_write(
-                                {
-                                    "type": "tool_dispatch_result",
-                                    "tool": call.name,
-                                    "result": already_result,
-                                    "ts": time.time(),
-                                }
-                            )
-                            return AgentToolResult(
-                                name=call.name,
-                                result=already_result,
-                            )
-                        inspect_window_key = window_key
-        if call.name == "qwen_infer":
-            if not args.get("items") and _AGENT_ACTIVE_LABELMAP:
-                args["items"] = list(_AGENT_ACTIVE_LABELMAP)
-            if not args.get("extra_context") and _AGENT_ACTIVE_GLOSSARY:
-                args["extra_context"] = str(_AGENT_ACTIVE_GLOSSARY)
-        if call.name == "sam3_text":
-            label = str(args.get("label") or "").strip()
-            prompt = str(args.get("prompt") or "").strip()
-            if not label and prompt and _AGENT_ACTIVE_LABELMAP:
-                aligned = _agent_fuzzy_align_label(prompt, _AGENT_ACTIVE_LABELMAP)
-                if aligned:
-                    label = aligned
-                    args["label"] = aligned
-            if not label and not prompt and _AGENT_ACTIVE_LABELMAP:
-                label = str(_AGENT_ACTIVE_LABELMAP[0]).strip()
-                if label:
-                    args["label"] = label
-            if not prompt and label:
-                synonym_map, _ = _agent_generate_sam3_synonyms(
-                    _AGENT_ACTIVE_LABELMAP or [],
-                    _AGENT_ACTIVE_GLOSSARY or "",
-                    max_synonyms=10,
-                    generate_text_fn=lambda prompt, max_new_tokens=128, use_system_prompt=True: _generate_qwen_text(
-                        prompt,
-                        max_new_tokens=max_new_tokens,
-                        use_system_prompt=use_system_prompt,
-                        system_prompt=(active_qwen_metadata or {}).get("system_prompt"),
-                    ),
-                    extract_json_fn=_extract_balanced_json,
-                    default_synonyms=_DEFAULT_SAM3_SYNONYMS,
-                    label_key_fn=_glossary_label_key,
-                )
-                prompts = _sam3_prompt_variants(
-                    label,
-                    synonym_map,
-                    max_prompts=1,
-                    default_synonyms=_DEFAULT_SAM3_SYNONYMS,
-                    label_key_fn=_glossary_label_key,
-                )
-                if prompts:
-                    args["prompt"] = prompts[0]
-                else:
-                    args["prompt"] = label
-            if args.get("score_thr") is None and _AGENT_ACTIVE_SAM3_SCORE_THR is not None:
-                args["score_thr"] = _AGENT_ACTIVE_SAM3_SCORE_THR
-            if args.get("mask_threshold") is None and _AGENT_ACTIVE_SAM3_MASK_THR is not None:
-                args["mask_threshold"] = _AGENT_ACTIVE_SAM3_MASK_THR
-        if call.name == "sam3_similarity":
-            if args.get("score_thr") is None and _AGENT_ACTIVE_SAM3_SCORE_THR is not None:
-                args["score_thr"] = _AGENT_ACTIVE_SAM3_SCORE_THR
-        if call.name == "classify_crop":
-            classifier_id = args.get("classifier_id")
-            if isinstance(classifier_id, str):
-                classifier_norm = classifier_id.strip().lower()
-                if classifier_norm in {"default", "auto", "best"}:
-                    classifier_id = None
-                    args.pop("classifier_id", None)
-                    if _AGENT_ACTIVE_CLASSIFIER_ID and not isinstance(
-                        _active_classifier_head_for_inference(), dict
-                    ):
-                        args["classifier_id"] = _AGENT_ACTIVE_CLASSIFIER_ID
-                elif Path(classifier_id).suffix.lower() not in CLASSIFIER_ALLOWED_EXTS:
-                    args.pop("classifier_id", None)
-            if not args.get("classifier_id") and not isinstance(
-                _active_classifier_head_for_inference(), dict
-            ):
-                if _AGENT_ACTIVE_CLASSIFIER_ID:
-                    args["classifier_id"] = _AGENT_ACTIVE_CLASSIFIER_ID
-                else:
-                    dataset_id = args.get("dataset_id") or _AGENT_ACTIVE_DATASET_ID
-                    fallback = _agent_default_classifier_for_dataset(dataset_id)
-                    if fallback:
-                        args["classifier_id"] = fallback
-                    else:
-                        skipped = _agent_error_payload(
-                            "classifier_unavailable",
-                            "classifier_unavailable",
-                            "Classifier unavailable; skip verification.",
-                        )
-                        _agent_full_trace_write(
-                            {
-                                "type": "tool_dispatch",
-                                "tool": call.name,
-                                "args": args,
-                                "ts": time.time(),
-                            }
-                        )
-                        _agent_full_trace_write(
-                            {
-                                "type": "tool_dispatch_result",
-                                "tool": call.name,
-                                "result": skipped,
-                                "ts": time.time(),
-                            }
-                        )
-                        return AgentToolResult(
-                            name=call.name,
-                            result=skipped,
-                        )
-        if not args.get("dataset_id") and _AGENT_ACTIVE_DATASET_ID:
-            try:
-                import inspect
-
-                sig = inspect.signature(handler)
-                if "dataset_id" in sig.parameters:
-                    args["dataset_id"] = _AGENT_ACTIVE_DATASET_ID
-            except Exception:
-                # Best-effort: only inject when we can confirm the signature accepts it.
-                pass
-        _agent_full_trace_write(
-            {
-                "type": "tool_dispatch",
-                "tool": call.name,
-                "args": args,
-                "ts": time.time(),
-            }
-        )
-        result = handler(**args)
-        if (
-            call.name == "look_and_inspect"
-            and inspect_window_key
-            and _AGENT_ACTIVE_INSPECTED_WINDOWS is not None
-        ):
-            if not (isinstance(result, dict) and result.get("error")):
-                _AGENT_ACTIVE_INSPECTED_WINDOWS.add(inspect_window_key)
-        _agent_record_grid_tool_usage(call.name, args, result)
-    except HTTPException as exc:
-        detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
-        code, message, fix_hint = _agent_error_from_detail(detail, call.name)
-        _agent_full_trace_write(
-            {
-                "type": "tool_dispatch_error",
-                "tool": call.name,
-                "error": message,
-                "ts": time.time(),
-            }
-        )
-        return AgentToolResult(
-            name=call.name,
-            result=_agent_error_payload(code, message, fix_hint),
-        )
-    except Exception as exc:  # noqa: BLE001
-        if call.name == "look_and_inspect":
-            return AgentToolResult(
-                name=call.name,
-                result={"skipped": True, "reason": f"inspect_failed:{exc}"},
-            )
-        _agent_full_trace_write(
-            {
-                "type": "tool_dispatch_error",
-                "tool": call.name,
-                "error": str(exc),
-                "ts": time.time(),
-            }
-        )
-        return AgentToolResult(
-            name=call.name,
-            result=_agent_error_payload(
-                "tool_failed", f"tool_failed:{exc}", "Check tool arguments and retry once."
-            ),
-        )
-    _agent_full_trace_write(
-        {
-            "type": "tool_dispatch_result",
-            "tool": call.name,
-            "result": result,
-            "ts": time.time(),
-        }
-    )
-    return AgentToolResult(name=call.name, result=result or {})
-
-
 def _agent_load_labelmap(dataset_id: Optional[str]) -> List[str]:
     labelmap, _ = _agent_load_labelmap_meta(dataset_id)
     return labelmap
-
-
-@_register_agent_tool("look_and_inspect")
-def _agent_tool_look_and_inspect(
-    image_base64: Optional[str] = None,
-    image_token: Optional[str] = None,
-    bbox_2d: Optional[Sequence[float]] = None,
-    bbox_xyxy_px: Optional[Sequence[float]] = None,
-    bbox_space: Optional[str] = None,
-    window_bbox_2d: Optional[Sequence[float]] = None,
-    grid_cell: Optional[str] = None,
-    intent: Optional[str] = None,
-    labelmap: Optional[List[str]] = None,
-    labelmap_glossary: Optional[str] = None,
-    max_objects: Optional[int] = None,
-    model_id: Optional[str] = None,
-    register: Optional[bool] = True,
-    include_caption: Optional[bool] = True,
-) -> Dict[str, Any]:
-    try:
-        if not model_id or str(model_id).strip().lower() in {"default", "auto"}:
-            model_id = (active_qwen_metadata or {}).get("model_id") or QWEN_MODEL_NAME
-        pil_img, _, _ = _agent_resolve_image(image_base64, image_token)
-        img_w, img_h = pil_img.size
-        ann: Dict[str, Any] = {"bbox_space": bbox_space or "full"}
-        if intent:
-            ann["intent"] = str(intent)
-        if bbox_2d is not None:
-            ann["bbox_2d"] = list(bbox_2d)
-        if bbox_xyxy_px is not None:
-            ann["bbox_xyxy_px"] = list(bbox_xyxy_px)
-        window_xyxy = None
-        if ann.get("bbox_2d") is not None or ann.get("bbox_xyxy_px") is not None:
-            window_xyxy = _resolve_agent_bbox_xyxy(ann, img_w, img_h, window_bbox_2d=window_bbox_2d)
-        if window_xyxy is None and window_bbox_2d is not None:
-            window_xyxy = _normalize_window_xyxy({"bbox_2d": window_bbox_2d}, img_w, img_h)
-        if window_xyxy is None:
-            window_xyxy = (0.0, 0.0, float(img_w), float(img_h))
-        x1, y1, x2, y2 = window_xyxy
-        crop = pil_img.crop((x1, y1, x2, y2))
-        labels = [str(x) for x in (labelmap or [])]
-        if not labels and _AGENT_ACTIVE_LABELMAP:
-            labels = [str(x) for x in _AGENT_ACTIVE_LABELMAP]
-        glossary = _normalize_labelmap_glossary(labelmap_glossary)
-        if not glossary and _AGENT_ACTIVE_GLOSSARY:
-            glossary = _normalize_labelmap_glossary(_AGENT_ACTIVE_GLOSSARY)
-        max_items = PREPASS_INSPECT_MAX_OBJECTS
-        prompt_lines = [
-            "Inspect this window and list ALL visible objects from the labelmap.",
-            "Return ONLY a JSON array. Each item: {\"label\": <labelmap label>, \"bbox_2d\": [x1,y1,x2,y2]}",
-            "bbox_2d uses 0-1000 coordinates RELATIVE TO THIS WINDOW (not the full image).",
-            "Only include labels from the labelmap. If none, return [].",
-        ]
-        if labels:
-            prompt_lines.append("Labelmap: " + ", ".join(labels))
-        if glossary:
-            prompt_lines.append("Glossary:\n" + glossary)
-        if max_items > 0:
-            prompt_lines.append(f"Max objects: {max_items}.")
-        messages = [
-            {
-                "role": "system",
-                "content": [
-                    {"type": "text", "text": "You are a vision inspector. Output JSON only."}
-                ],
-            },
-            {
-                "role": "user",
-                "content": [
-                    {"type": "image", "image": crop},
-                    {"type": "text", "text": "\n".join(prompt_lines)},
-                ],
-            },
-        ]
-        response = _run_qwen_chat(
-            messages,
-            max_new_tokens=512,
-            decode_override={"temperature": 0.2, "top_p": 0.9},
-            model_id_override=model_id,
-        )
-        items = _agent_extract_json_array(response) or []
-        results = []
-        label_set = set(labels)
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            label = str(item.get("label") or "").strip()
-            if label and label_set and label not in label_set:
-                continue
-            bbox = item.get("bbox_2d")
-            if not isinstance(bbox, (list, tuple)) or len(bbox) < 4:
-                continue
-            results.append(
-                {
-                    "label": label,
-                    "bbox_2d": [float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])],
-                    "bbox_space": "window",
-                    "window_bbox_2d": [
-                        float(v) for v in _xyxy_to_qwen_bbox(img_w, img_h, *window_xyxy)
-                    ],
-                    "score": None,
-                    "score_source": "qwen_inspect",
-                }
-            )
-            if max_items > 0 and len(results) >= max_items:
-                break
-        candidate_counts: Dict[str, int] = {}
-        for item in results:
-            label = str(item.get("label") or "").strip()
-            if not label:
-                continue
-            candidate_counts[label] = candidate_counts.get(label, 0) + 1
-        caption_text = ""
-        if include_caption:
-            try:
-                caption_prompt = (
-                    "Describe this window in 1 short sentence. "
-                    "Mention visible objects using common terms, no coordinates."
-                )
-                caption_messages = [
-                    {
-                        "role": "system",
-                        "content": [{"type": "text", "text": "You are a visual captioner."}],
-                    },
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "image", "image": crop},
-                            {"type": "text", "text": caption_prompt},
-                        ],
-                    },
-                ]
-                caption_raw = _run_qwen_chat(
-                    caption_messages,
-                    max_new_tokens=120,
-                    decode_override={"temperature": 0.3, "top_p": 0.9},
-                    model_id_override=model_id,
-                )
-                caption_text = _sanitize_qwen_caption_impl(caption_raw)
-            except Exception:
-                caption_text = ""
-        register_summary: Optional[Dict[str, Any]] = None
-        if register:
-            owner_cell = grid_cell or _agent_grid_cell_for_window_bbox(
-                _AGENT_ACTIVE_GRID or {},
-                _xyxy_to_qwen_bbox(img_w, img_h, *window_xyxy),
-            )
-            register_summary = _agent_register_detections(
-                results,
-                img_w=img_w,
-                img_h=img_h,
-                grid=_AGENT_ACTIVE_GRID,
-                labelmap=labelmap,
-                background=None,
-                source_override="qwen_inspect",
-                owner_cell=owner_cell,
-            )
-        new_cluster_ids = (
-            register_summary.get("new_cluster_ids") if isinstance(register_summary, dict) else []
-        )
-        updated_cluster_ids = (
-            register_summary.get("updated_cluster_ids")
-            if isinstance(register_summary, dict)
-            else []
-        )
-        new_summary = _agent_cluster_summaries(new_cluster_ids, include_ids=False)
-        new_handles = _agent_handles_from_cluster_ids(new_cluster_ids or [])
-        updated_handles = _agent_handles_from_cluster_ids(updated_cluster_ids or [])
-        agent_view = {
-            "grid_cell": grid_cell
-            or _agent_grid_cell_for_window_bbox(
-                _AGENT_ACTIVE_GRID or {}, _xyxy_to_qwen_bbox(img_w, img_h, *window_xyxy)
-            ),
-            "caption": caption_text or None,
-            "new_clusters": (
-                register_summary.get("new_clusters") if isinstance(register_summary, dict) else 0
-            ),
-            "new_handles": new_handles,
-            "updated_clusters": len(updated_cluster_ids or []),
-            "updated_handles": updated_handles,
-            "new_items": new_summary.get("items"),
-            "new_items_total": new_summary.get("total"),
-            "new_items_truncated": new_summary.get("truncated"),
-            "label_counts": _agent_cluster_label_counts(new_cluster_ids or []),
-            "candidate_count": len(results),
-            "candidate_label_counts": candidate_counts,
-        }
-        return {
-            "candidates": results,
-            "window_xyxy_px": list(window_xyxy),
-            "caption": caption_text or None,
-            "register_summary": register_summary,
-            "__agent_view__": agent_view,
-        }
-    except Exception as exc:  # noqa: BLE001
-        reason = f"inspect_failed:{exc}"
-        grid_text = None
-        try:
-            grid_text = grid_cell or _agent_grid_cell_for_window_bbox(
-                _AGENT_ACTIVE_GRID or {}, _xyxy_to_qwen_bbox(img_w, img_h, *window_xyxy)  # type: ignore[arg-type]
-            )
-        except Exception:
-            grid_text = grid_cell
-        agent_view = {
-            "grid_cell": grid_text,
-            "caption": None,
-            "new_clusters": 0,
-            "new_handles": [],
-            "updated_clusters": 0,
-            "updated_handles": [],
-            "new_items": [],
-            "new_items_total": 0,
-            "new_items_truncated": False,
-            "label_counts": {},
-            "candidate_count": 0,
-            "skipped": True,
-            "reason": reason,
-        }
-        return {
-            "candidates": [],
-            "window_xyxy_px": list(window_xyxy) if "window_xyxy" in locals() else None,
-            "caption": None,
-            "skipped": True,
-            "reason": reason,
-            "__agent_view__": agent_view,
-        }
 
 
 def _agent_load_registry_glossary(dataset_id: str, dataset_root: Path) -> str:
@@ -12356,98 +11655,6 @@ def _score_detections_with_clip_head(
             _close_crop_item(crop)
 
 
-def _agent_classifier_review(
-    detections: List[Dict[str, Any]],
-    *,
-    pil_img: Optional[Image.Image],
-    classifier_head: Optional[Dict[str, Any]],
-) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
-    counts = {"classifier_checked": 0, "classifier_rejected": 0}
-    if not detections or pil_img is None or not isinstance(classifier_head, dict):
-        return detections, counts
-    classes = _clip_head_classes(classifier_head)
-    if not classes:
-        return detections, counts
-    img_w, img_h = pil_img.size
-    bg_indices = _clip_head_background_indices(classes)
-    min_prob = float(classifier_head.get("min_prob") or 0.5)
-    margin = float(classifier_head.get("margin") or 0.0)
-    background_margin = float(classifier_head.get("background_margin") or 0.0)
-    pending: List[Dict[str, Any]] = []
-    pending_crops: List[Any] = []
-    pending_crop_records: List[Dict[str, Any]] = []
-    reviewed: List[Dict[str, Any]] = []
-    for det in detections:
-        if not isinstance(det, dict):
-            continue
-        counts["classifier_checked"] += 1
-        label = str(det.get("label") or det.get("class_name") or "").strip()
-        target_idx = _find_clip_head_target_index(classes, label)
-        if target_idx is None:
-            det["classifier_accept"] = False
-            counts["classifier_rejected"] += 1
-            continue
-        xyxy = det.get("bbox_xyxy_px")
-        if not xyxy:
-            xyxy = _resolve_agent_bbox_xyxy(
-                det, img_w, img_h, window_bbox_2d=det.get("window_bbox_2d")
-            )
-        if not xyxy or len(xyxy) < 4:
-            det["classifier_accept"] = False
-            counts["classifier_rejected"] += 1
-            continue
-        x1, y1, x2, y2 = [float(v) for v in xyxy[:4]]
-        if x2 <= x1 or y2 <= y1:
-            det["classifier_accept"] = False
-            counts["classifier_rejected"] += 1
-            continue
-        crop, crop_record = _classifier_crop_for_head(pil_img, (x1, y1, x2, y2), classifier_head)
-        pending.append({"entry": det, "target_idx": target_idx})
-        pending_crops.append(crop)
-        pending_crop_records.append(crop_record)
-    if not pending:
-        return reviewed, counts
-    empty_cache_fn = torch.cuda.empty_cache if torch.cuda.is_available() else None
-    try:
-        proba_arr = _predict_proba_batched_impl(
-            pending_crops,
-            classifier_head,
-            batch_size=_resolve_classifier_batch(),
-            encode_batch_fn=lambda items, head_obj, bs: _encode_embedding_items_for_head(
-                items, head=head_obj, batch_size_override=bs, geometry_records=pending_crop_records
-            ),
-            predict_proba_fn=_clip_head_predict_proba,
-            empty_cache_fn=empty_cache_fn,
-        )
-    finally:
-        for crop in pending_crops:
-            _close_crop_item(crop)
-    if proba_arr is None or proba_arr.ndim != 2 or proba_arr.shape[0] != len(pending):
-        for pending_entry in pending:
-            pending_entry["entry"]["classifier_accept"] = False
-        counts["classifier_rejected"] += len(pending)
-        return reviewed, counts
-    for row, pending_entry in zip(proba_arr, pending, strict=False):
-        entry = pending_entry["entry"]
-        target_idx = pending_entry["target_idx"]
-        keep_mask = _clip_head_keep_mask(
-            row.reshape(1, -1),
-            target_index=target_idx,
-            min_prob=min_prob,
-            margin=margin,
-            background_indices=bg_indices,
-            background_guard=True,
-            background_margin=background_margin,
-        )
-        accept = bool(keep_mask[0]) if keep_mask is not None and len(keep_mask) else False
-        entry["classifier_accept"] = accept
-        if not accept:
-            counts["classifier_rejected"] += 1
-            continue
-        reviewed.append(entry)
-    return reviewed, counts
-
-
 def _agent_current_label_colors(labels: Sequence[str]) -> Dict[str, str]:
     global _AGENT_ACTIVE_LABEL_COLORS
     if _AGENT_ACTIVE_LABEL_COLORS:
@@ -12505,26 +11712,6 @@ def _agent_cluster_handle(cluster: Mapping[str, Any]) -> Optional[str]:
         labelmap=_AGENT_ACTIVE_LABELMAP or [],
         label_prefix_map_fn=_agent_current_label_prefixes,
     )
-
-
-def _agent_cluster_id_from_handle(handle: Optional[str]) -> Optional[int]:
-    cid = _cluster_id_from_handle(
-        handle,
-        handle_index=_AGENT_HANDLE_INDEX,
-        cluster_index=_AGENT_ACTIVE_CLUSTER_INDEX,
-    )
-    if cid is not None:
-        return cid
-    text = str(handle or "").strip()
-    if not text:
-        return None
-    match = re.search(r"(\\d+)$", text)
-    if match:
-        cid = int(match.group(1))
-        cluster = _AGENT_ACTIVE_CLUSTER_INDEX.get(cid)
-        if cluster and _agent_cluster_handle(cluster) == text:
-            return cid
-    return None
 
 
 def _agent_handles_from_cluster_ids(cluster_ids: Sequence[int]) -> List[str]:
@@ -12744,67 +11931,6 @@ def _agent_cluster_summaries(
         round_bbox_fn=_agent_round_bbox_2d,
         max_items=max_items,
         include_ids=include_ids,
-    )
-
-
-def _agent_overlay_base_image() -> Optional[Image.Image]:
-    return _overlay_base_image(
-        grid_image=_AGENT_ACTIVE_GRID_IMAGE,
-        image_base64=_AGENT_ACTIVE_IMAGE_BASE64,
-        image_token=_AGENT_ACTIVE_IMAGE_TOKEN,
-        image_resolver=_agent_resolve_image,
-    )
-
-
-def _agent_tool_grid_cell_from_args(
-    tool_args: Mapping[str, Any],
-    tool_result: Any,
-) -> Optional[str]:
-    return _grid_cell_from_args(
-        tool_args,
-        tool_result,
-        grid=_AGENT_ACTIVE_GRID,
-        cluster_index=_AGENT_ACTIVE_CLUSTER_INDEX,
-    )
-
-
-def _agent_record_grid_tool_usage(
-    tool_name: str,
-    tool_args: Mapping[str, Any],
-    tool_result: Any,
-) -> None:
-    _record_grid_usage(
-        tool_name,
-        tool_args,
-        tool_result,
-        grid=_AGENT_ACTIVE_GRID,
-        cluster_index=_AGENT_ACTIVE_CLUSTER_INDEX,
-        usage=_AGENT_GRID_TOOL_USAGE,
-        usage_last=_AGENT_GRID_TOOL_LAST,
-    )
-
-
-## NOTE: agent context helpers use *_impl directly to avoid wrapper drift.
-
-
-def _agent_overlay_crop_xyxy(
-    tool_args: Mapping[str, Any],
-    tool_result: Any,
-    img_w: int,
-    img_h: int,
-) -> Optional[Tuple[float, float, float, float]]:
-    return _overlay_crop_xyxy(
-        tool_args,
-        tool_result,
-        img_w,
-        img_h,
-        grid=_AGENT_ACTIVE_GRID,
-        cluster_index=_AGENT_ACTIVE_CLUSTER_INDEX,
-        grid_cell_xyxy_fn=_agent_grid_cell_xyxy,
-        clip_xyxy_fn=_agent_clip_xyxy,
-        qwen_bbox_to_xyxy_fn=_qwen_bbox_to_xyxy,
-        window_local_bbox_fn=_window_local_bbox_2d_to_full_xyxy,
-        grid_overlap_ratio=PREPASS_GRID_OVERLAP_RATIO,
     )
 
 
@@ -13032,7 +12158,6 @@ def _agent_resolve_image(
     return resolve_image_payload(image_base64, image_token, sam_variant)
 
 
-@_register_agent_tool("run_detector")
 def _agent_tool_run_detector(
     image_base64: Optional[str] = None,
     image_token: Optional[str] = None,
@@ -13158,150 +12283,6 @@ def _dedupe_qwen_detections_iou(
         kept.append(det)
         kept_boxes.append(tuple(float(v) for v in xyxy))
     return kept
-
-
-@_register_agent_tool("zoom_and_detect")
-def _agent_tool_zoom_and_detect(
-    image_base64: Optional[str] = None,
-    image_token: Optional[str] = None,
-    detector_id: Optional[str] = None,
-    mode: Optional[str] = "yolo",
-    conf: Optional[float] = None,
-    intent: Optional[str] = None,
-    bbox_2d: Optional[Sequence[float]] = None,
-    window_bbox_2d: Optional[Sequence[float]] = None,
-    bbox_space: Optional[str] = None,
-    grid_cell: Optional[str] = None,
-    confirm_label: Optional[str] = None,
-    confirm_topk: Optional[int] = None,
-    register: bool = True,
-    max_det: Optional[int] = None,
-    iou: Optional[float] = None,
-    merge_iou: Optional[float] = None,
-) -> Dict[str, Any]:
-    if window_bbox_2d is None and bbox_2d is not None:
-        if bbox_space and str(bbox_space).lower() == "window":
-            raise HTTPException(
-                status_code=HTTP_422_UNPROCESSABLE_CONTENT, detail="window_bbox_required"
-            )
-        window_bbox_2d = bbox_2d
-    if window_bbox_2d is None:
-        raise HTTPException(
-            status_code=HTTP_422_UNPROCESSABLE_CONTENT, detail="window_bbox_required"
-        )
-    if conf is None and _AGENT_ACTIVE_DETECTOR_CONF is not None:
-        conf = _AGENT_ACTIVE_DETECTOR_CONF
-    mode_norm = (mode or "yolo").strip().lower()
-    pil_img, _, _ = _agent_resolve_image(image_base64, image_token)
-    img_w, img_h = pil_img.size
-    window_xyxy = _normalize_window_xyxy({"bbox_2d": window_bbox_2d}, img_w, img_h)
-    sahi_cfg = {"enabled": True}
-    result = _agent_tool_run_detector(
-        image_base64=image_base64,
-        image_token=image_token,
-        detector_id=detector_id,
-        mode=mode_norm,
-        conf=conf,
-        sahi=sahi_cfg,
-        window_bbox_2d=window_bbox_2d,
-        max_det=max_det,
-        iou=iou,
-        merge_iou=merge_iou,
-        register=False,
-    )
-    detections = result.get("detections") if isinstance(result, dict) else None
-    if isinstance(detections, list):
-        for det in detections:
-            if not isinstance(det, dict):
-                continue
-            if det.get("source") and not det.get("source_list"):
-                det["source_list"] = [det.get("source")]
-    register_summary = None
-    if register and isinstance(detections, list):
-        register_summary = _agent_register_detections(
-            detections,
-            img_w=img_w,
-            img_h=img_h,
-            grid=_AGENT_ACTIVE_GRID,
-            labelmap=_AGENT_ACTIVE_LABELMAP or [],
-            background=None,
-            source_override=f"{mode_norm}_zoom",
-            owner_cell=grid_cell,
-        )
-        result["register_summary"] = register_summary
-    confirmation = None
-    if confirm_label or confirm_topk:
-        if window_xyxy is None:
-            confirmation = {"label": confirm_label, "error": "window_bbox_invalid"}
-        else:
-            try:
-                classify = _agent_tool_classify_crop(
-                    image_base64=image_base64,
-                    image_token=image_token,
-                    bbox_xyxy_px=list(window_xyxy),
-                    bbox_space="full",
-                    topk=confirm_topk,
-                )
-                best = classify.get("best") if isinstance(classify, dict) else None
-                best_label = best.get("label") if isinstance(best, dict) else None
-                confirmation = {
-                    "label": confirm_label,
-                    "window_xyxy_px": list(window_xyxy),
-                    "window_bbox_2d": list(_xyxy_to_qwen_bbox(img_w, img_h, *window_xyxy)),
-                    "best": best,
-                    "topk": classify.get("topk") if isinstance(classify, dict) else None,
-                    "background_topk": (
-                        classify.get("background_topk") if isinstance(classify, dict) else None
-                    ),
-                    "label_match": (
-                        bool(best_label == confirm_label) if confirm_label and best_label else None
-                    ),
-                }
-            except HTTPException as exc:
-                detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
-                confirmation = {"label": confirm_label, "error": detail}
-    if window_xyxy is not None:
-        result["window_xyxy_px"] = list(window_xyxy)
-        result["window_bbox_2d"] = list(window_bbox_2d or [])
-    if confirmation is not None:
-        result["confirmation"] = confirmation
-    register_summary = (
-        result.get("register_summary") if isinstance(result, dict) else register_summary
-    )
-    new_cluster_ids_raw = (
-        register_summary.get("new_cluster_ids") if isinstance(register_summary, dict) else []
-    )
-    updated_cluster_ids_raw = (
-        register_summary.get("updated_cluster_ids") if isinstance(register_summary, dict) else []
-    )
-    new_cluster_ids = (
-        list(new_cluster_ids_raw) if isinstance(new_cluster_ids_raw, (list, tuple, set)) else []
-    )
-    updated_cluster_ids = (
-        list(updated_cluster_ids_raw)
-        if isinstance(updated_cluster_ids_raw, (list, tuple, set))
-        else []
-    )
-    new_summary = _agent_cluster_summaries(new_cluster_ids, include_ids=False)
-    new_handles = _agent_handles_from_cluster_ids(new_cluster_ids or [])
-    updated_handles = _agent_handles_from_cluster_ids(updated_cluster_ids or [])
-    agent_view = {
-        "mode": mode_norm,
-        "grid_cell": grid_cell,
-        "intent": (intent or "").strip() or None,
-        "new_clusters": (
-            register_summary.get("new_clusters") if isinstance(register_summary, dict) else 0
-        ),
-        "new_handles": new_handles,
-        "updated_clusters": len(updated_cluster_ids or []),
-        "updated_handles": updated_handles,
-        "new_items": new_summary.get("items"),
-        "new_items_total": new_summary.get("total"),
-        "new_items_truncated": new_summary.get("truncated"),
-        "label_counts": _agent_cluster_label_counts(new_cluster_ids or []),
-    }
-    result["__agent_view__"] = agent_view
-    return result
 
 
 def _sam3_text_payloads_from_state(
@@ -13447,87 +12428,6 @@ def _sam3_similarity_payloads_from_state(
     return payloads
 
 
-@_register_agent_tool("sam3_text")
-def _agent_tool_sam3_text(
-    image_base64: Optional[str] = None,
-    image_token: Optional[str] = None,
-    prompt: Optional[str] = None,
-    label: Optional[str] = None,
-    score_thr: Optional[float] = None,
-    mask_threshold: Optional[float] = None,
-    max_results: Optional[int] = None,
-    window: Optional[Any] = None,
-    window_bbox_2d: Optional[Sequence[float]] = None,
-    grid_cell: Optional[str] = None,
-    register: Optional[bool] = True,
-) -> Dict[str, Any]:
-    pil_img, _, _ = _agent_resolve_image(image_base64, image_token, "sam3")
-    img_w, img_h = pil_img.size
-    window_xyxy = _normalize_window_xyxy(window, img_w, img_h)
-    if window_xyxy is None and window_bbox_2d is not None:
-        window_xyxy = _normalize_window_xyxy({"bbox_2d": window_bbox_2d}, img_w, img_h)
-    crop_img = pil_img
-    if window_xyxy:
-        x1, y1, x2, y2 = window_xyxy
-        crop_img = pil_img.crop((x1, y1, x2, y2))
-    payloads, assigned_label, _ = _sam3_text_payloads_from_state(
-        full_img=pil_img,
-        crop_img=crop_img,
-        prompt=(prompt or "").strip(),
-        label=label,
-        score_thr=score_thr,
-        mask_threshold=mask_threshold,
-        max_results=max_results,
-        window_xyxy=window_xyxy,
-    )
-    register_summary: Optional[Dict[str, Any]] = None
-    if register:
-        source_override = "sam3_text"
-        register_summary = _agent_register_detections(
-            payloads,
-            img_w=img_w,
-            img_h=img_h,
-            grid=_AGENT_ACTIVE_GRID,
-            labelmap=_AGENT_ACTIVE_LABELMAP or [],
-            background=None,
-            source_override=source_override,
-            owner_cell=grid_cell,
-        )
-    new_cluster_ids = (
-        register_summary.get("new_cluster_ids") if isinstance(register_summary, dict) else []
-    )
-    updated_cluster_ids = (
-        register_summary.get("updated_cluster_ids") if isinstance(register_summary, dict) else []
-    )
-    new_summary = _agent_cluster_summaries(new_cluster_ids, include_ids=False)
-    new_handles = _agent_handles_from_cluster_ids(new_cluster_ids or [])
-    updated_handles = _agent_handles_from_cluster_ids(updated_cluster_ids or [])
-    agent_view = {
-        "label": assigned_label,
-        "prompt": (prompt or "").strip() or None,
-        "grid_cell": grid_cell,
-        "new_clusters": (
-            register_summary.get("new_clusters") if isinstance(register_summary, dict) else 0
-        ),
-        "new_handles": new_handles,
-        "updated_clusters": len(updated_cluster_ids or []),
-        "updated_handles": updated_handles,
-        "new_items": new_summary.get("items"),
-        "new_items_total": new_summary.get("total"),
-        "new_items_truncated": new_summary.get("truncated"),
-        "label_counts": _agent_cluster_label_counts(new_cluster_ids or []),
-    }
-    return {
-        "detections": payloads,
-        "prompt": prompt,
-        "label": assigned_label,
-        "window": window_xyxy,
-        "register_summary": register_summary,
-        "__agent_view__": agent_view,
-    }
-
-
-@_register_agent_tool("sam3_similarity")
 def _agent_tool_sam3_similarity(
     image_base64: Optional[str] = None,
     image_token: Optional[str] = None,
@@ -13708,1027 +12608,6 @@ def _agent_tool_sam3_similarity(
     }
 
 
-@_register_agent_tool("qwen_infer")
-def _agent_tool_qwen_infer(
-    image_base64: Optional[str] = None,
-    image_token: Optional[str] = None,
-    prompt: Optional[str] = None,
-    item_list: Optional[str] = None,
-    items: Optional[List[str]] = None,
-    image_type: Optional[str] = None,
-    extra_context: Optional[str] = None,
-    prompt_type: Optional[str] = None,
-    max_results: Optional[int] = None,
-    max_new_tokens: Optional[int] = None,
-    sam_variant: Optional[str] = None,
-    window: Optional[Any] = None,
-    window_bbox_2d: Optional[Sequence[float]] = None,
-    grid_cell: Optional[str] = None,
-    register: Optional[bool] = True,
-) -> Dict[str, Any]:
-    pil_img, np_img, token = _agent_resolve_image(image_base64, image_token, sam_variant)
-    img_w, img_h = pil_img.size
-    window_xyxy = _normalize_window_xyxy(window, img_w, img_h)
-    if window_xyxy is None and window_bbox_2d is not None:
-        window_xyxy = _normalize_window_xyxy({"bbox_2d": window_bbox_2d}, img_w, img_h)
-    crop_img = pil_img
-    crop_np = np_img
-    offset_x = 0.0
-    offset_y = 0.0
-    crop_token = token
-    if window_xyxy:
-        x1, y1, x2, y2 = window_xyxy
-        crop_img = pil_img.crop((x1, y1, x2, y2))
-        crop_np = np.asarray(crop_img)
-        crop_token = hashlib.md5(crop_np.tobytes()).hexdigest()
-        _store_preloaded_image(crop_token, crop_np, _default_variant(sam_variant))
-        offset_x, offset_y = x1, y1
-    prompt_type = (prompt_type or "bbox").strip().lower()
-    if prompt_type not in {"bbox", "point", "bbox_sam"}:
-        raise HTTPException(
-            status_code=HTTP_400_BAD_REQUEST, detail="agent_qwen_prompt_type_invalid"
-        )
-    manual_prompt = (prompt or "").strip()
-    if not manual_prompt:
-        if items:
-            item_list = ", ".join([str(item).strip() for item in items if str(item).strip()])
-        item_list = (item_list or "").strip()
-        if not item_list:
-            raise HTTPException(
-                status_code=HTTP_422_UNPROCESSABLE_CONTENT, detail="agent_qwen_items_required"
-            )
-    manual_prompt = _render_qwen_prompt_impl(
-        prompt_type,
-        items=item_list,
-        image_type=(image_type or "").strip() or None,
-        extra_context=(extra_context or "").strip() or None,
-        get_config_fn=lambda: _get_qwen_prompt_config_impl(qwen_prompt_config, qwen_config_lock),
-        http_exception_cls=HTTPException,
-        http_422=HTTP_422_UNPROCESSABLE_CONTENT,
-    )
-    try:
-        qwen_text, proc_w, proc_h = _run_qwen_inference(
-            manual_prompt, crop_img, max_new_tokens=max_new_tokens
-        )
-    except HTTPException:
-        raise
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(
-            status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=f"qwen_infer_failed:{exc}"
-        ) from exc
-    warnings: List[str] = []
-    try:
-        _, parsed_items = _extract_qwen_json_block(qwen_text)
-    except HTTPException as exc:
-        detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
-        warnings.append(f"parse_error:{detail}")
-        return {
-            "detections": [],
-            "warnings": warnings,
-            "prompt": manual_prompt,
-            "prompt_type": prompt_type,
-            "raw_response": qwen_text,
-            "__agent_view__": {
-                "grid_cell": grid_cell,
-                "prompt_type": prompt_type,
-                "new_clusters": 0,
-                "new_handles": [],
-                "updated_clusters": 0,
-                "updated_handles": [],
-                "new_items": [],
-                "new_items_total": 0,
-                "new_items_truncated": False,
-                "label_counts": {},
-                "warnings": warnings,
-            },
-        }
-    normalized_items = _qwen_items_from_payload(parsed_items)
-    if not normalized_items:
-        warnings.append("no_results")
-        return {
-            "detections": [],
-            "warnings": warnings,
-            "prompt": manual_prompt,
-            "prompt_type": prompt_type,
-            "raw_response": qwen_text,
-            "__agent_view__": {
-                "grid_cell": grid_cell,
-                "prompt_type": prompt_type,
-                "new_clusters": 0,
-                "new_handles": [],
-                "updated_clusters": 0,
-                "updated_handles": [],
-                "new_items": [],
-                "new_items_total": 0,
-                "new_items_truncated": False,
-                "label_counts": {},
-                "warnings": warnings,
-            },
-        }
-    limit = int(max_results) if max_results is not None else 8
-    variant = _default_variant(sam_variant)
-    if prompt_type == "bbox":
-        boxes = _qwen_bbox_results(
-            normalized_items, proc_w, proc_h, crop_img.width, crop_img.height, limit=limit
-        )
-    elif prompt_type == "bbox_sam":
-        boxes = _qwen_bbox_sam_results(
-            normalized_items,
-            proc_w,
-            proc_h,
-            crop_img,
-            crop_np,
-            crop_token,
-            variant,
-            image_name=None,
-            limit=limit,
-        )
-    else:
-        boxes = _qwen_point_results(
-            normalized_items,
-            proc_w,
-            proc_h,
-            crop_img,
-            crop_np,
-            crop_token,
-            variant,
-            image_name=None,
-            limit=limit,
-        )
-    payloads: List[Dict[str, Any]] = []
-    for det in boxes:
-        x1, y1, x2, y2 = _yolo_to_xyxy_int(crop_img.width, crop_img.height, det.bbox)
-        x1 += offset_x
-        y1 += offset_y
-        x2 += offset_x
-        y2 += offset_y
-        raw_label = det.qwen_label or det.class_name
-        aligned_label = _agent_fuzzy_align_label(raw_label, _AGENT_ACTIVE_LABELMAP or [])
-        payloads.append(
-            _agent_det_payload(
-                img_w,
-                img_h,
-                (x1, y1, x2, y2),
-                label=aligned_label or raw_label,
-                class_id=det.class_id,
-                score=det.score,
-                source=f"qwen_{det.source}",
-                window=window_xyxy,
-            )
-        )
-    if not payloads:
-        warnings.append("no_results")
-    register_summary: Optional[Dict[str, Any]] = None
-    if register:
-        register_summary = _agent_register_detections(
-            payloads,
-            img_w=img_w,
-            img_h=img_h,
-            grid=_AGENT_ACTIVE_GRID,
-            labelmap=_AGENT_ACTIVE_LABELMAP or [],
-            background=None,
-            source_override="qwen_infer",
-            owner_cell=grid_cell,
-        )
-    new_cluster_ids = (
-        register_summary.get("new_cluster_ids") if isinstance(register_summary, dict) else []
-    )
-    updated_cluster_ids = (
-        register_summary.get("updated_cluster_ids") if isinstance(register_summary, dict) else []
-    )
-    new_summary = _agent_cluster_summaries(new_cluster_ids, include_ids=False)
-    new_handles = _agent_handles_from_cluster_ids(new_cluster_ids or [])
-    updated_handles = _agent_handles_from_cluster_ids(updated_cluster_ids or [])
-    agent_view = {
-        "grid_cell": grid_cell,
-        "prompt_type": prompt_type,
-        "new_clusters": (
-            register_summary.get("new_clusters") if isinstance(register_summary, dict) else 0
-        ),
-        "new_handles": new_handles,
-        "updated_clusters": len(updated_cluster_ids or []),
-        "updated_handles": updated_handles,
-        "new_items": new_summary.get("items"),
-        "new_items_total": new_summary.get("total"),
-        "new_items_truncated": new_summary.get("truncated"),
-        "label_counts": _agent_cluster_label_counts(new_cluster_ids or []),
-        "warnings": warnings or None,
-    }
-    return {
-        "detections": payloads,
-        "warnings": warnings or None,
-        "prompt": manual_prompt,
-        "prompt_type": prompt_type,
-        "raw_response": qwen_text,
-        "window": window_xyxy,
-        "register_summary": register_summary,
-        "__agent_view__": agent_view,
-    }
-
-
-@_register_agent_tool("classify_crop")
-def _agent_tool_classify_crop(
-    image_base64: Optional[str] = None,
-    image_token: Optional[str] = None,
-    bbox_2d: Optional[Sequence[float]] = None,
-    bbox_xyxy_px: Optional[Sequence[float]] = None,
-    window_bbox_2d: Optional[Sequence[float]] = None,
-    bbox_space: Optional[str] = None,
-    cluster_id: Optional[int] = None,
-    handle: Optional[str] = None,
-    label_hint: Optional[str] = None,
-    classifier_id: Optional[str] = None,
-    topk: Optional[int] = None,
-) -> Dict[str, Any]:
-    pil_img, np_img, _ = _agent_resolve_image(image_base64, image_token)
-    img_w, img_h = pil_img.size
-    ann = {"bbox_space": bbox_space or "full"}
-    cluster = None
-    if cluster_id is None and handle:
-        cluster_id = _agent_cluster_id_from_handle(handle)
-    if cluster_id is not None:
-        cluster = _AGENT_ACTIVE_CLUSTER_INDEX.get(int(cluster_id))
-        if not cluster:
-            raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="cluster_not_found")
-        bbox_xyxy_px = cluster.get("bbox_xyxy_px")
-        bbox_2d = cluster.get("bbox_2d")
-    if bbox_xyxy_px is not None:
-        ann["bbox_xyxy_px"] = list(bbox_xyxy_px[:4])
-    if bbox_2d is not None:
-        ann["bbox_2d"] = list(bbox_2d[:4])
-    xyxy = _resolve_agent_bbox_xyxy(ann, img_w, img_h, window_bbox_2d=window_bbox_2d)
-    if xyxy is None:
-        raise HTTPException(status_code=HTTP_422_UNPROCESSABLE_CONTENT, detail="bbox_required")
-    x1, y1, x2, y2 = xyxy
-    x1 = max(0.0, min(float(img_w), x1))
-    y1 = max(0.0, min(float(img_h), y1))
-    x2 = max(0.0, min(float(img_w), x2))
-    y2 = max(0.0, min(float(img_h), y2))
-    if x2 <= x1 or y2 <= y1:
-        raise HTTPException(status_code=HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid_bbox")
-    head: Optional[Dict[str, Any]] = None
-    if classifier_id:
-        classifier_path = _resolve_agent_clip_classifier_path_impl(
-            classifier_id,
-            allowed_root=UPLOAD_ROOT / "classifiers",
-            allowed_exts=CLASSIFIER_ALLOWED_EXTS,
-            path_is_within_root_fn=_path_is_within_root_impl,
-            http_exception_cls=HTTPException,
-        )
-        if classifier_path is not None:
-            head = _load_clip_head_from_classifier_impl(
-                classifier_path,
-                joblib_load_fn=_joblib_load,
-                http_exception_cls=HTTPException,
-                clip_head_background_indices_fn=_clip_head_background_indices,
-                resolve_head_normalize_embeddings_fn=_resolve_head_normalize_embeddings_impl,
-                infer_clip_model_fn=_infer_clip_model_from_embedding_dim_impl,
-                active_clip_model_name=clip_model_name,
-                default_clip_model=DEFAULT_CLIP_MODEL,
-                logger=logger,
-            )
-    else:
-        head = _active_classifier_head_for_inference()
-    if _AGENT_TRACE_FULL_WRITER is not None:
-        _AGENT_TRACE_FULL_WRITER(
-            {
-                "type": "classifier_head",
-                "present": bool(head),
-                "classifier_id": classifier_id,
-                "head_type": type(head).__name__ if head is not None else None,
-                "ts": time.time(),
-            }
-        )
-    if not isinstance(head, dict):
-        raise HTTPException(
-            status_code=HTTP_503_SERVICE_UNAVAILABLE, detail="classifier_unavailable"
-    )
-    crop, crop_record = _classifier_crop_for_head(pil_img, (x1, y1, x2, y2), head)
-    try:
-        feats = _encode_embedding_items_for_head([crop], head=head, geometry_records=[crop_record])
-    finally:
-        _close_crop_item(crop)
-    if feats is None or not isinstance(feats, np.ndarray) or feats.size == 0:
-        raise HTTPException(
-            status_code=HTTP_503_SERVICE_UNAVAILABLE, detail="classifier_encode_failed"
-        )
-    proba_arr = _clip_head_predict_proba(feats, head)
-    classes = _clip_head_classes(head)
-    if (
-        proba_arr is None
-        or proba_arr.ndim != 2
-        or proba_arr.shape[0] < 1
-        or proba_arr.shape[1] != len(classes)
-    ):
-        raise HTTPException(
-            status_code=HTTP_503_SERVICE_UNAVAILABLE, detail="classifier_predict_failed"
-        )
-    row = proba_arr[0]
-    k = max(1, min(int(topk) if topk is not None else 5, len(classes)))
-    order = sorted(range(len(classes)), key=lambda idx: float(row[idx]), reverse=True)
-    bg_indices = _clip_head_background_indices(classes)
-    topk_items = [{"label": classes[idx], "prob": float(row[idx])} for idx in order[:k]]
-    background_topk = [
-        {"label": classes[idx], "prob": float(row[idx])} for idx in order if idx in bg_indices
-    ][:k]
-    best = topk_items[0] if topk_items else {"label": "unknown", "prob": None}
-    accept = None
-    label_target = (label_hint or (cluster.get("label") if cluster else None) or "").strip()
-    if label_target:
-        target_idx = _find_clip_head_target_index(classes, label_target)
-        if target_idx is not None:
-            keep_mask = _clip_head_keep_mask(
-                proba_arr,
-                target_index=target_idx,
-                min_prob=float(head.get("min_prob") or 0.5),
-                margin=float(head.get("margin") or 0.0),
-                background_indices=bg_indices,
-                background_guard=True,
-                background_margin=float(head.get("background_margin") or 0.0),
-            )
-            accept = bool(keep_mask[0]) if keep_mask is not None and len(keep_mask) else False
-    if cluster is not None:
-        cluster["classifier_best"] = best.get("label")
-        cluster["classifier_prob"] = best.get("prob")
-        cluster["classifier_accept"] = accept
-    handle_out = _agent_cluster_handle(cluster) if cluster else None
-    agent_view = {
-        "handle": handle_out,
-        "label_hint": label_target or None,
-        "best": best,
-        "topk": topk_items[:5],
-        "accept": accept,
-    }
-    return {
-        "topk": topk_items,
-        "background_topk": background_topk,
-        "best": best,
-        "accept": accept,
-        "__agent_view__": agent_view,
-    }
-
-
-@_register_agent_tool("image_zoom_in_tool")
-def _agent_tool_image_zoom_in(
-    image_base64: Optional[str] = None,
-    image_token: Optional[str] = None,
-    bbox_2d: Optional[Sequence[float]] = None,
-    bbox_xyxy_px: Optional[Sequence[float]] = None,
-    window_bbox_2d: Optional[Sequence[float]] = None,
-    bbox_space: Optional[str] = None,
-    label: Optional[str] = None,
-    grid_cell: Optional[str] = None,
-    intent: Optional[str] = None,
-    cluster_id: Optional[int] = None,
-    handle: Optional[str] = None,
-) -> Dict[str, Any]:
-    pil_img, _, _ = _agent_resolve_image(image_base64, image_token)
-    img_w, img_h = pil_img.size
-    ann = {"bbox_space": bbox_space or "full"}
-    cluster = None
-    if cluster_id is None and handle:
-        cluster_id = _agent_cluster_id_from_handle(handle)
-    if cluster_id is not None:
-        cluster = _AGENT_ACTIVE_CLUSTER_INDEX.get(int(cluster_id))
-        if not cluster:
-            raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="cluster_not_found")
-        bbox_xyxy_px = cluster.get("bbox_xyxy_px")
-        bbox_2d = cluster.get("bbox_2d")
-    if bbox_xyxy_px is not None:
-        ann["bbox_xyxy_px"] = list(bbox_xyxy_px[:4])
-    if bbox_2d is not None:
-        ann["bbox_2d"] = list(bbox_2d[:4])
-    xyxy = _resolve_agent_bbox_xyxy(ann, img_w, img_h, window_bbox_2d=window_bbox_2d)
-    if xyxy is None:
-        raise HTTPException(status_code=HTTP_422_UNPROCESSABLE_CONTENT, detail="bbox_required")
-    x1, y1, x2, y2 = xyxy
-    x1 = max(0.0, min(float(img_w), x1))
-    y1 = max(0.0, min(float(img_h), y1))
-    x2 = max(0.0, min(float(img_w), x2))
-    y2 = max(0.0, min(float(img_h), y2))
-    if x2 <= x1 or y2 <= y1:
-        raise HTTPException(status_code=HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid_bbox")
-    orig_xyxy = (x1, y1, x2, y2)
-    expanded = False
-    if not grid_cell:
-        (x1, y1, x2, y2), expanded = _agent_expand_window_xyxy(
-            x1,
-            y1,
-            x2,
-            y2,
-            img_w,
-            img_h,
-            PREPASS_MIN_ZOOM_WINDOW_PX,
-        )
-    crop = pil_img.crop((x1, y1, x2, y2))
-    crop_np = np.asarray(crop)
-    token = hashlib.md5(crop_np.tobytes()).hexdigest()
-    _store_preloaded_image(token, crop_np, _default_variant(None))
-    window_bbox_2d = _xyxy_to_qwen_bbox(img_w, img_h, x1, y1, x2, y2)
-    original_window_bbox_2d = _xyxy_to_qwen_bbox(img_w, img_h, *orig_xyxy)
-    handle_out = _agent_cluster_handle(cluster) if cluster else None
-    agent_view = {
-        "grid_cell": grid_cell,
-        "handle": handle_out,
-        "label": (label or "").strip() or None,
-        "intent": (intent or "").strip() or None,
-        "width": int(crop.width),
-        "height": int(crop.height),
-        "expanded": expanded,
-    }
-    return {
-        "image_token": token,
-        "window_xyxy_px": [float(x1), float(y1), float(x2), float(y2)],
-        "window_bbox_2d": list(window_bbox_2d),
-        "label": (label or "").strip(),
-        "width": int(crop.width),
-        "height": int(crop.height),
-        "expanded": expanded,
-        "original_window_xyxy_px": list(orig_xyxy) if expanded else None,
-        "original_window_bbox_2d": list(original_window_bbox_2d) if expanded else None,
-        "__agent_view__": agent_view,
-    }
-
-
-@_register_agent_tool("view_cell_raw")
-def _agent_tool_view_cell_raw(
-    image_base64: Optional[str] = None,
-    image_token: Optional[str] = None,
-    grid_cell: Optional[str] = None,
-) -> Dict[str, Any]:
-    if not grid_cell:
-        raise HTTPException(status_code=HTTP_422_UNPROCESSABLE_CONTENT, detail="grid_cell_required")
-    if not _AGENT_ACTIVE_GRID:
-        raise HTTPException(status_code=HTTP_503_SERVICE_UNAVAILABLE, detail="grid_unavailable")
-    cell_xyxy = _agent_grid_cell_xyxy(
-        _AGENT_ACTIVE_GRID,
-        str(grid_cell),
-        overlap_ratio=PREPASS_GRID_OVERLAP_RATIO,
-    )
-    if not cell_xyxy:
-        raise HTTPException(status_code=HTTP_422_UNPROCESSABLE_CONTENT, detail="grid_cell_invalid")
-    base_img = _AGENT_ACTIVE_GRID_IMAGE
-    if base_img is None:
-        base_img, _, _ = _agent_resolve_image(image_base64, image_token)
-    return _view_cell_raw_impl(
-        base_img=base_img,
-        cell_xyxy=cell_xyxy,
-        grid_cell=str(grid_cell),
-        store_preloaded_fn=_store_preloaded_image,
-        default_variant_fn=_default_variant,
-    )
-
-
-@_register_agent_tool("view_cell_overlay")
-def _agent_tool_view_cell_overlay(
-    image_base64: Optional[str] = None,
-    image_token: Optional[str] = None,
-    grid_cell: Optional[str] = None,
-) -> Dict[str, Any]:
-    if not grid_cell:
-        raise HTTPException(status_code=HTTP_422_UNPROCESSABLE_CONTENT, detail="grid_cell_required")
-    if not _AGENT_ACTIVE_GRID:
-        raise HTTPException(status_code=HTTP_503_SERVICE_UNAVAILABLE, detail="grid_unavailable")
-    cell_xyxy = _agent_grid_cell_xyxy(
-        _AGENT_ACTIVE_GRID,
-        str(grid_cell),
-        overlap_ratio=PREPASS_GRID_OVERLAP_RATIO,
-    )
-    if not cell_xyxy:
-        raise HTTPException(status_code=HTTP_422_UNPROCESSABLE_CONTENT, detail="grid_cell_invalid")
-    base_img = _AGENT_ACTIVE_GRID_IMAGE
-    if base_img is None:
-        base_img, _, _ = _agent_resolve_image(image_base64, image_token)
-    clusters = list(_AGENT_ACTIVE_CLUSTERS or [])
-    labels = list(_AGENT_ACTIVE_LABELMAP or [])
-    if not labels:
-        labels = sorted(
-            {
-                str(cluster.get("label") or "").strip()
-                for cluster in clusters
-                if isinstance(cluster, dict) and cluster.get("label")
-            }
-        )
-    result, overlay_img = _view_cell_overlay_impl(
-        base_img=base_img,
-        cell_xyxy=cell_xyxy,
-        grid_cell=str(grid_cell),
-        clusters=clusters,
-        labelmap=labels,
-        label_colors_fn=_agent_current_label_colors,
-        label_prefixes_fn=_agent_current_label_prefixes,
-        render_overlay_fn=_agent_render_detection_overlay,
-        dot_radius=_AGENT_ACTIVE_OVERLAY_DOT_RADIUS,
-        store_preloaded_fn=_store_preloaded_image,
-        default_variant_fn=_default_variant,
-    )
-    if overlay_img is not None:
-        _AGENT_ACTIVE_OVERLAY_IMAGE = overlay_img
-    return result
-
-
-@_register_agent_tool("view_full_overlay")
-def _agent_tool_view_full_overlay(
-    image_base64: Optional[str] = None,
-    image_token: Optional[str] = None,
-) -> Dict[str, Any]:
-    base_img = _AGENT_ACTIVE_GRID_IMAGE
-    if base_img is None:
-        base_img, _, _ = _agent_resolve_image(image_base64, image_token)
-    clusters = list(_AGENT_ACTIVE_CLUSTERS or [])
-    labels = _agent_overlay_labels(clusters, _AGENT_ACTIVE_LABELMAP or [])
-    result, overlay_img = _view_full_overlay_impl(
-        base_img=base_img,
-        clusters=clusters,
-        labels=labels,
-        label_colors_fn=_agent_current_label_colors,
-        label_prefixes_fn=_agent_current_label_prefixes,
-        render_overlay_fn=_agent_render_detection_overlay,
-        dot_radius=_AGENT_ACTIVE_OVERLAY_DOT_RADIUS,
-        grid=_AGENT_ACTIVE_GRID,
-        grid_usage=_AGENT_GRID_TOOL_USAGE,
-        grid_usage_last=_AGENT_GRID_TOOL_LAST,
-        grid_usage_rows_fn=_agent_grid_usage_rows,
-        grid_usage_text_fn=_agent_grid_usage_text,
-        overlay_key_fn=_agent_overlay_key_text,
-    )
-    if overlay_img is not None:
-        _AGENT_ACTIVE_OVERLAY_IMAGE = overlay_img
-    return result
-
-
-@_register_agent_tool("get_tile_context")
-def _agent_tool_get_tile_context(
-    grid_cell: Optional[str] = None,
-    tile_id: Optional[str] = None,
-) -> Dict[str, Any]:
-    cell = (grid_cell or tile_id or "").strip()
-    if not cell:
-        raise HTTPException(status_code=HTTP_422_UNPROCESSABLE_CONTENT, detail="grid_cell_required")
-    if not _AGENT_ACTIVE_GRID:
-        raise HTTPException(status_code=HTTP_503_SERVICE_UNAVAILABLE, detail="grid_unavailable")
-    payload, public_payload = _build_tile_context_payloads_impl(
-        cell,
-        clusters=_AGENT_ACTIVE_CLUSTERS or [],
-        grid=_AGENT_ACTIVE_GRID,
-        windowed_captions=_AGENT_ACTIVE_WINDOWED_CAPTIONS,
-        handle_fn=_agent_cluster_handle,
-        cluster_label_counts_fn=_agent_cluster_label_counts,
-        overlay_labels_fn=_agent_overlay_labels,
-        label_colors_fn=_agent_current_label_colors,
-        label_prefixes_fn=_agent_current_label_prefixes,
-        overlay_key_fn=_agent_overlay_key_text,
-        labelmap=_AGENT_ACTIVE_LABELMAP or [],
-        grid_usage=_AGENT_GRID_TOOL_USAGE,
-        grid_usage_last=_AGENT_GRID_TOOL_LAST,
-    )
-    stored = _agent_context_store_impl(
-        public_payload,
-        kind="tile",
-        max_bytes=int(PREPASS_CONTEXT_CHUNK_BYTES),
-        tile_store=_AGENT_TILE_CONTEXT_STORE,
-        global_store=_AGENT_GLOBAL_CONTEXT_STORE,
-    )
-    if stored.get("chunked"):
-        preview = {
-            "cluster_total": public_payload.get("cluster_total"),
-            "tile_counts": public_payload.get("tile_counts"),
-            "tool_usage": public_payload.get("tool_usage"),
-            "tool_usage_last": public_payload.get("tool_usage_last"),
-            "caption_hint": public_payload.get("caption_hint"),
-        }
-        return {
-            "tile_id": cell,
-            "grid_cell": cell,
-            "chunked": True,
-            "context_handle": stored.get("context_handle"),
-            "chunk_total": stored.get("chunk_total"),
-            "byte_size": stored.get("byte_size"),
-            "preview": preview,
-            "__agent_view__": {
-                **public_payload,
-                "chunked": True,
-                "context_handle": stored.get("context_handle"),
-                "chunk_total": stored.get("chunk_total"),
-            },
-        }
-    return {
-        **payload,
-        "byte_size": stored.get("byte_size"),
-        "chunked": False,
-        "__agent_view__": {
-            **public_payload,
-            "chunked": False,
-        },
-    }
-
-
-@_register_agent_tool("get_tile_context_chunk")
-def _agent_tool_get_tile_context_chunk(
-    context_handle: Optional[str] = None,
-    chunk_index: Optional[int] = None,
-) -> Dict[str, Any]:
-    if not context_handle:
-        raise HTTPException(
-            status_code=HTTP_422_UNPROCESSABLE_CONTENT, detail="context_handle_required"
-        )
-    if chunk_index is None:
-        raise HTTPException(
-            status_code=HTTP_422_UNPROCESSABLE_CONTENT, detail="context_chunk_index_required"
-        )
-    payload = _agent_context_chunk_impl(
-        context_handle,
-        chunk_index=int(chunk_index),
-        kind="tile",
-        tile_store=_AGENT_TILE_CONTEXT_STORE,
-        global_store=_AGENT_GLOBAL_CONTEXT_STORE,
-    )
-    return payload
-
-
-@_register_agent_tool("get_global_context")
-def _agent_tool_get_global_context() -> Dict[str, Any]:
-    clusters = list(_AGENT_ACTIVE_CLUSTERS or [])
-    counts: Dict[str, int] = {}
-    for cluster in clusters:
-        if not isinstance(cluster, dict):
-            continue
-        label = str(cluster.get("label") or "").strip()
-        if not label:
-            continue
-        counts[label] = counts.get(label, 0) + 1
-    usage_rows = _agent_grid_usage_rows(
-        _AGENT_ACTIVE_GRID, _AGENT_GRID_TOOL_USAGE, _AGENT_GRID_TOOL_LAST
-    )
-    labels = _agent_overlay_labels(clusters, _AGENT_ACTIVE_LABELMAP or [])
-    label_colors = _agent_current_label_colors(labels) if labels else {}
-    label_prefixes = _agent_current_label_prefixes(labels) if labels else {}
-    payload = {
-        "tile_summaries": list(_AGENT_TILE_SUMMARIES or []),
-        "global_counts_by_label": counts,
-        "tool_usage_heatmap": usage_rows,
-        "overall_caption": _AGENT_ACTIVE_OVERALL_CAPTION or "",
-        "windowed_captions": list(_AGENT_ACTIVE_WINDOWED_CAPTIONS or []),
-        "overlay_key": _agent_overlay_key_text(label_colors, label_prefixes),
-    }
-    stored = _agent_context_store_impl(
-        payload,
-        kind="global",
-        max_bytes=int(PREPASS_CONTEXT_CHUNK_BYTES),
-        tile_store=_AGENT_TILE_CONTEXT_STORE,
-        global_store=_AGENT_GLOBAL_CONTEXT_STORE,
-    )
-    if stored.get("chunked"):
-        preview = {
-            "tile_summaries_count": len(payload["tile_summaries"]),
-            "global_counts_by_label": counts,
-        }
-        return {
-            "chunked": True,
-            "context_handle": stored.get("context_handle"),
-            "chunk_total": stored.get("chunk_total"),
-            "byte_size": stored.get("byte_size"),
-            "preview": preview,
-        }
-    return {
-        **payload,
-        "byte_size": stored.get("byte_size"),
-        "chunked": False,
-    }
-
-
-@_register_agent_tool("get_global_context_chunk")
-def _agent_tool_get_global_context_chunk(
-    context_handle: Optional[str] = None,
-    chunk_index: Optional[int] = None,
-) -> Dict[str, Any]:
-    if not context_handle:
-        raise HTTPException(
-            status_code=HTTP_422_UNPROCESSABLE_CONTENT, detail="context_handle_required"
-        )
-    if chunk_index is None:
-        raise HTTPException(
-            status_code=HTTP_422_UNPROCESSABLE_CONTENT, detail="context_chunk_index_required"
-        )
-    payload = _agent_context_chunk_impl(
-        context_handle,
-        chunk_index=int(chunk_index),
-        kind="global",
-        tile_store=_AGENT_TILE_CONTEXT_STORE,
-        global_store=_AGENT_GLOBAL_CONTEXT_STORE,
-    )
-    return payload
-
-
-@_register_agent_tool("think_missed_objects")
-def _agent_tool_think_missed_objects(
-    image_base64: Optional[str] = None,
-    image_token: Optional[str] = None,
-    notes: Optional[str] = None,
-) -> Dict[str, Any]:
-    overlay = _AGENT_ACTIVE_OVERLAY_IMAGE
-    if overlay is None:
-        base = _agent_overlay_base_image()
-        if base is None:
-            base, _, _ = _agent_resolve_image(image_base64, image_token)
-        clusters = list(_AGENT_ACTIVE_CLUSTERS or [])
-        labels = _agent_overlay_labels(clusters, _AGENT_ACTIVE_LABELMAP or [])
-        label_colors = _agent_current_label_colors(labels) if labels else {}
-        label_prefixes = _agent_current_label_prefixes(labels) if labels else {}
-        overlay = base
-        if clusters:
-            overlay = _agent_render_detection_overlay(
-                base,
-                clusters,
-                label_colors,
-                dot_radius=_AGENT_ACTIVE_OVERLAY_DOT_RADIUS,
-                label_prefixes=label_prefixes,
-            )
-    labels = list(_AGENT_ACTIVE_LABELMAP or [])
-    usage_rows = _agent_grid_usage_rows(
-        _AGENT_ACTIVE_GRID, _AGENT_GRID_TOOL_USAGE, _AGENT_GRID_TOOL_LAST
-    )
-    usage_text = _agent_grid_usage_text(usage_rows)
-    prompt_lines = [
-        "You are reviewing an annotated image.",
-        "Return JSON only: {\"missing_labels\": [...], \"missing_tiles\": [...], \"rationale\": \"...\"}.",
-        "Use labelmap classes only. Use grid cells like A1, B2.",
-        f"Labelmap: {', '.join(labels) if labels else 'none'}",
-    ]
-    if _AGENT_ACTIVE_OVERALL_CAPTION:
-        prompt_lines.append(f"Overall caption: {_AGENT_ACTIVE_OVERALL_CAPTION}")
-    if _AGENT_ACTIVE_WINDOWED_CAPTIONS:
-        sample_caps = _AGENT_ACTIVE_WINDOWED_CAPTIONS[:8]
-        cap_lines = []
-        for entry in sample_caps:
-            if isinstance(entry, dict):
-                name = entry.get("window") or "window"
-                cap = entry.get("caption") or ""
-                cap_lines.append(f"{name}: {cap}")
-        if cap_lines:
-            prompt_lines.append("Windowed captions: " + " | ".join(cap_lines))
-    if usage_text:
-        prompt_lines.append(f"Tool usage by grid: {usage_text}")
-    if notes:
-        prompt_lines.append(f"Notes: {notes}")
-    prompt = "\n".join(prompt_lines)
-    try:
-        raw, _, _ = _run_qwen_inference(
-            prompt,
-            overlay,
-            max_new_tokens=256,
-            system_prompt_override="Return JSON only.",
-        )
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(
-            status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=f"think_missed_failed:{exc}"
-        ) from exc
-    json_text = _extract_balanced_json_impl(raw, "{", "}") or ""
-    data: Dict[str, Any] = {}
-    if json_text:
-        try:
-            data = json.loads(json_text)
-        except Exception:
-            data = {}
-    missing_labels = data.get("missing_labels") if isinstance(data, dict) else None
-    missing_tiles = data.get("missing_tiles") if isinstance(data, dict) else None
-    rationale = data.get("rationale") if isinstance(data, dict) else None
-    return {
-        "missing_labels": missing_labels if isinstance(missing_labels, list) else [],
-        "missing_tiles": missing_tiles if isinstance(missing_tiles, list) else [],
-        "rationale": str(rationale or "").strip(),
-    }
-
-
-@_register_agent_tool("grid_label_counts")
-def _agent_tool_grid_label_counts(
-    image_base64: Optional[str] = None,
-    image_token: Optional[str] = None,
-    label: Optional[str] = None,
-) -> Dict[str, Any]:
-    del image_base64, image_token
-    if not _AGENT_ACTIVE_GRID:
-        raise HTTPException(status_code=HTTP_503_SERVICE_UNAVAILABLE, detail="grid_unavailable")
-    clusters = list(_AGENT_ACTIVE_CLUSTERS or [])
-    summary = _agent_grid_label_counts(
-        grid=_AGENT_ACTIVE_GRID,
-        clusters=clusters,
-        label=label,
-        labelmap=_AGENT_ACTIVE_LABELMAP or [],
-    )
-    agent_cells = []
-    for cell in summary:
-        if not isinstance(cell, dict):
-            continue
-        agent_cells.append(
-            {
-                "grid_cell": cell.get("grid_cell"),
-                "total": cell.get("total"),
-                "counts": cell.get("counts"),
-            }
-        )
-    return {
-        "label": _agent_fuzzy_align_label(label, _AGENT_ACTIVE_LABELMAP or []) if label else None,
-        "cells": summary,
-        "total_cells": len(summary),
-        "__agent_view__": {
-            "label": (
-                _agent_fuzzy_align_label(label, _AGENT_ACTIVE_LABELMAP or []) if label else None
-            ),
-            "cells": agent_cells,
-            "total_cells": len(summary),
-        },
-    }
-
-
-@_register_agent_tool("get_labelmap")
-def _agent_tool_get_labelmap(
-    dataset_id: Optional[str] = None,
-    classifier_id: Optional[str] = None,
-) -> Dict[str, Any]:
-    classes, glossary = _agent_load_labelmap_meta(dataset_id)
-    head: Optional[Dict[str, Any]] = None
-    if classifier_id:
-        classifier_path = _resolve_agent_clip_classifier_path_impl(
-            classifier_id,
-            allowed_root=UPLOAD_ROOT / "classifiers",
-            allowed_exts=CLASSIFIER_ALLOWED_EXTS,
-            path_is_within_root_fn=_path_is_within_root_impl,
-            http_exception_cls=HTTPException,
-        )
-        if classifier_path is not None:
-            head = _load_clip_head_from_classifier_impl(
-                classifier_path,
-                joblib_load_fn=_joblib_load,
-                http_exception_cls=HTTPException,
-                clip_head_background_indices_fn=_clip_head_background_indices,
-                resolve_head_normalize_embeddings_fn=_resolve_head_normalize_embeddings_impl,
-                infer_clip_model_fn=_infer_clip_model_from_embedding_dim_impl,
-                active_clip_model_name=clip_model_name,
-                default_clip_model=DEFAULT_CLIP_MODEL,
-                logger=logger,
-            )
-    else:
-        head = _active_classifier_head_for_inference()
-    background = _agent_background_classes_from_head(head)
-    return {
-        "classes": classes,
-        "background_classes": background,
-        "glossary": glossary,
-        "rules": {
-            "reject_background": True,
-            "require_labelmap": True,
-        },
-    }
-
-
-@_register_agent_tool("list_candidates")
-def _agent_tool_list_candidates(
-    image_base64: Optional[str] = None,
-    image_token: Optional[str] = None,
-    label: Optional[str] = None,
-    source: Optional[str] = None,
-    min_score: Optional[float] = None,
-    include_scoreless: Optional[bool] = True,
-    sort_by: Optional[str] = "score_desc",
-    max_items: Optional[int] = None,
-) -> Dict[str, Any]:
-    del image_base64, image_token
-    active = list(_AGENT_ACTIVE_CLUSTERS or _AGENT_ACTIVE_DETECTIONS or [])
-    if not active:
-        return {"candidates": [], "total": 0, "returned": 0, "filters": {}}
-    label_filter = str(label).strip() if label else None
-    aligned_label = _agent_fuzzy_align_label(label_filter, _AGENT_ACTIVE_LABELMAP or [])
-    if aligned_label:
-        label_filter = aligned_label
-    source_filter = str(source).strip() if source else None
-    source_terms = {term for term in (source_filter or "").split(",") if term.strip()}
-    source_terms = {term.strip().lower() for term in source_terms}
-    try:
-        min_score_val = float(min_score) if min_score is not None else None
-    except (TypeError, ValueError):
-        min_score_val = None
-    include_scoreless = True if include_scoreless is None else bool(include_scoreless)
-    sort_key = (sort_by or "score_desc").strip().lower()
-
-    def score_value(det: Dict[str, Any]) -> Optional[float]:
-        raw = det.get("score")
-        if raw is None:
-            return None
-        try:
-            return float(raw)
-        except (TypeError, ValueError):
-            return None
-
-    filtered: List[Dict[str, Any]] = []
-    for idx, det in enumerate(active):
-        if not isinstance(det, dict):
-            continue
-        det_label = str(det.get("label") or det.get("class_name") or "").strip()
-        if label_filter and det_label and det_label != label_filter:
-            continue
-        det_score = score_value(det)
-        if det_score is None:
-            if not include_scoreless:
-                continue
-        elif min_score_val is not None and det_score < min_score_val:
-            continue
-        if source_terms:
-            det_sources: Set[str] = set()
-            for key in ("source", "score_source"):
-                val = det.get(key)
-                if val:
-                    det_sources.add(str(val).strip().lower())
-            source_list = det.get("source_list")
-            if isinstance(source_list, (list, tuple)):
-                for item in source_list:
-                    if item:
-                        det_sources.add(str(item).strip().lower())
-            if not det_sources.intersection(source_terms):
-                continue
-        entry = {
-            "cluster_id": (
-                int(det.get("cluster_id")) if det.get("cluster_id") is not None else int(idx + 1)
-            ),
-            "handle": _agent_cluster_handle(det),
-            "label": det_label,
-            "class_id": det.get("class_id"),
-            "score": det.get("score"),
-            "score_source": det.get("score_source") or det.get("source") or "unknown",
-            "source": det.get("source"),
-            "source_list": det.get("source_list"),
-            "candidate_count": len(det.get("candidate_ids") or []),
-            "grid_cell": det.get("grid_cell"),
-            "classifier_best": det.get("classifier_best"),
-            "classifier_prob": det.get("classifier_prob"),
-            "classifier_accept": det.get("classifier_accept"),
-        }
-        filtered.append(entry)
-
-    if sort_key in {"score", "score_desc", "confidence"}:
-        filtered.sort(
-            key=lambda d: (score_value(d) if score_value(d) is not None else -1.0), reverse=True
-        )
-        sort_key = "score_desc"
-    elif sort_key in {"score_asc", "confidence_asc"}:
-        filtered.sort(key=lambda d: (score_value(d) if score_value(d) is not None else 1e9))
-        sort_key = "score_asc"
-    elif sort_key == "label":
-        filtered.sort(key=lambda d: str(d.get("label") or ""))
-    elif sort_key == "source":
-        filtered.sort(key=lambda d: str(d.get("source") or ""))
-    else:
-        sort_key = "none"
-    try:
-        max_items_val = int(max_items) if max_items is not None else 0
-    except (TypeError, ValueError):
-        max_items_val = 0
-    trimmed = filtered[:max_items_val] if max_items_val > 0 else filtered
-    agent_candidates = []
-    for item in trimmed:
-        if not isinstance(item, dict):
-            continue
-        agent_candidates.append(
-            {
-                "handle": item.get("handle"),
-                "label": item.get("label"),
-                "grid_cell": item.get("grid_cell"),
-                "score": item.get("score"),
-                "score_source": item.get("score_source"),
-                "source": item.get("source"),
-                "source_list": item.get("source_list"),
-                "verified": bool(item.get("classifier_accept")),
-            }
-        )
-    return {
-        "candidates": trimmed,
-        "total": len(filtered),
-        "returned": len(trimmed),
-        "filters": {
-            "label": label_filter,
-            "source": source_filter,
-            "min_score": min_score_val,
-            "include_scoreless": include_scoreless,
-            "sort_by": sort_key,
-            "max_items": max_items_val,
-        },
-        "__agent_view__": {
-            "candidates": agent_candidates,
-            "total": len(filtered),
-            "returned": len(trimmed),
-            "filters": {
-                "label": label_filter,
-                "source": source_filter,
-                "min_score": min_score_val,
-                "include_scoreless": include_scoreless,
-                "sort_by": sort_key,
-                "max_items": max_items_val,
-            },
-        },
-    }
-
-
-@_register_agent_tool("submit_annotations")
 def _agent_tool_submit_annotations(
     image_base64: Optional[str] = None,
     image_token: Optional[str] = None,
@@ -15271,315 +13150,6 @@ def _agent_apply_edr_package_runtime(
     return model_copy_update(payload, updates), runtime
 
 
-@_register_agent_tool("log_observation")
-def _agent_tool_log_observation(
-    text: Optional[str] = None,
-    bbox_2d: Optional[Sequence[float]] = None,
-    window_bbox_2d: Optional[Sequence[float]] = None,
-    grid_cell: Optional[str] = None,
-    label_hint: Optional[str] = None,
-) -> Dict[str, Any]:
-    cleaned = _agent_clean_observation_text(text, max_len=160)
-    if not cleaned:
-        return {"ok": False, "error": "observation_missing"}
-    payload: Dict[str, Any] = {
-        "ok": True,
-        "observation": cleaned,
-    }
-    if label_hint:
-        payload["label_hint"] = str(label_hint)
-    if grid_cell:
-        payload["grid_cell"] = str(grid_cell)
-    _ = bbox_2d
-    _ = window_bbox_2d
-    return payload
-
-
-@_register_agent_tool("log_status")
-def _agent_tool_log_status(text: Optional[str] = None) -> Dict[str, Any]:
-    cleaned = _agent_clean_observation_text(text, max_len=160)
-    if not cleaned:
-        return {"ok": False, "error": "status_missing"}
-    return {"ok": True, "status": cleaned}
-
-
-def _agent_tool_specs_text(grid_enabled: bool = False) -> str:
-    tool_names = [
-        "get_tile_context",
-        "get_tile_context_chunk",
-        "get_global_context",
-        "get_global_context_chunk",
-        "view_cell_raw",
-        "view_cell_overlay",
-        "view_full_overlay",
-        "list_candidates",
-        "grid_label_counts",
-        "look_and_inspect",
-        "zoom_and_detect",
-        "sam3_text",
-        "sam3_similarity",
-        "qwen_infer",
-        "classify_crop",
-        "image_zoom_in_tool",
-        "think_missed_objects",
-        "submit_annotations",
-        "log_observation",
-        "log_status",
-    ]
-    tools = _agent_tool_specs_facade(grid_enabled=bool(grid_enabled), tool_names=tool_names)
-    return json.dumps(tools, ensure_ascii=False, indent=2)
-
-
-def _agent_tool_specs(grid_enabled: bool = False) -> List[Dict[str, Any]]:
-    """Return the tool specs as a list for Hermes-style tool templates."""
-    try:
-        return json.loads(_agent_tool_specs_text(grid_enabled=grid_enabled))
-    except Exception:
-        return []
-
-
-def _agent_tool_specs_facade(
-    *,
-    grid_enabled: bool,
-    tool_names: Sequence[str],
-) -> List[Dict[str, Any]]:
-    grid_cell = {
-        "type": "string",
-        "description": "Grid cell reference (e.g., C2). Columns are letters, rows are numbers; top-left is A1.",
-    }
-    required_grid = ["grid_cell"] if grid_enabled else []
-    handle_list = {
-        "type": "array",
-        "description": "Handles returned by list_candidates/get_tile_context (e.g., LV12).",
-        "items": {"type": "string"},
-    }
-    handle = {
-        "type": "string",
-        "description": "Handle returned by list_candidates/get_tile_context (e.g., LV12).",
-    }
-    label = {"type": "string", "description": "Canonical labelmap class."}
-    prompt = {"type": "string", "description": "Single-term prompt/synonym for SAM3."}
-    intent = {"type": "string", "description": "Short note on what you are searching for."}
-    tool_map = {
-        "get_tile_context": {
-            "name": "get_tile_context",
-            "description": "Return tile context (cluster handles, counts, captions, tool usage).",
-            "parameters": {
-                "type": "object",
-                "properties": {"grid_cell": grid_cell},
-                "required": required_grid,
-            },
-        },
-        "get_tile_context_chunk": {
-            "name": "get_tile_context_chunk",
-            "description": "Fetch a chunk of a large tile context payload by handle + chunk_index.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "context_handle": {"type": "string"},
-                    "chunk_index": {"type": "number"},
-                },
-                "required": ["context_handle", "chunk_index"],
-            },
-        },
-        "get_global_context": {
-            "name": "get_global_context",
-            "description": "Return global context (tile summaries, counts, captions).",
-            "parameters": {"type": "object", "properties": {}, "required": []},
-        },
-        "get_global_context_chunk": {
-            "name": "get_global_context_chunk",
-            "description": "Fetch a chunk of a large global context payload by handle + chunk_index.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "context_handle": {"type": "string"},
-                    "chunk_index": {"type": "number"},
-                },
-                "required": ["context_handle", "chunk_index"],
-            },
-        },
-        "view_cell_raw": {
-            "name": "view_cell_raw",
-            "description": "Return the raw image crop for a grid cell (no detection dots).",
-            "parameters": {
-                "type": "object",
-                "properties": {"grid_cell": grid_cell},
-                "required": required_grid,
-            },
-        },
-        "view_cell_overlay": {
-            "name": "view_cell_overlay",
-            "description": "Return the overlay crop for a grid cell (colored dots + handles).",
-            "parameters": {
-                "type": "object",
-                "properties": {"grid_cell": grid_cell},
-                "required": required_grid,
-            },
-        },
-        "view_full_overlay": {
-            "name": "view_full_overlay",
-            "description": "Return the full image with grid + detection overlay and tool usage summary.",
-            "parameters": {"type": "object", "properties": {}, "required": []},
-        },
-        "list_candidates": {
-            "name": "list_candidates",
-            "description": "List current cluster candidates (handles, labels, scores, grid cells).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "label": {"type": "string"},
-                    "min_score": {"type": "number"},
-                    "include_scoreless": {"type": "boolean"},
-                    "sort_by": {
-                        "type": "string",
-                        "enum": ["score_desc", "score_asc", "label", "source", "none"],
-                    },
-                    "max_items": {"type": "number"},
-                },
-                "required": [],
-            },
-        },
-        "grid_label_counts": {
-            "name": "grid_label_counts",
-            "description": "Return per-grid-cell counts (no IDs).",
-            "parameters": {
-                "type": "object",
-                "properties": {"label": {"type": "string"}},
-                "required": [],
-            },
-        },
-        "look_and_inspect": {
-            "name": "look_and_inspect",
-            "description": "Inspect a grid cell visually and propose candidate objects.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "grid_cell": grid_cell,
-                    "intent": intent,
-                    "max_objects": {"type": "number"},
-                },
-                "required": required_grid,
-            },
-        },
-        "zoom_and_detect": {
-            "name": "zoom_and_detect",
-            "description": "Run detector on a grid cell (zoomed crop).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "grid_cell": grid_cell,
-                    "intent": intent,
-                    "confirm_label": label,
-                    "confirm_topk": {"type": "number"},
-                },
-                "required": required_grid,
-            },
-        },
-        "sam3_text": {
-            "name": "sam3_text",
-            "description": "Run SAM3 text prompt for a single term; assign canonical label.",
-            "parameters": {
-                "type": "object",
-                "properties": {"grid_cell": grid_cell, "label": label, "prompt": prompt},
-                "required": (required_grid + ["label"]) if required_grid else ["label"],
-            },
-        },
-        "sam3_similarity": {
-            "name": "sam3_similarity",
-            "description": "Run SAM3 similarity from exemplar handles; assign canonical label.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "grid_cell": grid_cell,
-                    "label": label,
-                    "exemplar_handles": handle_list,
-                },
-                "required": (
-                    (required_grid + ["label", "exemplar_handles"])
-                    if required_grid
-                    else ["label", "exemplar_handles"]
-                ),
-            },
-        },
-        "qwen_infer": {
-            "name": "qwen_infer",
-            "description": "Ask Qwen-VL to propose new boxes for a list of labels.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "grid_cell": grid_cell,
-                    "items": {"type": "array", "items": {"type": "string"}},
-                    "prompt_type": {"type": "string", "enum": ["bbox", "point"]},
-                    "intent": intent,
-                },
-                "required": required_grid,
-            },
-        },
-        "classify_crop": {
-            "name": "classify_crop",
-            "description": "Classify a cluster crop to verify its label.",
-            "parameters": {
-                "type": "object",
-                "properties": {"handle": handle, "label_hint": label, "topk": {"type": "number"}},
-                "required": ["handle"],
-            },
-        },
-        "image_zoom_in_tool": {
-            "name": "image_zoom_in_tool",
-            "description": "Return a zoomed image for a grid cell or handle.",
-            "parameters": {
-                "type": "object",
-                "properties": {"grid_cell": grid_cell, "handle": handle, "intent": intent},
-                "required": [],
-            },
-        },
-        "think_missed_objects": {
-            "name": "think_missed_objects",
-            "description": "Analyze overlay + captions to suggest missing labels/tiles.",
-            "parameters": {
-                "type": "object",
-                "properties": {"notes": {"type": "string"}},
-                "required": [],
-            },
-        },
-        "submit_annotations": {
-            "name": "submit_annotations",
-            "description": "Submit final annotations using handles or include_all.",
-            "parameters": {
-                "type": "object",
-                "properties": {"handles": handle_list, "include_all": {"type": "boolean"}},
-                "required": [],
-            },
-        },
-        "log_observation": {
-            "name": "log_observation",
-            "description": "Log a single-line observation about what you see (max 160 chars).",
-            "parameters": {
-                "type": "object",
-                "properties": {"text": {"type": "string"}},
-                "required": ["text"],
-            },
-        },
-        "log_status": {
-            "name": "log_status",
-            "description": "Log a short status update (max 160 chars).",
-            "parameters": {
-                "type": "object",
-                "properties": {"text": {"type": "string"}},
-                "required": ["text"],
-            },
-        },
-    }
-    specs: List[Dict[str, Any]] = []
-    for name in tool_names:
-        spec = tool_map.get(name)
-        if not spec:
-            continue
-        specs.append({"type": "function", "function": spec})
-    return specs
-
-
 def _agent_full_trace_write(record: Dict[str, Any]) -> None:
     if _AGENT_TRACE_FULL_WRITER is None:
         return
@@ -15587,13 +13157,6 @@ def _agent_full_trace_write(record: Dict[str, Any]) -> None:
         _AGENT_TRACE_FULL_WRITER(_agent_trace_full_jsonable(record))
     except Exception:
         return
-
-
-_agent_readable_write = lambda line: _agent_readable_write_impl(  # noqa: E731
-    line,
-    writer=_AGENT_TRACE_READABLE_WRITER,
-    to_console=PREPASS_READABLE_TO_CONSOLE,
-)
 
 
 (
@@ -15908,16 +13471,13 @@ def _run_prepass_annotation_qwen(
         if PREPASS_READABLE_TO_CONSOLE:
             logging.getLogger("prepass.readable").info(line)
 
-    global _AGENT_ACTIVE_IMAGE_TOKEN, _AGENT_ACTIVE_IMAGE_BASE64, _AGENT_ACTIVE_DATASET_ID
-    global _AGENT_ACTIVE_LABELMAP, _AGENT_ACTIVE_GLOSSARY, _AGENT_ACTIVE_INSPECTED_WINDOWS
-    global _AGENT_ACTIVE_CLASSIFIER_ID, _AGENT_ACTIVE_TIGHTEN_FP
+    global _AGENT_ACTIVE_LABELMAP, _AGENT_ACTIVE_TIGHTEN_FP
     global _AGENT_ACTIVE_DETECTOR_CONF, _AGENT_ACTIVE_SAM3_SCORE_THR, _AGENT_ACTIVE_SAM3_MASK_THR
     global _AGENT_ACTIVE_CLASSIFIER_MIN_PROB, _AGENT_ACTIVE_CLASSIFIER_MARGIN
     global _AGENT_ACTIVE_CLASSIFIER_BG_MARGIN, _AGENT_ACTIVE_SCORELESS_IOU
-    global _AGENT_ACTIVE_DETECTIONS, _AGENT_ACTIVE_CLUSTERS, _AGENT_ACTIVE_GRID
-    global _AGENT_ACTIVE_GRID_IMAGE, _AGENT_ACTIVE_OVERLAY_IMAGE
+    global _AGENT_ACTIVE_CLUSTERS, _AGENT_ACTIVE_GRID
     global _AGENT_LAST_SUBMIT_DETECTIONS, _AGENT_PENDING_CLASSIFY_IDS
-    global _AGENT_TRACE_FULL_WRITER, _AGENT_TRACE_READABLE_WRITER, _AGENT_PREPASS_COMPLETE
+    global _AGENT_TRACE_FULL_WRITER
 
     def _agent_unit_float(value: Optional[float], fallback: Optional[float]) -> Optional[float]:
         if value is None:
@@ -15957,13 +13517,7 @@ def _run_prepass_annotation_qwen(
         PREPASS_TIGHT_DEFAULT_SCORELESS_IOU if tighten_fp else 0.0,
     )
 
-    _AGENT_ACTIVE_IMAGE_TOKEN = token
-    _AGENT_ACTIVE_IMAGE_BASE64 = payload.image_base64
-    _AGENT_ACTIVE_DATASET_ID = payload.dataset_id
     _AGENT_TRACE_FULL_WRITER = _trace_write_full if full_trace_path or latest_full_path else None
-    _AGENT_TRACE_READABLE_WRITER = (
-        _trace_write_readable if readable_trace_path or latest_readable_path else None
-    )
     _AGENT_ACTIVE_TIGHTEN_FP = tighten_fp
     _AGENT_ACTIVE_DETECTOR_CONF = detector_conf
     _AGENT_ACTIVE_SAM3_SCORE_THR = sam3_score_thr
@@ -15992,13 +13546,10 @@ def _run_prepass_annotation_qwen(
     if payload.labelmap_glossary is not None:
         glossary = _normalize_labelmap_glossary(payload.labelmap_glossary)
     _AGENT_ACTIVE_LABELMAP = labelmap
-    _AGENT_ACTIVE_GLOSSARY = glossary
-    _AGENT_ACTIVE_INSPECTED_WINDOWS = set()
     _agent_reset_registries()
     classifier_id_for_run = payload.classifier_id
     if not classifier_id_for_run and not isinstance(_active_classifier_head_for_inference(), dict):
         classifier_id_for_run = _agent_default_classifier_for_dataset(payload.dataset_id)
-    _AGENT_ACTIVE_CLASSIFIER_ID = classifier_id_for_run
     head: Optional[Dict[str, Any]] = None
     if classifier_id_for_run:
         classifier_path = _resolve_agent_clip_classifier_path_impl(
@@ -16155,7 +13706,7 @@ def _run_prepass_annotation_qwen(
         )
     _append_trace("merge", "deep_prepass_complete", counts={"detections": len(deep_detections)})
 
-    caption_text, caption_entries = _agent_run_deep_prepass_caption(
+    _agent_run_deep_prepass_caption(
         payload,
         pil_img=pil_img,
         image_token=token,
@@ -16167,8 +13718,6 @@ def _run_prepass_annotation_qwen(
         trace_full_writer=_trace_write_full,
         trace_readable=_trace_write_readable,
     )
-    _AGENT_ACTIVE_OVERALL_CAPTION = caption_text
-    _AGENT_ACTIVE_WINDOWED_CAPTIONS = caption_entries
 
     source_summary = _agent_format_source_counts(_agent_source_counts(deep_detections))
     _trace_write(
@@ -16201,9 +13750,7 @@ def _run_prepass_annotation_qwen(
         )
         detections = list(_AGENT_ACTIVE_CLUSTERS or [])
     _agent_set_active_clusters(detections)
-    _AGENT_PREPASS_COMPLETE = True
 
-    overlay_image: Optional[Image.Image] = None
     overlay_radius: Optional[int] = None
     use_overlay = bool(
         payload.use_detection_overlay if payload.use_detection_overlay is not None else True
@@ -16213,21 +13760,11 @@ def _run_prepass_annotation_qwen(
             overlay_radius = max(1, int(payload.overlay_dot_radius))
         except (TypeError, ValueError):
             overlay_radius = None
-    grid_image = _agent_render_grid_overlay(pil_img, grid_spec) if grid_spec else pil_img
-    _AGENT_ACTIVE_GRID_IMAGE = grid_image
     if use_overlay and labelmap:
         label_colors = _agent_current_label_colors(labelmap)
         label_prefixes = _agent_current_label_prefixes(labelmap)
-        overlay_image = _agent_render_detection_overlay(
-            grid_image,
-            detections,
-            label_colors,
-            dot_radius=overlay_radius,
-            label_prefixes=label_prefixes,
-        )
         _AGENT_ACTIVE_LABEL_COLORS = label_colors
         _AGENT_ACTIVE_LABEL_PREFIXES = label_prefixes
-        _AGENT_ACTIVE_OVERLAY_DOT_RADIUS = overlay_radius
         _trace_write(
             {
                 "type": "overlay",
@@ -16253,7 +13790,6 @@ def _run_prepass_annotation_qwen(
             f"radius={overlay_radius if overlay_radius is not None else 'auto'}"
         )
     else:
-        overlay_image = grid_image
         _trace_write(
             {
                 "type": "overlay",
@@ -16276,9 +13812,6 @@ def _run_prepass_annotation_qwen(
     if labelmap:
         _AGENT_ACTIVE_LABEL_COLORS = _agent_current_label_colors(labelmap)
         _AGENT_ACTIVE_LABEL_PREFIXES = _agent_current_label_prefixes(labelmap)
-    _AGENT_ACTIVE_OVERLAY_DOT_RADIUS = overlay_radius
-    _AGENT_ACTIVE_OVERLAY_IMAGE = overlay_image
-    _AGENT_ACTIVE_DETECTIONS = deep_detections
 
     if not payload.prepass_only:
         warnings.append("prepass_only_enforced")
@@ -16322,7 +13855,6 @@ def _run_prepass_annotation_qwen(
         _trace_write_readable(line)
     _trace_write_readable(_agent_readable_banner("END IMAGE", fill="="))
     _AGENT_TRACE_FULL_WRITER = None
-    _AGENT_TRACE_READABLE_WRITER = None
     return QwenPrepassResponse(
         detections=final_detections,
         trace=trace,
@@ -105521,13 +103053,6 @@ def _refine_steps_prompt_subset_seed_stage(
                 if len(refined) >= max_steps:
                     break
     return refined[:max_steps], info
-
-
-def _agent_compact_tool_response(result: AgentToolResult) -> Dict[str, Any]:
-    payload = {"tool": result.name, "result": result.result}
-    if result.error:
-        payload["error"] = result.error
-    return payload
 
 
 def _parse_tool_call_json(raw_text: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:

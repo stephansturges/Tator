@@ -1,8 +1,6 @@
 import json
 
 from localinferenceapi import (
-    AgentToolResult,
-    _agent_compact_tool_response,
     _parse_tool_call_json,
     _resolve_agent_bbox_xyxy,
     _window_local_bbox_2d_to_full_xyxy,
@@ -33,10 +31,3 @@ def test_parse_tool_call_with_thought_action():
     parsed, err = _parse_tool_call_json(raw)
     assert err is None
     assert parsed == payload
-
-
-def test_tool_response_includes_error():
-    result = AgentToolResult(name="run_detector", result={"detections": []}, error="tool_failed:test")
-    compact = _agent_compact_tool_response(result)
-    assert compact["error"] == "tool_failed:test"
-    assert "result" in compact

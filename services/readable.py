@@ -87,19 +87,6 @@ def _agent_detection_summary_lines(
     return lines
 
 
-def _agent_clean_observation_text(text: Optional[str], max_len: int = 160) -> str:
-    if not text:
-        return ""
-    cleaned = " ".join(str(text).replace("\n", " ").replace("\t", " ").split())
-    for prefix in ("observation:", "observations:", "note:", "notes:"):
-        if cleaned.lower().startswith(prefix):
-            cleaned = cleaned[len(prefix):].strip()
-            break
-    if len(cleaned) > max_len:
-        cleaned = cleaned[: max_len - 3].rstrip() + "..."
-    return cleaned
-
-
 def _agent_readable_format_bbox(bbox: Any) -> str:
     if not isinstance(bbox, (list, tuple)) or len(bbox) < 4:
         return ""

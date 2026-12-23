@@ -53,7 +53,6 @@ huggingface-hub>=1.5,<2.0
 qwen-vl-utils>=0.0.8
 safetensors>=0.4,<0.5
 pynndescent>=0.5.12,<0.6
-qwen-agent>=0.0.31,<1.0
 sentencepiece>=0.1.99,<0.2
 compressed-tensors>=0.12,<1.0
 gptqmodel>=4.0,<8.0

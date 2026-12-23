@@ -5924,7 +5924,6 @@ def test_class_split_explorer_panel_contract():
 
     assert '.tab-panel[data-tab-panel="class-split"]' in css
     assert ".class-split-workspace" in css
-    assert "grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));" in css
     assert ".class-split-field--projection" in css
     assert ".class-split-panel--workspace .class-split-results" in css
     assert ".class-split-graph-footer" in css

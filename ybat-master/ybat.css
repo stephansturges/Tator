@@ -99,14 +99,6 @@ body {
     font-weight: 600;
 }
 
-.task-queue__type {
-    text-transform: uppercase;
-    font-size: 10px;
-    letter-spacing: 0.04em;
-    color: var(--t-muted);
-    margin-right: 8px;
-}
-
 .task-queue__label {
     flex: 1;
     text-align: right;
@@ -693,10 +685,6 @@ hr {
     right: 0;
 }
 
-.column_wrap {
-    position: relative;
-}
-
 .left {
     width: calc(24% - 10px);
     position: absolute;
@@ -977,13 +965,6 @@ body.annotation-focus-mode .class-scroll-indicator {
 
 #description li::before {
     content: "• ";
-}
-
-.shortcut-key-list {
-    display: inline-flex;
-    flex-wrap: wrap;
-    gap: 3px;
-    vertical-align: baseline;
 }
 
 .shortcut-key {
@@ -2654,13 +2635,6 @@ body.annotation-focus-mode .class-scroll-indicator {
     color: var(--t-muted);
 }
 
-.qwen-agent-trace__phase {
-    font-weight: 600;
-    text-transform: uppercase;
-    font-size: 11px;
-    color: var(--t-muted);
-}
-
 .qwen-agent-trace__summary {
     flex: 1;
     color: var(--t-text);
@@ -2944,10 +2918,6 @@ body.annotation-focus-mode .class-scroll-indicator {
     border-color: var(--t-ok);
 }
 
-.sam3-text-panel--disabled {
-    opacity: 0.6;
-}
-
 .sam3-text-panel__header {
     display: flex;
     align-items: center;
@@ -3187,17 +3157,6 @@ body.annotation-focus-mode .class-scroll-indicator {
     gap: 10px;
 }
 
-.class-split-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px 12px;
-}
-
-.class-split-panel--workspace .class-split-grid {
-    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-    align-items: end;
-}
-
 .class-split-field {
     display: flex;
     flex-direction: column;
@@ -3205,66 +3164,8 @@ body.annotation-focus-mode .class-scroll-indicator {
     min-width: 0;
 }
 
-.class-split-field--wide {
-    grid-column: 1 / -1;
-}
-
 .class-split-field--projection {
     min-width: 0;
-}
-
-.class-split-projection-hint {
-    margin-top: 4px;
-    font-size: 12px;
-    line-height: 1.35;
-    color: var(--t-muted);
-}
-
-.class-split-projection-hint.is-recommended {
-    color: var(--t-ok);
-}
-
-.class-split-projection-hint.is-warning {
-    color: var(--t-amber);
-}
-
-.class-split-projection-guide {
-    grid-column: 1 / -1;
-    border: 1px solid rgba(148, 163, 184, 0.35);
-    border-radius: 2px;
-    padding: 8px 10px;
-    background: var(--t-bg1);
-}
-
-.class-split-projection-guide summary {
-    cursor: pointer;
-    font-size: 12px;
-    font-weight: 700;
-    color: var(--t-text);
-}
-
-.class-split-projection-guide__grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 8px;
-    margin-top: 8px;
-}
-
-.class-split-projection-guide__grid > div {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    min-width: 0;
-}
-
-.class-split-projection-guide__grid strong {
-    color: var(--t-hi);
-}
-
-.class-split-projection-guide__grid span {
-    color: var(--t-muted);
-    font-size: 12px;
-    line-height: 1.35;
 }
 
 .class-split-field label,
@@ -3279,23 +3180,6 @@ body.annotation-focus-mode .class-scroll-indicator {
     width: 100%;
     min-width: 0;
     box-sizing: border-box;
-}
-
-.class-split-advanced {
-    border: 1px solid rgba(148, 163, 184, 0.45);
-    border-radius: 2px;
-    padding: 8px 10px;
-}
-
-.class-split-advanced summary {
-    cursor: pointer;
-    font-size: 12px;
-    font-weight: 700;
-    color: var(--t-muted);
-}
-
-.class-split-advanced .class-split-grid {
-    margin-top: 10px;
 }
 
 .class-split-radio {
@@ -3500,10 +3384,6 @@ body.annotation-focus-mode .class-scroll-indicator {
     align-items: center;
     gap: 5px;
     white-space: nowrap;
-}
-
-.class-split-toggle--disabled {
-    opacity: 0.58;
 }
 
 .class-split-bulk-panel {
@@ -5448,11 +5328,6 @@ body.annotation-focus-mode .class-scroll-indicator {
     grid-column: 1 / -1;
 }
 
-.data-ingestion-field--checkbox {
-    justify-content: center;
-    min-height: 42px;
-}
-
 .data-ingestion-field label {
     font-size: 12px;
     font-weight: 600;
@@ -5737,10 +5612,6 @@ body.annotation-focus-mode .class-scroll-indicator {
         grid-template-columns: 1fr;
     }
 
-    .class-split-panel--workspace .class-split-grid {
-        grid-template-columns: repeat(2, minmax(160px, 1fr));
-    }
-
     .class-split-panel--workspace .class-split-results {
         grid-template-columns: 1fr;
         grid-template-areas:
@@ -5779,7 +5650,6 @@ body.annotation-focus-mode .class-scroll-indicator {
 @media (max-width: 760px) {
     .sam3-text-grid,
     .sam3-text-cascade__step-grid,
-    .class-split-grid,
     .data-ingestion-grid,
     .class-split-review {
         grid-template-columns: 1fr;
@@ -6462,7 +6332,6 @@ details.training-card > summary::marker {
 .training-field label,
 .training-field-double label,
 .training-advanced-grid label,
-.training-active-block label,
 .training-grid label {
     font-size: 13px;
     font-weight: 600;
@@ -6602,10 +6471,6 @@ details.training-card > summary::marker {
     margin: 0;
 }
 
-.training-field--inline-tight label {
-    flex: 0 0 auto;
-}
-
 .training-field--inline input[type="checkbox"] {
     margin: 0;
 }
@@ -6718,13 +6583,6 @@ html.theme-dark .class-split-refinement-quality-banner__technical > summary,
 html.theme-pipboy .class-split-refinement-quality-banner__message,
 html.theme-pipboy .class-split-refinement-quality-banner__technical > summary {
     color: #fef3c7;
-}
-
-.qwen-dataset-modes {
-    display: flex;
-    gap: 14px;
-    margin-bottom: 6px;
-    flex-wrap: wrap;
 }
 
 .qwen-dataset-cache-controls {
@@ -6846,13 +6704,6 @@ html.theme-pipboy .class-split-refinement-quality-banner__technical > summary {
 }
 
 .training-progress-fill {
-    width: 0;
-    height: 100%;
-    background: linear-gradient(90deg, var(--t-accent) 0%, var(--t-accent) 100%);
-    transition: width 0.25s ease;
-}
-
-.training-progress__fill {
     width: 0;
     height: 100%;
     background: linear-gradient(90deg, var(--t-accent) 0%, var(--t-accent) 100%);
@@ -7621,12 +7472,6 @@ html.theme-pipboy .class-split-refinement-quality-banner__technical > summary {
     color: var(--t-ok);
 }
 
-.prompt-model-row {
-    display: flex;
-    gap: 10px;
-    align-items: center;
-}
-
 html.theme-dark {
     color-scheme: dark;
 }
@@ -7895,7 +7740,6 @@ html.theme-dark .class-split-field label,
 html.theme-dark .data-ingestion-field label,
 html.theme-dark .class-split-toolbar label,
 html.theme-dark .class-split-graph-status,
-html.theme-dark .class-split-advanced summary,
 html.theme-dark .class-split-qwen-mechanism > summary,
 html.theme-dark .class-split-dataset-analysis > summary,
 html.theme-dark .class-split-review-section > strong,
@@ -8531,7 +8375,6 @@ html.theme-dark .qwen-status-label,
 html.theme-dark .qwen-caption-status,
 html.theme-dark .qwen-caption-options,
 html.theme-dark .qwen-agent-trace__title,
-html.theme-dark .qwen-agent-trace__phase,
 html.theme-dark .qwen-agent-trace__summary,
 html.theme-dark .sam3-text-status,
 html.theme-dark .sam3-text-hint,
@@ -8547,7 +8390,6 @@ html.theme-dark .qwen-model-details__body,
 html.theme-dark .training-field label,
 html.theme-dark .training-field-double label,
 html.theme-dark .training-advanced-grid label,
-html.theme-dark .training-active-block label,
 html.theme-dark .training-grid label,
 html.theme-dark .training-epoch-detail,
 html.theme-dark .chart-smoothing,
@@ -9129,7 +8971,6 @@ html.theme-pipboy .class-split-field label,
 html.theme-pipboy .data-ingestion-field label,
 html.theme-pipboy .class-split-toolbar label,
 html.theme-pipboy .class-split-graph-status,
-html.theme-pipboy .class-split-advanced summary,
 html.theme-pipboy .class-split-qwen-mechanism > summary,
 html.theme-pipboy .class-split-dataset-analysis > summary,
 html.theme-pipboy .class-split-review-section > strong,
@@ -9566,7 +9407,6 @@ html.theme-pipboy .qwen-status-label,
 html.theme-pipboy .qwen-caption-status,
 html.theme-pipboy .qwen-caption-options,
 html.theme-pipboy .qwen-agent-trace__title,
-html.theme-pipboy .qwen-agent-trace__phase,
 html.theme-pipboy .qwen-agent-trace__summary,
 html.theme-pipboy .sam3-text-status,
 html.theme-pipboy .sam3-text-hint,
@@ -9582,7 +9422,6 @@ html.theme-pipboy .qwen-model-details__body,
 html.theme-pipboy .training-field label,
 html.theme-pipboy .training-field-double label,
 html.theme-pipboy .training-advanced-grid label,
-html.theme-pipboy .training-active-block label,
 html.theme-pipboy .training-grid label,
 html.theme-pipboy .shortcut-settings-row__label span,
 html.theme-pipboy .shortcut-key--empty,
@@ -9742,7 +9581,6 @@ html.theme-pipboy .metric-chart-bar.empty {
 }
 
 html.theme-pipboy .training-progress-fill,
-html.theme-pipboy .training-progress__fill,
 html.theme-pipboy .qwen-calibration-progress__fill,
 html.theme-pipboy .metric-bar-fill.precision,
 html.theme-pipboy .metric-bar-fill.recall,

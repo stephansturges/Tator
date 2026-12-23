@@ -461,6 +461,10 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         failed = sorted({owner["error"] for owner in workers.get("owners", ()) if owner.get("error")})
         if workers.get("phase") == "failed":
             checks["assist"] = {"state": "warning", "detail": "The assistance tools stopped. An administrator needs to restart the server."}
+        elif workers.get("phase") in {"pausing", "draining", "unloading", "heavy", "restoring"}:
+            # The job's own processes hold the GPU here, not another program.
+            checks["assist"] = {"state": "warning", "detail": "A server job started by an administrator is using the GPU. "
+                                "Assisted tools are paused and resume when it ends; saving still works."}
         elif gpu and gpu["state"] == "starved":
             checks["assist"] = {"state": "warning", "detail": (
                 f"Another program is using the GPU: {gpu['available_mib'] / 1024:.1f} GB of {gpu['total_mib'] / 1024:.0f} GB is left "

@@ -370,7 +370,8 @@ Anyone gets ``{"status": "ok" | "degraded" | "unavailable", "mode": "hosted"}``
 (HTTP 503 when the database cannot be read). Any signed-in user also gets
 ``checks``: ``database``, ``disk``, ``memory`` (warning below 1 GB of free
 RAM) and ``assist``, each ``ok`` or ``warning`` with a plain-language
-``detail``. ``assist`` warns when the model workers' last attempt failed, or
+``detail``. ``assist`` warns when the model workers' last attempt failed, while
+a server job uses the GPU (assisted tools are paused until it ends), or
 when other programs leave less than ``TATOR_HOSTED_GPU_MIN_FREE_MB`` (default
 6144) free on every GPU the service can see; its own workers count as free.
 GPU memory is read with ``nvidia-smi`` every 15 seconds at most, and a host

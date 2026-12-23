@@ -16368,7 +16368,7 @@ function validateClipDeviceOverride({ showMessage = false } = {}) {
         return { value: "", error: null };
     }
     const lowered = value.toLowerCase();
-    if (lowered === "cpu" || lowered === "cuda") {
+    if (lowered === "cpu" || lowered === "cuda" || lowered === "mps") {
         if (trainingElements.deviceOverrideInput) {
             trainingElements.deviceOverrideInput.value = lowered;
         }
@@ -16376,10 +16376,10 @@ function validateClipDeviceOverride({ showMessage = false } = {}) {
         return { value: lowered, error: null };
     }
     let numeric = null;
-    const cudaMatch = lowered.match(/^cuda:(\\d+)$/);
+    const cudaMatch = lowered.match(/^cuda:(\d+)$/);
     if (cudaMatch) {
         numeric = Number(cudaMatch[1]);
-    } else if (/^\\d+$/.test(lowered)) {
+    } else if (/^\d+$/.test(lowered)) {
         numeric = Number(lowered);
     }
     if (numeric !== null && Number.isFinite(numeric)) {
@@ -16399,7 +16399,7 @@ function validateClipDeviceOverride({ showMessage = false } = {}) {
         updateTrainingDeviceHelp();
         return { value: normalized, error: null };
     }
-    const msg = "Device override must be cpu, cuda, or cuda:N (e.g., cuda:0).";
+    const msg = "Device override must be cpu, cuda, cuda:N (e.g., cuda:0) or mps.";
     updateTrainingDeviceHelp(msg);
     if (showMessage) {
         setTrainingMessage(msg, "error");
@@ -23299,7 +23299,7 @@ async function cancelRfDetrTrainingJobRequest() {
                     return;
                 }
                 const url = `${API_ROOT}/clip/classifiers/download_zip?rel_path=${encodeURIComponent(entry.rel_path)}`;
-                const baseName = entry.filename ? entry.filename.replace(/\\.pkl$/i, "") : "clip_head";
+                const baseName = entry.filename ? entry.filename.replace(/\.pkl$/i, "") : "clip_head";
                 downloadClipAsset(url, `${baseName}_clip_head.zip`);
             });
         }
@@ -23828,7 +23828,7 @@ async function cancelRfDetrTrainingJobRequest() {
                     return;
                 }
                 const url = `${API_ROOT}/clip/classifiers/download_zip?rel_path=${encodeURIComponent(entry.rel_path)}`;
-                const baseName = entry.filename ? entry.filename.replace(/\\.pkl$/i, "") : "clip_head";
+                const baseName = entry.filename ? entry.filename.replace(/\.pkl$/i, "") : "clip_head";
                 downloadClipAsset(url, `${baseName}_clip_head.zip`);
             });
         }
@@ -49975,7 +49975,7 @@ async function cancelRfDetrTrainingJobRequest() {
 	        const classesRaw = agentElements.classesInput?.value || "";
 		        const classes =
 		            classesRaw
-		                .split(/[,\\s]+/)
+		                .split(/[,\s]+/)
 	                .map((p) => parseInt(p.trim(), 10))
 	                .filter((v) => Number.isInteger(v)) || [];
 		        let extraPromptsByClass = null;

@@ -69570,7 +69570,16 @@ def _class_analysis_job_state_artifact_binding(
         refinement_rows = result.get("refinement_candidates")
         expected_rough_candidate_count: Optional[int] = None
         expected_rough_point_ids: Optional[Set[str]] = None
-        if str(refinement.get("status") or "").strip() != "disabled":
+        # The runner moves the candidate queues into session.sqlite3 before it
+        # binds the result, so there are no inline rows left to rank-check.
+        queues_externalized = (
+            isinstance(result.get("points_storage"), Mapping)
+            and "refinement_candidates" not in result
+        )
+        if (
+            not queues_externalized
+            and str(refinement.get("status") or "").strip() != "disabled"
+        ):
             raw_rough_candidate_count = refinement.get(
                 "rough_candidate_count"
             )
@@ -69610,15 +69619,16 @@ def _class_analysis_job_state_artifact_binding(
                         "class_analysis_refinement_rough_candidate_identity_invalid"
                     )
                 expected_rough_point_ids = set(rough_point_ids)
-        _class_analysis_validate_selector_priority_artifact(
-            refinement=refinement,
-            refinement_rows=refinement_rows,
-            configured_contract=configured_selector_priority_contract,
-            expected_rough_candidate_count=(
-                expected_rough_candidate_count
-            ),
-            expected_rough_point_ids=expected_rough_point_ids,
-        )
+        if not queues_externalized:
+            _class_analysis_validate_selector_priority_artifact(
+                refinement=refinement,
+                refinement_rows=refinement_rows,
+                configured_contract=configured_selector_priority_contract,
+                expected_rough_candidate_count=(
+                    expected_rough_candidate_count
+                ),
+                expected_rough_point_ids=expected_rough_point_ids,
+            )
     elif result_decision_contract:
         raise ValueError(
             "class_analysis_refinement_decision_contract_unbound"
@@ -72417,6 +72427,12 @@ def _class_analysis_prepare_background_refinement(
         "quality_status": "pending_exact_evidence" if candidates else "no_candidates",
         "schema": CLASS_ANALYSIS_REFINEMENT_SCHEMA,
         "decision_contract": CLASS_ANALYSIS_REFINEMENT_DECISION_CONTRACT,
+        "capture_group_contract": str(
+            request.get("capture_group_contract") or ""
+        ).strip(),
+        "selector_priority_contract": str(
+            request.get("selector_priority_contract") or ""
+        ).strip(),
         "rough_candidate_count": len(candidates),
         "evaluated_count": 0,
         "vignette_candidate_count": 0,
@@ -72458,6 +72474,7 @@ def _class_analysis_evidence_records(
         else None
     )
     rows: List[Dict[str, Any]] = []
+    image_sha256_by_path: Dict[str, str] = {}
     with path.open("r", encoding="utf-8") as handle:
         for raw_line in handle:
             if not raw_line.strip():
@@ -72475,6 +72492,14 @@ def _class_analysis_evidence_records(
             value["_image_path"] = str(
                 _resolve_annotation_image_path(dataset_root, layout, split, relpath)
             )
+            # The runner strips the source hash before it writes these rows.
+            # Previews and patch review compare against it, so restore it.
+            image_path = value["_image_path"]
+            if image_path not in image_sha256_by_path:
+                image_sha256_by_path[image_path] = (
+                    _class_analysis_file_sha256_cached(Path(image_path))
+                )
+            value["_image_sha256"] = image_sha256_by_path[image_path]
             rows.append(value)
     return rows
 
@@ -72537,6 +72562,12 @@ def _class_analysis_merge_evidence_metadata(
             else:
                 candidate_record = value
             if point_id in candidate_ids:
+                if not candidate_record.get("_image_sha256"):
+                    candidate_record["_image_sha256"] = (
+                        _class_analysis_file_sha256_cached(
+                            Path(candidate_record["_image_path"])
+                        )
+                    )
                 records.append(candidate_record)
     return records, trusted_ids
 
@@ -72683,7 +72714,6 @@ def _class_analysis_prepare_evidence_context(
     fingerprint = str(
         checkpoint_payload.get("reference_bank_fingerprint") or ""
     ).strip()
-    checkpoint_prior = checkpoint_payload.get("frequent_overlap_prior")
     cached = (
         _class_analysis_load_refinement_bank(fingerprint)
         if fingerprint
@@ -72692,36 +72722,34 @@ def _class_analysis_prepare_evidence_context(
     context_restored = bool(
         checkpoint_anchor_ids
         and len(anchors) == len(checkpoint_anchor_ids)
-        and isinstance(checkpoint_prior, Mapping)
         and cached is not None
     )
+    # The prior is a live object, so it is rebuilt for a restored checkpoint too.
+    prior_started_at = time.time()
+    frequent_overlap_prior = _class_analysis_build_frequent_overlap_prior(
+        spatial_context_records,
+        trusted_screened_point_ids=(
+            set(trusted_screened_point_ids)
+            if trusted_screened_point_ids is not None
+            else set(query_records_by_id)
+        ),
+        fit_screening_scope=analysis_scope,
+        fit_screening_exhaustive=not bool((job.summary or {}).get("sampled")),
+        excluded_suspicious_point_ids=excluded_ids,
+        should_cancel=job.cancel_event.is_set,
+        progress_callback=prior_progress,
+        memory_check=lambda: _class_analysis_refinement_memory_snapshot(
+            baseline_memory,
+            job=job,
+        ),
+    )
+    frequent_overlap_prior_elapsed = time.time() - prior_started_at
     if context_restored:
-        frequent_overlap_prior = dict(checkpoint_prior)
-        frequent_overlap_prior_elapsed = 0.0
         bank, grid_shape, exact_view_calibration = cached
         backend_name = "cache"
         cache_hit = True
         warnings.append("reused_durable_evidence_context")
     else:
-        prior_started_at = time.time()
-        frequent_overlap_prior = _class_analysis_build_frequent_overlap_prior(
-            spatial_context_records,
-            trusted_screened_point_ids=(
-                set(trusted_screened_point_ids)
-                if trusted_screened_point_ids is not None
-                else set(query_records_by_id)
-            ),
-            fit_screening_scope=analysis_scope,
-            fit_screening_exhaustive=not bool((job.summary or {}).get("sampled")),
-            excluded_suspicious_point_ids=excluded_ids,
-            should_cancel=job.cancel_event.is_set,
-            progress_callback=prior_progress,
-            memory_check=lambda: _class_analysis_refinement_memory_snapshot(
-                baseline_memory,
-                job=job,
-            ),
-        )
-        frequent_overlap_prior_elapsed = time.time() - prior_started_at
         anchor_selection = {}
         anchors = _class_analysis_refinement_anchor_records(
             spatial_context_records,
@@ -73183,9 +73211,6 @@ def _class_analysis_evidence_worker(job_id: str, owner_id: str) -> None:
                 ),
                 "reference_bank_fingerprint": str(
                     prepared_context.get("fingerprint") or ""
-                ),
-                "frequent_overlap_prior": json_sanitize(
-                    prepared_context.get("frequent_overlap_prior") or {}
                 ),
                 "anchor_point_ids": [
                     str(anchor.get("point_id") or "")
@@ -81941,9 +81966,11 @@ def get_class_analysis_refinement_preview(job_id: str, point_id: str):
             job_dir,
             point_clean,
         )
-        internal_evidence = get_class_analysis_internal_evidence(
-            job_dir / CLASS_ANALYSIS_SESSION_STORE_FILENAME,
-            point_clean,
+        session_store_path = job_dir / CLASS_ANALYSIS_SESSION_STORE_FILENAME
+        internal_evidence = (
+            get_class_analysis_internal_evidence(session_store_path, point_clean)
+            if session_store_path.is_file()
+            else None
         )
         if isinstance(internal_evidence, dict):
             point = dict(point or {})

@@ -23072,11 +23072,13 @@ def test_class_analysis_job_publishes_and_resumes_private_embedding_checkpoint(
     monkeypatch.setattr(api, "_class_analysis_build_result", build_result)
     refinement_jobs = []
 
-    def refine_result(*, job, **_kwargs):
-        refinement_jobs.append(job.job_id)
+    def prepare_refinement(**_kwargs):
+        refinement_jobs.append(graph_jobs[-1])
         raise RuntimeError("cancelled")
 
-    monkeypatch.setattr(api, "_class_analysis_refine_result", refine_result)
+    monkeypatch.setattr(
+        api, "_class_analysis_prepare_background_refinement", prepare_refinement
+    )
     persisted_cancellations = []
     monkeypatch.setattr(
         api,

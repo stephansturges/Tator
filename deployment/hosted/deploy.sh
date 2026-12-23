@@ -8,7 +8,8 @@
 #
 # The env file (see deploy.env.example) names the server, its directories and
 # units. Every step runs on the server over ssh (TATOR_DEPLOY_HOST=local runs
-# them on this machine). A deploy is: preflight (read-only), upload, online
+# them on this machine). A deploy is: preflight (read-only; it also refuses a
+# different commit under the live VERSION number), upload, online
 # database backup, unpack beside the live release and check every file against
 # the sha256 manifest, atomic switch of the `current` symlink, restart, health
 # checks. Any failed check stops the deploy. A release that fails its health
@@ -154,6 +155,14 @@ preflight)
     "${SYSTEMCTL[@]}" cat "$unit" >/dev/null 2>&1 || fail "unit $unit is unknown"
     echo "unit $unit: $("${SYSTEMCTL[@]}" is-active "$unit" || true)"
   done
+  # Every new release raises VERSION, so the number tells which one is live.
+  if [ "$MODE" = deploy ]; then
+    live_version=$(cat "$BASE/current/VERSION" 2>/dev/null || true)
+    live_commit=$(cut -d' ' -f1 "$BASE/current/RELEASE_COMMIT" 2>/dev/null || true)
+    echo "version: live ${live_version:-none}, new ${NEW_VERSION:-none}"
+    [ -z "$live_version" ] || [ "$live_version" != "$NEW_VERSION" ] || [ "$live_commit" = "$NEW_COMMIT" ] \
+      || fail "version $NEW_VERSION is already live from another commit; raise the number in VERSION, commit it and build the release again"
+  fi
   for file in $REQUIRED; do [ -f "$file" ] || fail "required file missing: $file"; done
   echo "required files: $(echo "$REQUIRED" | wc -w | tr -d ' ') present"
   for overlay in $OVERLAYS; do [ -d "${overlay#*=}" ] || fail "overlay source missing: ${overlay#*=}"; done
@@ -279,13 +288,16 @@ restart)
   server restart; exit 0 ;;
 esac
 
-tarball_sha=""; manifest_sha=""; tarball_mb=0
+tarball_sha=""; manifest_sha=""; tarball_mb=0; new_version=""; new_commit=""
 if [ "$mode" = deploy ]; then
   tarball_sha=$(local_sha "$tarball"); manifest_sha=$(local_sha "$manifest")
   tarball_mb=$(( $(wc -c < "$tarball") / 1048576 + 1 ))
+  # A release from before VERSION existed has neither file.
+  new_version=$(tar -xOzf "$tarball" release/VERSION 2>/dev/null || true)
+  new_commit=$(tar -xOzf "$tarball" release/RELEASE_COMMIT 2>/dev/null | cut -d' ' -f1 || true)
   echo "release $release: tarball sha256 $tarball_sha, $(wc -l < "$manifest" | tr -d ' ') files"
 fi
-server preflight "TARBALL_MB=$tarball_mb"
+server preflight "TARBALL_MB=$tarball_mb" "NEW_VERSION=$new_version" "NEW_COMMIT=$new_commit"
 
 if [ "$dry_run" = 1 ]; then
   if [ "$mode" = deploy ]; then

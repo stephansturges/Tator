@@ -303,6 +303,13 @@ the same tarball and a ``sha256sum -c`` manifest beside it::
 
     deployment/hosted/build_release.sh <commit> ~/tator-releases
 
+Raise the number in the tracked file ``VERSION`` and commit it before building
+each new release. ``git archive`` writes the full commit and its date into
+``RELEASE_COMMIT`` (the ``export-subst`` attribute in ``.gitattributes``), so a
+release knows its own build; administrators see both in the workspace, and open
+pages use the build to ask for a reload (:doc:`hosted_operations`). A source
+checkout keeps the placeholder and shows *development*.
+
 A release holds tracked files only, so the Python environment must live
 outside the releases (for example ``<base>/runtime/venv``): point
 ``TATOR_DEPLOY_PYTHON`` and each unit's ``ExecStart`` at it. The example units
@@ -320,7 +327,11 @@ release (the SAM3 runtime under ``sam3/``). Then::
 
 ``--dry-run`` only reads: disk space for the release and the database backup,
 model files, units, SQLite version of the service interpreter, and whether the
-release is already present and identical. A deploy then uploads the tarball,
+release is already present and identical. The preflight refuses a release whose
+``VERSION`` equals the live release's while the commit differs: raise the
+number, commit it and build again. Deploying the same commit again, a live
+release without ``VERSION``, ``--rollback`` and ``--restart`` are not affected.
+A deploy then uploads the tarball,
 takes an online database backup with the SQLite backup API and checks its
 integrity, unpacks beside the live releases and checks every file against the
 manifest, imports the release once, switches ``current`` with one atomic rename,

@@ -90328,7 +90328,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 if (other.id === action.id || (other.classDefault && !Object.prototype.hasOwnProperty.call(shortcutState.bindings, other.id))) {
                     return;
                 }
-                getShortcutBindings(other.id).forEach((binding) => taken.add(bindingSignature(binding)));
+                readShortcutBindings(other.id).forEach((binding) => taken.add(bindingSignature(binding)));
             });
             return defaults.filter((binding) => !taken.has(bindingSignature(binding)));
         }
@@ -90351,6 +90351,11 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
 
         function getShortcutBindings(actionId) {
             refreshShortcutActionsIfNeeded();
+            return readShortcutBindings(actionId);
+        }
+
+        // Without the refresh, which reads the whole class list: for loops over all actions.
+        function readShortcutBindings(actionId) {
             const action = shortcutActionById.get(actionId);
             if (!action) {
                 return [];
@@ -90371,7 +90376,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 if (!includeHold && action.hold) {
                     continue;
                 }
-                if (shortcutActionMatches(event, action.id)) {
+                if (readShortcutBindings(action.id).some((binding) => eventMatchesBinding(event, binding))) {
                     return action;
                 }
             }

@@ -52146,6 +52146,13 @@ async function cancelRfDetrTrainingJobRequest() {
         return Array.from(dataIngestionState.acceptedItemIds || []);
     }
 
+    function dataIngestionItemStateLabel(item, accepted) {
+        const originalKeep = !!item?.keep;
+        return accepted
+            ? (originalKeep ? `Keep #${item.rank || ""}` : "Keep manual")
+            : (originalKeep ? `Discarded keep #${item.rank || ""}` : "Reject");
+    }
+
     function setDataIngestionItemAccepted(itemId, accepted) {
         const safeId = String(itemId || "").trim();
         if (!safeId) return;
@@ -52158,10 +52165,16 @@ async function cancelRfDetrTrainingJobRequest() {
             dataIngestionState.acceptedItemIds.delete(safeId);
         }
         dataIngestionState.lastPreview = null;
-        renderDataIngestionResult(dataIngestionState.currentResult, {
-            preserveSelection: true,
-            preserveDistribution: true,
-        });
+        // Order and filtering do not depend on acceptance, so only this row changes.
+        const checkbox = dataIngestionElements.list?.querySelector(`[data-data-ingestion-item-id="${CSS.escape(safeId)}"]`);
+        const card = checkbox?.closest(".data-ingestion-list__item");
+        if (card) {
+            const item = getDataIngestionResultItems().find((entry) => dataIngestionResultItemId(entry) === safeId);
+            checkbox.checked = !!accepted;
+            card.classList.toggle("is-keep", !!accepted);
+            card.querySelector(".data-ingestion-list__title strong").textContent = dataIngestionItemStateLabel(item, accepted);
+        }
+        renderDataIngestionAcceptWarning();
         renderDataIngestionTilePreview([]);
         renderDataIngestionAcceptedSummary();
         refreshDataIngestionControls();
@@ -52933,7 +52946,6 @@ async function cancelRfDetrTrainingJobRequest() {
                 dataIngestionElements.list.innerHTML = scoreNote + listControls + visibleItems.map((item, visibleIndex) => {
                     const itemId = dataIngestionResultItemId(item);
                     const accepted = dataIngestionState.acceptedItemIds.has(itemId);
-                    const originalKeep = !!item.keep;
                     const checked = accepted ? " checked" : "";
                     const previewUrl = item.thumbnail_url ? `${API_ROOT}${item.thumbnail_url}` : "";
                     const sourceType = String(item.source_type || "image");
@@ -52949,9 +52961,7 @@ async function cancelRfDetrTrainingJobRequest() {
                         "Local Vendi is a Vendi-style local patch diversity bonus.",
                         selectionDescription ? `Score basis: ${selectionDescription}.` : "",
                     ].filter(Boolean).join(" ");
-                    const stateLabel = accepted
-                        ? (originalKeep ? `Keep #${escapeHtml(item.rank || "")}` : "Keep manual")
-                        : (originalKeep ? `Discarded keep #${escapeHtml(item.rank || "")}` : "Reject");
+                    const stateLabel = escapeHtml(dataIngestionItemStateLabel(item, accepted));
                     const metricRows = [
                         ["Priority", priority],
                         ["Coverage", coverage],

@@ -37056,6 +37056,9 @@ async function cancelRfDetrTrainingJobRequest() {
             setQwenCaptionStatus("Saved");
             return true;
         } catch (error) {
+            if (captionAutoSaveState.lastAttempted.get(imageName) === trimmed) {
+                captionAutoSaveState.lastAttempted.delete(imageName);
+            }
             const message = formatBackendFetchError(error, "Caption save failed");
             setQwenCaptionStatus(message);
             setSamStatus(`Caption save failed: ${message}`, { variant: "error", duration: 5000 });
@@ -37092,6 +37095,15 @@ async function cancelRfDetrTrainingJobRequest() {
         const requestContext = dqeCaptureRequest();
         const trimmed = String(caption || "").trim();
         const lastSaved = captionAutoSaveState.lastSaved.get(imageName);
+        if (captionAutoSaveState.timerId && captionAutoSaveState.pendingImage === imageName) {
+            // This edit replaces the pending one, even when it needs no save itself.
+            clearTimeout(captionAutoSaveState.timerId);
+            captionAutoSaveState.timerId = null;
+            captionAutoSaveState.pendingImage = null;
+            if (lastSaved === trimmed) {
+                setQwenCaptionStatus("Saved");
+            }
+        }
         if (lastSaved === trimmed) {
             return;
         }

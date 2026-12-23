@@ -7,11 +7,13 @@ or a cost estimate through an annotator HTTP endpoint.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from datetime import datetime, timezone
 from dataclasses import dataclass
 import hashlib
 import json
 import re
+import threading
 import uuid
 
 from .errors import DomainError
@@ -38,6 +40,7 @@ class SnapshotAuthority:
 class ProviderAccounts:
     def __init__(self, store):
         self.store = store
+        self._snapshots, self._snapshot_lock = OrderedDict(), threading.Lock()
         with store.transaction() as con:
             con.execute("""CREATE TABLE IF NOT EXISTS hosted_providers (
                 name TEXT PRIMARY KEY, revision INTEGER NOT NULL, credential TEXT NOT NULL,
@@ -175,22 +178,37 @@ class ProviderAccounts:
                 result.append(item)
             return result
 
+    def _snapshot_images(self, con, snapshot_id):
+        """(dataset ID, {image ID: (version ID, media hash)}) of a snapshot.
+
+        Every row of a batch asks for one image, so the last two are kept.
+        Snapshots are immutable; everything that can change is read live.
+        """
+        with self._snapshot_lock:
+            if snapshot_id not in self._snapshots:
+                row = con.execute('SELECT dataset_id FROM hosted_snapshots WHERE id=?', (snapshot_id,)).fetchone()
+                if row is None:
+                    raise DomainError('snapshot_not_found', 404)
+                self._snapshots[snapshot_id] = row[0], {item[0]: (item[1], item[2]) for item in con.execute(
+                    "SELECT json_extract(i.value,'$.id'),json_extract(i.value,'$.version_id'),json_extract(i.value,'$.media_hash') "
+                    "FROM hosted_snapshots s,json_each(s.manifest_json,'$.images') i WHERE s.id=?", (snapshot_id,))}
+                if len(self._snapshots) > 2:
+                    self._snapshots.popitem(last=False)
+            self._snapshots.move_to_end(snapshot_id)
+            return self._snapshots[snapshot_id]
+
     def guard_authority(self, con, actor, context, *, renew=False):
         if isinstance(context, MutationContext):
             return self.store._guard(con, actor, context, renew=renew)
         if not isinstance(context, SnapshotAuthority):
             raise DomainError('provider_authority_invalid', 403)
         self.store._actor(con, actor, admin=True)
-        row = con.execute('SELECT manifest_json FROM hosted_snapshots WHERE id=?', (context.snapshot_id,)).fetchone()
-        if row is None:
-            raise DomainError('snapshot_not_found', 404)
-        manifest = json.loads(row[0])
-        self.store._dataset(con, manifest['dataset_id'])
-        frozen = next((item for item in manifest['images'] if item['id'] == context.image_id), None)
+        dataset_id, frozen = self._snapshot_images(con, context.snapshot_id)
+        self.store._dataset(con, dataset_id)
         image = self.store._image(con, context.image_id)
-        if (frozen is None or frozen['version_id'] != context.expected_version
-                or image['dataset_id'] != manifest['dataset_id'] or image['state'] != 'confirmed'
-                or image['current_version'] != context.expected_version or image['media_hash'] != frozen['media_hash']
+        if (frozen.get(context.image_id) != (context.expected_version, image['media_hash'])
+                or image['dataset_id'] != dataset_id or image['state'] != 'confirmed'
+                or image['current_version'] != context.expected_version
                 or con.execute('SELECT 1 FROM hosted_archived_images WHERE image_id=?', (image['id'],)).fetchone()):
             raise DomainError('paid_snapshot_image_changed', 409)
         return image

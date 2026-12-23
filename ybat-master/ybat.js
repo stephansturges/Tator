@@ -24496,10 +24496,16 @@ async function cancelRfDetrTrainingJobRequest() {
         }
     }
 
+    // A hosted server reads its own copy of the image, and the hosted canvas never
+    // sends these bytes on. The image encoders return this placeholder there
+    // instead of spending a tenth of a second on every 12-megapixel JPEG.
+    const HOSTED_IMAGE_PLACEHOLDER = "hosted";
+
     async function getBase64ForImageRecord(imageRecord) {
         if (!imageRecord) {
             return null;
         }
+        if (hostedMode) return HOSTED_IMAGE_PLACEHOLDER;
         if (imageRecord.dataUrl && imageRecord.dataUrl.includes(',')) {
             return imageRecord.dataUrl.split(',')[1];
         }
@@ -24518,9 +24524,8 @@ async function cancelRfDetrTrainingJobRequest() {
             return null;
         }
         ctx.drawImage(imageRecord.object, 0, 0, offCanvas.width, offCanvas.height);
-        const dataUrl = offCanvas.toDataURL("image/jpeg");
-        imageRecord.dataUrl = dataUrl;
-        return dataUrl.split(',')[1];
+        // Not kept on the record: each copy is several megabytes and nothing would free it.
+        return offCanvas.toDataURL("image/jpeg").split(',')[1];
     }
 
     async function preloadSlotForImage(imageName, slotName) {
@@ -83449,6 +83454,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         if (!currentImage || !currentImage.object) {
             throw new Error("No active image loaded");
         }
+        if (hostedMode) return HOSTED_IMAGE_PLACEHOLDER;
         const offCan = document.createElement("canvas");
         offCan.width = currentImage.width;
         offCan.height = currentImage.height;
@@ -83477,6 +83483,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         if (!normalized) {
             return null;
         }
+        if (hostedMode) return { base64: HOSTED_IMAGE_PLACEHOLDER, region: normalized };
         const { x: left, y: top, width, height } = normalized;
         const offCan = document.createElement("canvas");
         offCan.width = Math.round(width);
@@ -84669,7 +84676,9 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 Math.round(Number(sourceImageObject.naturalHeight || sourceImageObject.videoHeight || sourceImageObject.height || sourceImageRecord?.height || 0)),
             );
             let requestBody = null;
-            try {
+            if (hostedMode) {
+                requestBody = { uuid: bbox.uuid, bbox_xyxy: [bboxX, bboxY, bboxX + bboxW, bboxY + bboxH] };
+            } else try {
                 const sourceCanvas = document.createElement("canvas");
                 sourceCanvas.width = sourceWidth;
                 sourceCanvas.height = sourceHeight;
@@ -91164,6 +91173,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
     }
 
     async function extractBase64ForImage(imgObj) {
+        if (hostedMode) return HOSTED_IMAGE_PLACEHOLDER;
         if (!imgObj || !imgObj.object || !imgObj.width || !imgObj.height) {
             return null;
         }

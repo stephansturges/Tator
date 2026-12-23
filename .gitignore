@@ -290,11 +290,6 @@ prepass_*
 qwen_agentic_*
 !services/
 !services/*.py
-/qwen_prepass_benchmark_*.jsonl
-/qwen_prepass_benchmark_*.summary.json
-/qwen_prepass_benchmark_*.yolo.summary.json
-/qwen_prepass_smoke_*.jsonl
-/fuzz_tier1_summary.json
 
 # Local generated files
 logs/

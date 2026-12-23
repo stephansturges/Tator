@@ -4,7 +4,6 @@ import hashlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -123,16 +122,6 @@ def copy_schema_metadata(payload: Mapping[str, Any]) -> dict[str, np.ndarray]:
         ),
         "variant_config_json": np.asarray(str(variant_config_json)),
     }
-
-
-def load_npz_payload(path: Path) -> dict[str, Any]:
-    with np.load(path, allow_pickle=True) as data:
-        return {key: data[key] for key in data.files}
-
-
-def save_npz_payload(path: Path, payload: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(path, **payload)
 
 
 def with_schema_metadata(

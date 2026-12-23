@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import base64, hashlib, hmac, io, zipfile, uuid, os, tempfile, shutil, sqlite3, time, logging, subprocess, sys, json, re, random, gc, queue, functools, math, stat, importlib, warnings
+import base64, hashlib, hmac, io, zipfile, uuid, os, tempfile, shutil, sqlite3, time, logging, subprocess, sys, json, re, signal, random, gc, queue, functools, math, stat, importlib, warnings
 import copy
 import platform
 from importlib import metadata as importlib_metadata

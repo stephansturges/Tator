@@ -85705,16 +85705,17 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         observer.observe(document.body);
     }
 
-    // A hosted page stays open for hours. With no input, tool or animation in
+    // The page stays open for hours. With no input, tool or animation in
     // progress, repaint four times a second instead of on every display frame.
-    let hostedCanvasActiveAt = 0;
-    function markHostedCanvasActive() { hostedCanvasActiveAt = performance.now(); if (canvas) canvas.framerateLimit = Infinity; }
-    if (hostedMode) for (const type of ["pointermove", "pointerdown", "pointerup", "wheel", "keydown", "keyup", "resize"]) {
-        window.addEventListener(type, markHostedCanvasActive, { capture: true, passive: true });
+    let canvasActiveAt = 0;
+    function markCanvasActive() { canvasActiveAt = performance.now(); if (canvas) canvas.framerateLimit = Infinity; }
+    for (const type of ["pointermove", "pointerdown", "pointerup", "wheel", "keydown", "keyup", "resize"]) {
+        window.addEventListener(type, markCanvasActive, { capture: true, passive: true });
     }
-    function updateHostedCanvasRate() {
-        if (classSplitInstancePulse || window.TatorHostedCanvas?.hasPendingTools()) hostedCanvasActiveAt = performance.now();
-        canvas.framerateLimit = performance.now() - hostedCanvasActiveAt < 2000 ? Infinity : 4;
+    function updateCanvasRate() {
+        if (classSplitInstancePulse || qwenCaptionRegionOverlay || sam3TextRegionOverlay || pendingCornerResize
+            || batchTweakRunning || samActiveJobs.size || window.TatorHostedCanvas?.hasPendingTools()) canvasActiveAt = performance.now();
+        canvas.framerateLimit = performance.now() - canvasActiveAt < 2000 ? Infinity : 4;
     }
 
     const listenCanvas = () => {
@@ -85728,7 +85729,10 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         canvas = new Canvas("canvas", initialWidth, initialHeight);
         ensureCanvasDimensions();
         canvas.on("draw", (context) => {
-            if (hostedMode) updateHostedCanvasRate();
+            updateCanvasRate();
+            if (!canvas.element.getClientRects().length) {
+                return;  // Another tab of the page covers the canvas.
+            }
             if (currentImage !== null) {
                 drawImage(context);
                 drawNewBbox(context);
@@ -88391,8 +88395,8 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 // last few decoded; an older one is fetched again when revisited.
                 hostedDecodedImages = [...hostedDecodedImages.filter((item) => item !== image), image];
                 while (hostedDecodedImages.length > 4) hostedDecodedImages.shift().object = undefined;
-                markHostedCanvasActive();
             }
+            markCanvasActive();
             image.dataUrl = dataUrl || image.dataUrl || null;
             const naturalWidth = imageObject.naturalWidth || imageObject.width || image.width || 0;
             const naturalHeight = imageObject.naturalHeight || imageObject.height || image.height || 0;

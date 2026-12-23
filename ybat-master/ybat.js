@@ -14037,6 +14037,12 @@ async function fetchAutomationJobs(url) {
     }
 }
 
+function refreshAutomationLockAfterStart() {
+    refreshAutomationLockStatus().catch((error) => {
+        console.debug("Automation-lock refresh failed after a training start", error);
+    });
+}
+
 async function refreshAutomationLockStatus() {
         if (hostedMode) return; // Hosted workspace owns this global configuration.
     if (automationLockState.refreshInFlight) {
@@ -18919,6 +18925,7 @@ async function startSam3Training() {
                 }
                 const retryData = await retry.json();
                 sam3TrainState.activeJobId = retryData.job_id;
+                refreshAutomationLockAfterStart();
                 resetSam3LossChart(retryData.job_id);
                 resetSam3Eta();
                 pollSam3TrainingJob(retryData.job_id, { force: true }).catch((err) => console.error("SAM3 poll start failed", err));
@@ -18932,6 +18939,7 @@ async function startSam3Training() {
         }
         const data = await resp.json();
         sam3TrainState.activeJobId = data.job_id;
+        refreshAutomationLockAfterStart();
         resetSam3LossChart(data.job_id);
         resetSam3Eta();
         pollSam3TrainingJob(data.job_id, { force: true }).catch((err) => console.error("SAM3 poll start failed", err));
@@ -19926,6 +19934,7 @@ async function renderQwenSamplePreview(sample) {
                 }
                 const retryData = await retry.json();
                 qwenTrainState.activeJobId = retryData.job_id;
+                refreshAutomationLockAfterStart();
                 setQwenTrainMessage("Job started", "success");
                 if (qwenTrainElements.cancelButton) {
                     qwenTrainElements.cancelButton.disabled = false;
@@ -19938,6 +19947,7 @@ async function renderQwenSamplePreview(sample) {
         }
         const data = await resp.json();
         qwenTrainState.activeJobId = data.job_id;
+        refreshAutomationLockAfterStart();
         setQwenTrainMessage("Job started", "success");
         if (qwenTrainElements.cancelButton) {
             qwenTrainElements.cancelButton.disabled = false;
@@ -20926,6 +20936,7 @@ function initQwenTrainingTab() {
             }
             const data = await resp.json();
             yoloTrainState.activeJobId = data.job_id;
+            refreshAutomationLockAfterStart();
             setYoloTrainMessage("Job started", "success");
             if (yoloTrainElements.cancelButton) {
                 yoloTrainElements.cancelButton.disabled = false;
@@ -21481,6 +21492,7 @@ async function cancelYoloTrainingJobRequest() {
             }
             const data = await resp.json();
             rfdetrTrainState.activeJobId = data.job_id;
+            refreshAutomationLockAfterStart();
             setRfDetrTrainMessage("Job started", "success");
             if (rfdetrTrainElements.cancelButton) {
                 rfdetrTrainElements.cancelButton.disabled = false;
@@ -22388,6 +22400,7 @@ async function cancelRfDetrTrainingJobRequest() {
             trainingState.latestArtifacts = null;
             updateActiveModelActionButtons();
             setTrainingMessage(`Training job ${jobId} started.`, "success");
+            refreshAutomationLockAfterStart();
             setActiveMessage(`Training job ${jobId} started.`, "success");
             startTrainingPoll(jobId, true);
             refreshTrainingHistory().catch((error) => {
@@ -24933,6 +24946,7 @@ async function cancelRfDetrTrainingJobRequest() {
             }
             const remaining = bucket.filter((bx) => !bx.uuid || !uuidSet.has(bx.uuid));
             removed += bucket.length - remaining.length;
+            uuidSet.forEach((uuid) => delete pendingApiBboxes[uuid]);
             if (remaining.length) {
                 bboxes[currentImage.name][className] = remaining;
             } else {
@@ -83736,6 +83750,11 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
     async function samBboxAutoPrompt(bbox, { localRefine = false } = {}) {
         if (datasetType === "seg") {
             setSamStatus("Auto bbox prompt is disabled in polygon mode.", { variant: "warn", duration: 4000 });
+            if (!localRefine && bbox) {
+                // No reply will come, so do not leave the drawn prompt box waiting for one.
+                keepDrawnBoxAfterCancel({ uuid: bbox.uuid, imageName: currentImage?.name });
+                if (hostedMode) window.TatorHosted?.notice?.("SAM with Auto class does not work on images with polygons. Turn Auto class off to get a polygon from your box.", true);
+            }
             return false;
         }
         const statusToken = beginSamActionStatus("Running SAM auto box…");
@@ -89879,8 +89898,11 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 const className = currentBbox.bbox?.class;
                 const bucket = imageBuckets && className ? imageBuckets[className] : null;
                 let removed = false;
-                if (Array.isArray(bucket) && currentBbox.index >= 0 && currentBbox.index < bucket.length) {
-                    const spliceResult = bucket.splice(currentBbox.index, 1);
+                // A late tool reply can reorder the bucket, so find the box itself.
+                const index = Array.isArray(bucket) ? bucket.indexOf(currentBbox.bbox) : -1;
+                if (index >= 0) {
+                    const spliceResult = bucket.splice(index, 1);
+                    delete pendingApiBboxes[currentBbox.bbox.uuid];
                     if (bucket.length === 0 && className) {
                         delete imageBuckets[className];
                     }
@@ -89913,6 +89935,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                         }
                         if (spliceResult.length > 0) {
                             removed = true;
+                            delete pendingApiBboxes[spliceResult[0]?.uuid];
                             if (currentBbox && currentBbox.bbox === spliceResult[0]) {
                                 currentBbox = null;
                                 setGlobalCursor("default");

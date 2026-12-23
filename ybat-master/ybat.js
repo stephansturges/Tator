@@ -74682,8 +74682,31 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             );
         }
         const activeBatches = Array.isArray(recovery?.active_batches)
-            ? recovery.active_batches
+            ? [...recovery.active_batches]
             : [];
+        // A bulk change whose last answer was lost is finished on the server and
+        // not listed as active. Its results still have to reach this page.
+        const pending = classSplitState.annotationBatchOperation;
+        const pendingId = String(pending?.batchId || pending?.batch_id || "").trim();
+        if (
+            pendingId
+            && String(pending?.jobId || pending?.job_id || "").trim() === safeJobId
+            && !classSplitState.multiSelectionOperation
+            && !activeBatches.some((batch) => String(batch?.batch_id || "") === pendingId)
+        ) {
+            const batchResponse = await requestContext.fetch(
+                `${requestContext.apiRoot}/class_analysis/jobs/${encodeURIComponent(safeJobId)}/annotation_batches/${encodeURIComponent(pendingId)}`
+            );
+            const batchDetail = await batchResponse.text();
+            if (batchResponse.ok) {
+                activeBatches.push(parseJsonObjectSafe(batchDetail, {}));
+            } else if (batchResponse.status === 404) {
+                // It never reached the server, so nothing was changed.
+                clearClassSplitAnnotationBatchRecovery(pendingId, safeJobId);
+            } else {
+                throw new Error(parseApiError(batchDetail, `HTTP ${batchResponse.status}`));
+            }
+        }
         for (const batch of activeBatches) {
             await resumeClassSplitAnnotationBatch(batch);
         }
@@ -78633,7 +78656,10 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 if (entityReceipt._ui_stale) {
                     return entityReceipt;
                 }
-                updateClassSplitSummaryClassCounts(beforeClass, targetClass);
+                // Recovery of a lost answer has already counted this change.
+                if (point.class_name !== targetClass) {
+                    updateClassSplitSummaryClassCounts(beforeClass, targetClass);
+                }
                 point.class_name = targetClass;
                 const complete = String(entityReceipt.status || "") === "complete";
                 setClassSplitJobStatus(

@@ -87767,6 +87767,15 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         return runBatchTweakForClass(currentClass);
     }
 
+    // The inside of a box from where it is moved. The edge margin shrinks with
+    // the box, so one of a few pixels can still be picked up.
+    function isInsideMoveZone(bx, x, y) {
+        const { left, top, right, bottom } = getBboxBounds(bx);
+        const marginX = Math.min(edgeSize, (right - left) / 4);
+        const marginY = Math.min(edgeSize, (bottom - top) / 4);
+        return x >= left + marginX && x <= right - marginX && y >= top + marginY && y <= bottom - marginY;
+    }
+
     const moveBbox = () => {
         if (mouse.shiftKeyActive || mouse.shiftSelectHit || mouse.shiftSelectDrag) {
             return;
@@ -87776,12 +87785,10 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         }
         if (mouse.buttonL && currentBbox) {
             const bx = currentBbox.bbox;
-            const { left, top, right, bottom } = getBboxBounds(bx);
             if (
                 !currentBbox.resizing &&
                 !isPointNearBboxCorner(bx, mouse.startRealX, mouse.startRealY) &&
-                mouse.startRealX >= left + edgeSize && mouse.startRealX <= right - edgeSize &&
-                mouse.startRealY >= top + edgeSize && mouse.startRealY <= bottom - edgeSize
+                isInsideMoveZone(bx, mouse.startRealX, mouse.startRealY)
             ) {
                 currentBbox.moving = true;
             }
@@ -87885,18 +87892,14 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         for (let className in currentBxs) {
             const classBoxes = Array.isArray(currentBxs[className]) ? currentBxs[className] : [];
             for (let bx of classBoxes) {
-                const { left, top, right, bottom } = getBboxBounds(bx);
-                if (mouse.realX >= (left + edgeSize) && mouse.realX <= (right - edgeSize) &&
-                    mouse.realY >= (top + edgeSize) && mouse.realY <= (bottom - edgeSize)) {
+                if (isInsideMoveZone(bx, mouse.realX, mouse.realY)) {
                     setGlobalCursor("pointer");
                     break;
                 }
             }
         }
         if (currentBbox) {
-            const { left, top, right, bottom } = getBboxBounds(currentBbox.bbox);
-            if (mouse.realX >= left + edgeSize && mouse.realX <= right - edgeSize &&
-                mouse.realY >= top + edgeSize && mouse.realY <= bottom - edgeSize) {
+            if (isInsideMoveZone(currentBbox.bbox, mouse.realX, mouse.realY)) {
                 setGlobalCursor("move");
             }
         }

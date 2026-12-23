@@ -1699,19 +1699,6 @@ def _caption_has_meta(caption: str) -> bool:
     )
 
 
-def _strip_caption_meta_sentences(text: str) -> str:
-    if not text:
-        return ""
-    kept: List[str] = []
-    for unit in _caption_sentence_units(text):
-        if _caption_has_meta(unit):
-            continue
-        kept.append(unit.strip())
-    if not kept:
-        return ""
-    return _collapse_whitespace(" ".join(kept))
-
-
 def _caption_source_context_has_meta(text: str) -> bool:
     if not text:
         return False
@@ -2635,46 +2622,6 @@ def _resolve_qwen_variant_model_id_impl(base_model_id: str, variant: Optional[st
         if variant == "Thinking":
             return base_model_id.replace("Instruct", "Thinking")
     return base_model_id
-
-
-def _strip_qwen_model_suffix_impl(model_id: str) -> Optional[str]:
-    base = str(model_id or "")
-    if not base:
-        return None
-    if base.endswith("-2507"):
-        return base[: -len("-2507")]
-    for suffix in ("-GPTQ-Int4", "-GPTQ-Int8", "-GGUF", "-AWQ", "-INT4", "-INT8"):
-        if base.endswith(suffix):
-            return base[: -len(suffix)]
-    if ":" in base:
-        return base.split(":", 1)[0]
-    if "@" in base:
-        return base.split("@", 1)[0]
-    return None
-
-
-def _format_qwen_load_error_impl(exc: Exception, *, torch_module: Any) -> str:
-    msg = str(exc)
-    if "Missing" in msg and "vision_tower." in msg:
-        return (
-            "incompatible_checkpoint_missing_vision_tower: selected checkpoint is missing "
-            "vision tower weights and cannot run Qwen3-VL image inference. Pick a full "
-            "Qwen3-VL checkpoint for captioning or detection."
-        )
-    if "FP8" in msg and "compute capability" in msg:
-        cc = None
-        if torch_module.cuda.is_available():
-            try:
-                major, minor = torch_module.cuda.get_device_capability(torch_module.cuda.current_device())
-                cc = f"{major}.{minor}"
-            except Exception:
-                cc = None
-        cc_note = f" Current GPU compute capability: {cc}." if cc else ""
-        return (
-            f"{msg} FP8 models require GPU compute capability >= 8.9 (e.g., 4090/H100)."
-            f"{cc_note} Use a non-FP8 model on lower-capability GPUs."
-        )
-    return msg
 
 
 def _get_qwen_prompt_config_impl(config: Any, lock: Any) -> Any:

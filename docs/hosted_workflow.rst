@@ -739,7 +739,9 @@ approved negatives.
 
 **Add images** shows its progress at the top of the page. **Stop import**
 finishes the image being sent and stops; **Resume image import** continues
-after you select the same files again, skipping the images already added. A file
+after you select the same files again, skipping the images already added. One
+selection holds at most roughly 10,000 labelled images; a larger one is refused
+before anything is uploaded, with a suggested batch size. A file
 the server refuses, for example a damaged image or a label line whose class
 number is not in the labelmap, is reported and the rest of the selection
 continues. Files that are neither images nor ``.txt`` labels are left out and

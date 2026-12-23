@@ -23,6 +23,10 @@
     const reportKey = (dataset) => `tator.hosted.import-report:${app.session?.instance_id}:${app.session?.user.user_id}:${dataset}`;
     function read(dataset) { try { return JSON.parse(sessionStorage.getItem(storageKey(dataset)) || "null"); } catch { return null; } }
     function persist(key, batch) { sessionStorage.setItem(key, JSON.stringify(batch)); }
+    // The browser keeps about 5 million characters per tab. A handled file needs no retry data,
+    // so dropping it keeps a long import's list from outgrowing that part-way.
+    const JOURNAL_LIMIT = 3500000;
+    function settle(entry, state) { entry.state = state; delete entry.digest; delete entry.label_digest; delete entry.operation_id; }
     function readReport(dataset) { try { return JSON.parse(sessionStorage.getItem(reportKey(dataset)) || "null"); } catch { return null; } }
     let drawn = "";
     function drawReport() {
@@ -147,6 +151,8 @@
                     labelmap_signature: maps[0] ? signature(maps[0]) : null, labelmap_digest: mapDigest, skipped,
                     entries: images.map(file => ({ signature: signature(file), name: file.name, operation_id: crypto.randomUUID(), digest: null, state: "pending",
                         label_signature: labels.has(file.name.replace(/\.[^.]+$/, "")) ? signature(labels.get(file.name.replace(/\.[^.]+$/, ""))) : null, label_digest: null })) };
+                const share = JOURNAL_LIMIT / JSON.stringify(batch).length;
+                if (share < 1) throw new Error(`${images.length.toLocaleString()} images are too many for one import in the browser. No files were uploaded. Add them in batches of at most ${(Math.floor(images.length * share / 1000) * 1000).toLocaleString()} images.`);
             } catch (error) { app.notice(error.message, true); input.value = ""; return; }
         }
         if (batch.destination_id && batch.entries.length > 500) {
@@ -178,10 +184,11 @@
                 if (stopping) { stopped = true; break; }
                 if (app.session !== authority || app.datasetId !== dataset) throw new Error("Import paused because the account or dataset changed. Resume it in its original dataset.");
                 app.notice(`Adding ${(handled() + 1).toLocaleString()} of ${batch.entries.length.toLocaleString()}: ${entry.name}`);
-                if (file.size > 256 * 1024 * 1024) { entry.state = "failed"; entry.error = "larger than the 256 MiB limit"; persist(key, batch); continue; }
+                if (file.size > 256 * 1024 * 1024) { settle(entry, "failed"); entry.error = "larger than the 256 MiB limit"; persist(key, batch); continue; }
                 const hash = await digest(file);
                 if (entry.digest && entry.digest !== hash) throw new Error(`${entry.name} changed since the interrupted upload. Reselect its original bytes, or start a new import.`);
-                entry.digest = hash; persist(key, batch);
+                entry.digest = hash;
+                if (!label) persist(key, batch); // with a label file, both digests are written together below
                 if (app.session !== authority || app.datasetId !== dataset) throw new Error("Import paused. Reopen its original dataset to resume.");
                 const form = new FormData(); form.set("file", file); form.set("operation_id", entry.operation_id);
                 if (label) {
@@ -197,14 +204,14 @@
                 try { result = await app.api(`/datasets/${encodeURIComponent(dataset)}/incoming`, { method: "POST", body: form }); }
                 catch (error) {
                     if (error.stale || !fileRejections.has(error.code)) throw error;
-                    entry.state = "failed"; entry.error = rejection(error); persist(key, batch); continue;
+                    settle(entry, "failed"); entry.error = rejection(error); persist(key, batch); continue;
                 }
                 if (!result || result.dataset_id !== dataset || result.media_hash !== hash || typeof result.id !== "string"
                         || typeof result.current_version !== "string" || !Number.isInteger(result.generation) || typeof result.duplicate !== "boolean"
                         || !(result.conflict_id === null || typeof result.conflict_id === "string")) throw new Error("The upload reply was incomplete. Resume this import to check its original result.");
-                entry.state = "complete"; entry.duplicate = result.duplicate; entry.image_id = result.id; entry.conflict_id = result.conflict_id;
+                settle(entry, "complete"); entry.duplicate = result.duplicate; entry.image_id = result.id; entry.conflict_id = result.conflict_id;
                 entry.same_name = Array.isArray(result.filename_collisions) && result.filename_collisions.length > 0;
-                for (const name of ["clipped_rows", "dropped_rows", "duplicate_rows"]) if (Number.isInteger(result[name])) entry[name] = result[name];
+                for (const name of ["clipped_rows", "dropped_rows", "duplicate_rows"]) if (Number.isInteger(result[name]) && result[name]) entry[name] = result[name];
                 persist(key, batch);
                 // Let the counts and an empty grid follow a long import instead of saying Incoming is empty.
                 if (handled() % 25 === 0 && app.datasetId === dataset) {

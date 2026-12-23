@@ -267,7 +267,6 @@ class _Owner:
     worker: _ProcessWorker | None = None
     active_request: str | None = None
     state: str = "unloaded"
-    wanted: bool = True
     used: bool = False
     last_actor: str | None = None
     last_used: float = field(default_factory=time.monotonic)
@@ -449,7 +448,6 @@ class RuntimeSupervisor:
                 raise RuntimeRejected("runtime_state_unavailable")
             existing = self._owners.get(key)
             if existing:
-                existing.wanted = True
                 if existing.spec.identity != spec.identity:
                     existing.spec = spec
                     for request_id in list(existing.queue):
@@ -463,14 +461,6 @@ class RuntimeSupervisor:
             self._owners[key] = owner
             owner.thread = threading.Thread(target=self._owner_loop, args=(owner,), daemon=True, name="hosted-owner-" + kind)
             owner.thread.start()
-
-    def set_active(self, owner: str, owner_id: str, active: bool):
-        with self._condition:
-            entry = self._owners[owner + ":" + owner_id]
-            entry.wanted = bool(active)
-            if active:
-                entry.last_used = time.monotonic()
-            self._condition.notify_all()
 
     def _new_record_locked(self, context, operation, payload, key, identity, timeout, request_id=None):
         if not isinstance(operation, str) or not operation or len(operation) > 160:
@@ -541,7 +531,6 @@ class RuntimeSupervisor:
             record["terminate_on_cancel"] = bool(terminate_on_cancel)
             record["supersede"] = supersede
             entry.queue.append(record["id"])
-            entry.wanted = True
             self._persist_locked()
             # Wake the owner's loop now instead of at its next 0.1 s check.
             self._condition.notify_all()
@@ -949,12 +938,12 @@ class RuntimeSupervisor:
                     self._phase_locked("restoring")
                 except RuntimeRejected:
                     pass
-                restore = [owner for owner in self._owners.values() if unloaded and owner.key in restore_owners and owner.wanted and not self._closed and not self._persistence_error and not recovery_failed]
+                restore = [owner for owner in self._owners.values() if unloaded and owner.key in restore_owners and not self._closed and not self._persistence_error and not recovery_failed]
             for owner in restore:
                 instance = None
                 try:
                     with self._condition:
-                        if self._closed or not owner.wanted:
+                        if self._closed:
                             continue
                         selected = owner.spec
                         owner.state = "loading"

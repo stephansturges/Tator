@@ -119,8 +119,6 @@ def main() -> int:
         protocol.write(encode_message({"id": message["id"], "ok": True, "pid": os.getpid()}))
         while True:
             message = read_message(sys.stdin.buffer)
-            if message.get("command") == "close":
-                return 0
             if message.get("command") == "reconfigure":
                 # Settings that need no new weights change in place; anything
                 # else is refused and the supervisor starts a fresh worker.

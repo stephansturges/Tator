@@ -51,7 +51,6 @@ The main methods are::
     supervisor.request_status(request_id, actor_id=user_id)
     supervisor.result(request_id, actor_id=user_id)
     supervisor.cancel(request_id, actor_id=user_id)
-    supervisor.set_active("user", user_id, False)
 
 Status, results and cancellation require the originating actor. The caller must
 derive that actor from the authenticated session. ``snapshot()`` includes all

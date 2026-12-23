@@ -488,7 +488,7 @@ def test_qwen_caption_export_preserves_saved_alternates_and_primary_rows():
     ensure_helper = js[ensure_start:export_start]
     export_end = js.index("async function loadCaptionForCurrentImage", export_start)
     export_helper = js[export_start:export_end]
-    load_end = js.index("async function captionExistsForImage", export_end)
+    load_end = js.index("async function persistCaptionLabel", export_end)
     load_helper = js[export_end:load_end]
 
     assert "if (!missingImageNames.length)" in ensure_helper
@@ -937,7 +937,6 @@ def test_dual_bbox_cards_use_human_controlled_annotation_actions():
     assert "function markClassSplitDualBBoxResolved" in js
     assert '["confirm_current", "skip"]' in js
     assert "function classSplitReviewDispositionIsTerminal" in js
-    assert "function classSplitReviewActionOperationIsCurrent" in js
     assert "reviewActionPendingOwners: new Map()" in js
     assert "expected_annotation_record_revision:" in js
     assert "expectedAnnotationRecordRevision" in js
@@ -1316,53 +1315,6 @@ def test_graph_review_sparse_pair_resolution_uses_durable_batch_coordinator():
         ]
     )
     subprocess.run(["node", "-e", script], cwd=REPO_ROOT, check=True)
-
-def test_class_split_projection_setting_diffs_compare_live_controls_to_run_metadata():
-    js = _js()
-    script = "\n".join(
-        [
-            "const assert = require('assert').strict;",
-            "const classSplitState = {",
-            "  capabilities: {",
-            "    default_projection_metric: 'cosine', default_projection_spread: 1,",
-            "    default_projection_preprocess: 'none',",
-            "    umap_projection_metrics: ['cosine', 'euclidean'],",
-            "    projection_preprocess_modes: ['none', 'center', 'zscore'],",
-            "  },",
-            "  lastRequest: {},",
-            "  result: {summary: {projection_metadata: {requested: {",
-            "    projection_preprocess: 'none', projection_metric: 'cosine',",
-            "    projection_neighbor_k: 50, projection_min_dist: 0.08, projection_spread: 1,",
-            "  }}}},",
-            "};",
-            "const classSplitElements = {",
-            "  projectionPreprocess: {value: 'none'}, projectionMetric: {value: 'cosine'},",
-            "  projectionNeighborK: {value: '50'}, projectionMinDist: {value: '0.08'},",
-            "  projectionSpread: {value: '1'},",
-            "};",
-            _extract_js_function(js, "getClassSplitUmapProjectionMetrics"),
-            _extract_js_function(js, "getClassSplitProjectionPreprocessModes"),
-            _extract_js_function(js, "normalizeClassSplitProjectionMetric"),
-            _extract_js_function(js, "normalizeClassSplitProjectionPreprocess"),
-            _extract_js_function(js, "getClassSplitDefaultProjectionMetric"),
-            _extract_js_function(js, "getClassSplitDefaultProjectionSpread"),
-            _extract_js_function(js, "getClassSplitDefaultProjectionPreprocess"),
-            _extract_js_function(js, "normalizeClassSplitProjectionChoice"),
-            _extract_js_function(js, "classSplitProjectionSettingValueMatch"),
-            _extract_js_function(js, "getClassSplitProjectionSettingDiffs"),
-            "assert.deepEqual(getClassSplitProjectionSettingDiffs('umap'), []);",
-            "classSplitElements.projectionSpread.value = '2';",
-            "assert.deepEqual(getClassSplitProjectionSettingDiffs('umap'), ['spread']);",
-            "classSplitElements.projectionSpread.value = '1';",
-            "classSplitElements.projectionNeighborK.value = '0';",
-            "assert.deepEqual(getClassSplitProjectionSettingDiffs('umap'), ['neighbors']);",
-            "classSplitElements.projectionNeighborK.value = '50';",
-            "classSplitElements.projectionPreprocess.value = 'center';",
-            "assert.deepEqual(getClassSplitProjectionSettingDiffs('global_pca'), ['projection preprocessing']);",
-        ]
-    )
-    subprocess.run(["node", "-e", script], cwd=REPO_ROOT, check=True)
-
 
 def test_data_quality_acknowledged_actions_reserve_mirrors_and_dual_pair():
     js = JS_PATH.read_text(encoding="utf-8")
@@ -1781,7 +1733,7 @@ def test_qwen_caption_archive_loads_defer_while_backend_job_mutates_archive():
             "async " + _extract_js_function_before(
                 js,
                 "loadCaptionForCurrentImage",
-                "\n    async function captionExistsForImage",
+                "\n    async function persistCaptionLabel",
             ),
             "let loaded = await loadCaptionForCurrentImage();",
             "assert.strictEqual(loaded, false);",
@@ -5573,8 +5525,6 @@ def test_data_ingestion_panel_contract():
     assert "function dataIngestionBackendDatasetExists" in js
     assert "function dataIngestionActiveTransientReferenceId" in js
     assert "function getDataIngestionServerReferenceHandle" in js
-    assert "function shouldDataIngestionUseBackendReferenceDataset" in js
-    assert "function shouldDataIngestionUseServerReferenceDataset" in js
     assert "use_backend_reference_dataset" in js
     assert "use_server_reference_dataset" in js
     assert "reference_session_id" in js
@@ -6028,7 +5978,6 @@ def test_class_split_explorer_panel_contract():
     assert "html.theme-pipboy .class-split-dataset-analysis" in css
     assert "height: calc(100vh - 330px);" in css
     assert "html.theme-dark .class-split-panel" in css
-    assert "raw VLM / controller output" in js
     assert "review.trace_events" in js
     assert "html.theme-dark .class-split-workspace__header" in css
     assert "html.theme-pipboy .class-split-panel" in css
@@ -6077,7 +6026,6 @@ def test_class_split_explorer_panel_contract():
     assert "classSplitElements.qwenReviewTraceToggle" in js
     assert "function renderClassSplitQwenReviewTraceToast" in js
     assert "function buildClassSplitQwenReviewTraceHtml" in js
-    assert "function buildClassSplitQwenReviewTraceText" in js
     assert "Audit trail intermediate outputs" in js
     assert "setClassSplitQwenReviewTraceEnabled" in js
     assert "plotRenderToken" in js
@@ -6138,7 +6086,6 @@ def test_class_split_explorer_panel_contract():
     assert 'DINOv3 pooling<span class="help-icon"' in html
     assert 'C-RADIOv4 pooling<span class="help-icon"' in html
     assert "Active Label Images workspace" in js
-    assert "function buildClassSplitActiveWorkspaceForm" in js
     assert "function getClassSplitPointImageKey" in js
     assert "function renderClassSplitReport" in js
     assert "function runClassSplitDatasetAnalysis" in js
@@ -8275,7 +8222,6 @@ def test_class_split_completed_ranking_does_not_show_obsolete_quality_gate_warni
             "  queue_policy: { automatic_rough_fallback: true, rough_count: 100, confirmed_count: 0 },",
             "} } } };",
             _extract_js_function(js, "classSplitResultHasRefinement"),
-            _extract_js_function(js, "getClassSplitRefinementQualityStatus"),
             _extract_js_function(js, "escapeHtml"),
             _extract_js_function(js, "renderClassSplitRefinementQualityBanner"),
             "renderClassSplitRefinementQualityBanner();",
@@ -8299,7 +8245,6 @@ def test_class_split_refinement_warning_surfaces_prior_failures_and_scope_inelig
             "const prior = {fit_screening_scope: 'all_classes', fit_screening_exhaustive: true, fit_screening_adjustment_eligible: true, fit_screening_quality_gate: {passed: true, reason: 'exhaustive_all_classes', ordering_adjustments_enabled: true}};",
             "const refinement = {enabled: true, status: 'completed', quality_status: 'actionable', decision_contract: CLASS_SPLIT_REFINEMENT_DECISION_CONTRACT, queue_policy: {mode: 'selector_ranked_complete_stage1', rough_count: 10, confirmed_count: 1}, selector_priority: {prior_evaluation_failure_count: 2, frequent_overlap_prior: prior}};",
             "const classSplitState = {result: {summary: {refinement}}};",
-            "function getClassSplitRefinementQualityStatus() { return refinement.quality_status; }",
             _extract_js_function(js, "escapeHtml"),
             _extract_js_function(js, "renderClassSplitRefinementQualityBanner"),
             "renderClassSplitRefinementQualityBanner();",
@@ -8337,7 +8282,6 @@ def test_class_split_v6_normal_completion_has_no_release_gate_banner():
             "  queue_policy: { mode: 'selector_ranked_complete_stage1', rough_count: 100, confirmed_count: 12 },",
             "} } } };",
             _extract_js_function(js, "classSplitResultHasRefinement"),
-            _extract_js_function(js, "getClassSplitRefinementQualityStatus"),
             _extract_js_function(js, "escapeHtml"),
             _extract_js_function(js, "renderClassSplitRefinementQualityBanner"),
             "renderClassSplitRefinementQualityBanner();",

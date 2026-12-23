@@ -4854,7 +4854,6 @@ const AUTOMATION_LOCKED_TABS = new Set([
         progressFill: null,
         progressText: null,
         results: null,
-        colorMode: null,
         graphProjection: null,
         filterClass: null,
         displayMode: null,
@@ -5238,7 +5237,6 @@ const AUTOMATION_LOCKED_TABS = new Set([
         sameClassDuplicatePlanError: "",
         sameClassDuplicateCleanupOperation: null,
         adaptiveRankingOperation: null,
-        adaptiveRankingRowsById: new Map(),
         adaptiveRankingOrderById: new Map(),
         adaptiveRankingOperationToken: 0,
         selectionRevision: 0,
@@ -5318,7 +5316,6 @@ const AUTOMATION_LOCKED_TABS = new Set([
         pointImageLookup: null,
         pointImageLookupSignature: "",
         plotRenderToken: 0,
-        lastPlotViewKey: "",
         disclosureState: new Map(),
         qwenTraceFollowBottom: true,
         snapshotId: "",
@@ -6585,12 +6582,6 @@ const AUTOMATION_LOCKED_TABS = new Set([
         jobs: new Map(),
         latestArtifacts: null,
         lastRefreshJobId: null,
-        imagesFolderName: null,
-        labelsFolderName: null,
-        imageEntries: [],
-        labelEntries: [],
-        imageTotalCount: 0,
-        labelTotalCount: 0,
         nativeImagesPath: null,
         nativeLabelsPath: null,
         nativeLabelmapPath: null,
@@ -6626,7 +6617,6 @@ const RFDETR_TOS_STORAGE_KEY = "rfdetrTrainingTosAccepted";
         pollRequestId: 0,
         historyRefreshRequestId: 0,
         lastJobSnapshot: null,
-        variants: [],
         lastHeadType: "standard",
         autoScratchForced: false,
         startInFlight: false,
@@ -7074,7 +7064,6 @@ const sam3TrainState = {
         uploadSessionsList: null,
         trashRefresh: null,
         trashList: null,
-        deleteButtons: new Map(),
         glossaryDatasetSelect: null,
         glossaryDatasetRefresh: null,
         glossaryDatasetSummary: null,
@@ -7322,7 +7311,6 @@ const sam3TrainState = {
 
     const glossaryLibraryState = {
         entries: [],
-        selectedName: "",
         inFlight: false,
         pendingRefresh: false,
     };
@@ -11773,7 +11761,6 @@ const sam3TrainState = {
 
     const sam3PromptState = {
         models: [],
-        selected: null,
         refreshRequestId: 0,
         refreshInFlight: false,
         refreshNeedsRefresh: false,
@@ -14007,20 +13994,6 @@ function updateRfDetrTrainStartAvailability(entry) {
         }
         const parsed = integer ? parseInt(value, 10) : parseFloat(value);
         return Number.isFinite(parsed) ? parsed : null;
-    }
-
-    function parseYoloDevices(raw) {
-        if (!raw) {
-            return null;
-        }
-        const tokens = String(raw)
-            .split(/[,\\s]+/)
-            .map((part) => part.trim())
-            .filter(Boolean);
-        const devices = tokens
-            .map((token) => parseInt(token, 10))
-            .filter((val) => Number.isFinite(val));
-        return devices.length ? devices : null;
     }
 
 function normalizeYoloAccelerator(raw) {
@@ -23213,8 +23186,6 @@ async function cancelRfDetrTrainingJobRequest() {
                 trainingState.nativeImagesPath = null;
                 trainingState.nativeLabelsPath = null;
                 trainingState.nativeLabelmapPath = null;
-                trainingState.imagesFolderName = null;
-                trainingState.labelsFolderName = null;
                 if (trainingElements.datasetSummary) {
                     trainingElements.datasetSummary.textContent = "Pick a dataset from Dataset Manager or upload the current labeling dataset.";
                 }
@@ -23225,12 +23196,6 @@ async function cancelRfDetrTrainingJobRequest() {
             trainingState.nativeImagesPath = item.yolo_images_dir || `${root}/train/images`;
             trainingState.nativeLabelsPath = item.yolo_labels_dir || `${root}/train/labels`;
             trainingState.nativeLabelmapPath = item.yolo_labelmap_path || `${root}/labelmap.txt`;
-            trainingState.imagesFolderName = item.label || item.id;
-            trainingState.labelsFolderName = item.label || item.id;
-            trainingState.imageEntries = [];
-            trainingState.labelEntries = [];
-            trainingState.imageTotalCount = 0;
-            trainingState.labelTotalCount = 0;
             if (trainingElements.datasetSummary) {
                 trainingElements.datasetSummary.textContent = `Using dataset: ${item.label || item.id}`;
             }
@@ -36953,33 +36918,6 @@ async function cancelRfDetrTrainingJobRequest() {
         }
     }
 
-    async function captionExistsForImage(imageName, datasetIdOverride = null) {
-        const requestContext = dqeCaptureRequest();
-        if (isAnnotationDatasetModeActive()) {
-            return !!String(textLabels?.[imageName] || "").trim();
-        }
-        const datasetId = datasetIdOverride || getCaptionDatasetId();
-        ensureCaptionLabelStoreForDataset(datasetId || "");
-        if (textLabels?.[imageName]) {
-            return true;
-        }
-        if (!datasetId || !imageName) {
-            return false;
-        }
-        try {
-            const caption = await loadCaptionForImage(imageName, datasetId);
-            if (!requestContext.isCurrent()) return false;
-            if (caption) {
-                textLabels[imageName] = caption;
-            }
-            return !!caption;
-        } catch (error) {
-            if (!requestContext.isCurrent()) return false;
-            console.warn("Caption exists check failed", error);
-            return false;
-        }
-    }
-
     async function persistCaptionLabel(imageName, caption, datasetIdOverride = null) {
         if (hostedMode) {
             await saveHostedCaptionChange(imageName, () => {
@@ -47552,10 +47490,6 @@ async function cancelRfDetrTrainingJobRequest() {
         return Boolean(samPreloadQueuedKey && samPreloadQueuedKey === targetKey);
     }
 
-    function isSamPreloadPendingFor(imageName, variant) {
-        return isSamPreloadQueuedFor(imageName, variant) || isSamPreloadActiveFor(imageName, variant);
-    }
-
     function isSamPreloadPendingForImage(imageName) {
         return isSamPreloadQueuedFor(imageName) || isSamPreloadActiveForImage(imageName);
     }
@@ -47572,24 +47506,6 @@ async function cancelRfDetrTrainingJobRequest() {
             return samPreloadQueuedKey.slice(0, -suffix.length) || null;
         }
         return null;
-    }
-
-    function isSamPreloadActiveFor(imageName, variant) {
-        if (!imageName) {
-            return false;
-        }
-        const targetKey = getSamTokenKey(imageName, variant || samVariant);
-        if (!targetKey) {
-            return false;
-        }
-        if (!samPreloadCurrentImageName) {
-            return false;
-        }
-        const activeKey = getSamTokenKey(
-            samPreloadCurrentImageName,
-            samPreloadCurrentVariant || selectedSamPredictorVariant(variant),
-        );
-        return activeKey === targetKey;
     }
 
     function isSamPreloadActiveForImage(imageName) {
@@ -51274,15 +51190,6 @@ async function cancelRfDetrTrainingJobRequest() {
         return null;
     }
 
-    function shouldDataIngestionUseBackendReferenceDataset(referenceSource = getDataIngestionReferenceSource()) {
-        const handle = getDataIngestionServerReferenceHandle(referenceSource);
-        return handle?.kind === "backend_dataset";
-    }
-
-    function shouldDataIngestionUseServerReferenceDataset(referenceSource = getDataIngestionReferenceSource()) {
-        return !!getDataIngestionServerReferenceHandle(referenceSource);
-    }
-
     function getDataIngestionReferenceDatasetId() {
         return String(dataIngestionElements.referenceDataset?.value || "").trim();
     }
@@ -51310,7 +51217,6 @@ async function cancelRfDetrTrainingJobRequest() {
     function dataIngestionHeadMatchesReference(head) {
         if (!head) return false;
         const headReferenceSource = String(head.reference_source || head.source_mode || "").trim();
-        const headReferenceKind = String(head.reference_dataset_kind || "").trim();
         const headDatasetId = String(head.reference_dataset_id || "").trim();
         const headSessionId = String(head.reference_session_id || "").trim();
         const selectedSource = getDataIngestionReferenceSource();
@@ -53305,11 +53211,6 @@ async function cancelRfDetrTrainingJobRequest() {
         };
     }
 
-    async function buildClassSplitActiveWorkspaceForm(request, { onProgress = null } = {}) {
-        const snapshot = buildClassSplitActiveWorkspaceSnapshot(request, { onProgress });
-        return buildClassSplitActiveWorkspaceFormFromSnapshot(snapshot);
-    }
-
     function postClassSplitActiveWorkspaceForm(formData, { signal = null, onProgress = null } = {}) {
         const requestContext = dqeCaptureRequest();
         return new Promise((resolve, reject) => {
@@ -54055,97 +53956,6 @@ async function cancelRfDetrTrainingJobRequest() {
         return normalizeClassSplitProjectionPreprocess(
             classSplitState.capabilities?.default_projection_preprocess || "none"
         );
-    }
-
-    function classSplitProjectionSettingValueMatch(left, right) {
-        if (left == null || right == null || left === "" || right === "") {
-            return left == null || left === ""
-                ? right == null || right === ""
-                : false;
-        }
-        const leftNumber = Number(left);
-        const rightNumber = Number(right);
-        if (Number.isFinite(leftNumber) && Number.isFinite(rightNumber)) {
-            return Math.abs(leftNumber - rightNumber) < 1e-9;
-        }
-        const normalizedLeft = String(left || "").trim().toLowerCase();
-        const normalizedRight = String(right || "").trim().toLowerCase();
-        return normalizedLeft === normalizedRight;
-    }
-
-    function getClassSplitProjectionSettingDiffs(choice) {
-        if (!classSplitState.result) {
-            return [];
-        }
-        const normalizedChoice = normalizeClassSplitProjectionChoice(choice);
-        const summary = classSplitState.result?.summary || {};
-        const projectionMetadata = summary.projection_metadata || {};
-        const request = projectionMetadata.requested || classSplitState.lastRequest || {};
-        const diffs = [];
-        const currentPreprocess = normalizeClassSplitProjectionPreprocess(
-            classSplitElements.projectionPreprocess?.value
-            || getClassSplitDefaultProjectionPreprocess()
-        );
-        const runPreprocess = normalizeClassSplitProjectionPreprocess(
-            request.projection_preprocess
-            ?? summary.projection_preprocess
-        );
-        if (!classSplitProjectionSettingValueMatch(currentPreprocess, runPreprocess)) {
-            diffs.push("projection preprocessing");
-        }
-        if (normalizedChoice !== "umap") {
-            return diffs;
-        }
-        const currentMetric = normalizeClassSplitProjectionMetric(
-            classSplitElements.projectionMetric?.value
-            || getClassSplitDefaultProjectionMetric()
-        );
-        const runMetric = normalizeClassSplitProjectionMetric(
-            request.projection_metric
-            ?? summary.projection_metric,
-            currentMetric
-        );
-        if (!classSplitProjectionSettingValueMatch(currentMetric, runMetric)) {
-            diffs.push("metric");
-        }
-        const currentNeighborsRaw = parseInt(
-            classSplitElements.projectionNeighborK?.value || "50",
-            10
-        );
-        const currentNeighbors = Number.isFinite(currentNeighborsRaw)
-            ? Math.max(0, Math.min(5000, currentNeighborsRaw))
-            : 50;
-        if (!classSplitProjectionSettingValueMatch(
-            currentNeighbors,
-            request.projection_neighbor_k ?? summary.projection_neighbor_k
-        )) {
-            diffs.push("neighbors");
-        }
-        const currentMinDistRaw = parseFloat(
-            classSplitElements.projectionMinDist?.value || "0.08"
-        );
-        const currentMinDist = Number.isFinite(currentMinDistRaw)
-            ? Math.max(0, Math.min(0.99, currentMinDistRaw))
-            : 0.08;
-        if (!classSplitProjectionSettingValueMatch(
-            currentMinDist,
-            request.projection_min_dist ?? summary.projection_min_dist
-        )) {
-            diffs.push("min distance");
-        }
-        const currentSpreadRaw = parseFloat(
-            classSplitElements.projectionSpread?.value || "1"
-        );
-        const currentSpread = Number.isFinite(currentSpreadRaw)
-            ? Math.max(0.1, Math.min(10, currentSpreadRaw))
-            : getClassSplitDefaultProjectionSpread();
-        if (!classSplitProjectionSettingValueMatch(
-            currentSpread,
-            request.projection_spread ?? summary.projection_spread
-        )) {
-            diffs.push("spread");
-        }
-        return diffs;
     }
 
     function getClassSplitDefaultProjectionMetric() {
@@ -57350,15 +57160,6 @@ async function cancelRfDetrTrainingJobRequest() {
         );
     }
 
-    function getClassSplitRefinementQualityStatus(result = classSplitState.result) {
-        if (!classSplitResultHasRefinement(result)) {
-            return "disabled";
-        }
-        return String(
-            result?.summary?.refinement?.quality_status || "not_reported"
-        ).trim().toLowerCase() || "not_reported";
-    }
-
     function renderClassSplitRefinementQualityBanner() {
         const banner = classSplitElements.refinementQualityBanner;
         if (!banner) {
@@ -58772,20 +58573,6 @@ async function cancelRfDetrTrainingJobRequest() {
         if (renderPlot) {
             renderClassSplitPlot();
         }
-    }
-
-    function classSplitScoreColor(score, low = "#dbeafe", high = "#ef4444") {
-        const safeScore = Math.max(0, Math.min(1, Number(score) || 0));
-        return mixHexColors(high, low, 1 - safeScore);
-    }
-
-    function classSplitClusterColor(clusterId) {
-        const palette = [
-            "#2563eb", "#dc2626", "#16a34a", "#f59e0b", "#9333ea", "#0891b2",
-            "#db2777", "#65a30d", "#7c3aed", "#ea580c", "#0f766e", "#4f46e5",
-        ];
-        const idx = Math.abs(parseInt(clusterId, 10) || 0) % palette.length;
-        return palette[idx];
     }
 
     function getClassSplitPointColor(point) {
@@ -60401,44 +60188,6 @@ async function cancelRfDetrTrainingJobRequest() {
         return entries.slice(0, limit).map(([className, count]) => `${className} ${count}`).join(" / ");
     }
 
-    function classSplitConvexHull(points) {
-        const coords = [];
-        const seen = new Set();
-        points.forEach((point) => {
-            const x = getClassSplitPointProjection(point, 0);
-            const y = getClassSplitPointProjection(point, 1);
-            if (!Number.isFinite(x) || !Number.isFinite(y)) {
-                return;
-            }
-            const key = `${x.toFixed(7)}:${y.toFixed(7)}`;
-            if (seen.has(key)) {
-                return;
-            }
-            seen.add(key);
-            coords.push({ x, y });
-        });
-        if (coords.length <= 2) {
-            return coords;
-        }
-        coords.sort((a, b) => a.x - b.x || a.y - b.y);
-        const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-        const lower = [];
-        coords.forEach((point) => {
-            while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], point) <= 0) {
-                lower.pop();
-            }
-            lower.push(point);
-        });
-        const upper = [];
-        coords.slice().reverse().forEach((point) => {
-            while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], point) <= 0) {
-                upper.pop();
-            }
-            upper.push(point);
-        });
-        return lower.slice(0, -1).concat(upper.slice(0, -1));
-    }
-
     function buildClassSplitClusterHullTraces(points) {
         return [];
     }
@@ -61029,11 +60778,6 @@ async function cancelRfDetrTrainingJobRequest() {
                 },
             },
         };
-    }
-
-    function buildClassSplitTrace(points, name, suspiciousOnly = false) {
-        const filtered = points.filter((point) => classSplitPointIsPrimaryCandidate(point) === suspiciousOnly);
-        return buildClassSplitPointTrace(filtered, name, { suspiciousTrace: suspiciousOnly });
     }
 
     function buildClassSplitClassTraces(points) {
@@ -64226,7 +63970,6 @@ function captureClassSplitGraphSettlementState(pointIds) {
             if (renderToken !== classSplitState.plotRenderToken) {
                 return false;
             }
-            classSplitState.lastPlotViewKey = layout.uirevision;
             bindClassSplitRasterSelection(graphEl);
             bindClassSplitRasterViewportEvents(graphEl);
             bindClassSplitWebGlLossFallback(graphEl);
@@ -64304,10 +64047,6 @@ function captureClassSplitGraphSettlementState(pointIds) {
             enabled: true,
             text: "Wrong-class flags compare each point with its nearest embedded neighbors. A flag appears when nearby crops are mostly from another class.",
         };
-    }
-
-    function getClassSplitPerClassClusterStats(result = classSplitState.result) {
-        return { clusterCount: 0, classCount: 0, topClasses: [] };
     }
 
     function formatClassSplitClusterReport(result = classSplitState.result, summary = result?.summary || {}) {
@@ -65159,7 +64898,6 @@ function captureClassSplitGraphSettlementState(pointIds) {
             }
         };
         (classSplitState.result.points || []).forEach(applyRow);
-        classSplitState.adaptiveRankingRowsById = byId;
         classSplitState.adaptiveRankingOrderById = order;
         classSplitState.result.adaptive_review_ranking = {
             enabled: true,
@@ -65291,7 +65029,6 @@ function captureClassSplitGraphSettlementState(pointIds) {
             classSplitState.result?.refinement_candidates,
             classSplitState.result?.vignette_candidates,
         ].forEach((items) => (Array.isArray(items) ? items : []).forEach(clearRow));
-        classSplitState.adaptiveRankingRowsById = new Map();
         classSplitState.adaptiveRankingOrderById = new Map();
         delete classSplitState.result.adaptive_review_ranking;
         classSplitState.adaptiveRankingRevision = "";
@@ -65315,14 +65052,6 @@ function captureClassSplitGraphSettlementState(pointIds) {
             classSplitState.adaptiveRankingLoadedJobId = currentJobId;
             if (persistedRanking?.enabled) {
                 classSplitState.adaptiveRankingRevision = String(persistedRanking.ranking_revision || "");
-                const persistedRows = Array.isArray(persistedRanking.ranking)
-                    ? persistedRanking.ranking
-                    : [];
-                classSplitState.adaptiveRankingRowsById = new Map(
-                    persistedRows
-                        .filter((row) => row && row.point_id)
-                        .map((row) => [String(row.point_id), row])
-                );
                 classSplitState.adaptiveRankingOrderById = new Map(
                     (persistedRanking.ordered_point_ids || [])
                         .map((pointId, index) => [String(pointId || ""), index])
@@ -65333,7 +65062,6 @@ function captureClassSplitGraphSettlementState(pointIds) {
                 }
             } else {
                 classSplitState.adaptiveRankingRevision = "";
-                classSplitState.adaptiveRankingRowsById = new Map();
                 classSplitState.adaptiveRankingOrderById = new Map();
                 if (classSplitElements.adaptiveRanking) {
                     classSplitElements.adaptiveRanking.checked = false;
@@ -67114,86 +66842,6 @@ function captureClassSplitGraphSettlementState(pointIds) {
             rawOutputHtml,
             logHtml,
         ].join("");
-    }
-
-    function buildClassSplitQwenReviewTraceText(review) {
-        if (!review) {
-            return "Waiting for the next VLM review.";
-        }
-        const pointId = String(review.point_id || "").trim();
-        const point = pointId ? getClassSplitPointById(pointId) : null;
-        const status = String(review.status || "queued").toLowerCase();
-        const progress = Math.max(0, Math.min(1, Number(review.progress) || 0));
-        const lines = [
-            `review: ${String(review.review_id || review.job_id || "pending")}`,
-            `status: ${status} (${Math.round(progress * 100)}%)`,
-        ];
-        if (point?.class_name || point?.image_relpath) {
-            lines.push(`target: ${String(point.class_name || "object")} • ${String(point.image_relpath || point.image_name || pointId)}`);
-        } else if (pointId) {
-            lines.push(`target: ${pointId}`);
-        }
-        if (review.message) {
-            lines.push(`message: ${String(review.message)}`);
-        }
-        if (review.error) {
-            lines.push(`error: ${String(review.error)}`);
-        }
-        const logs = Array.isArray(review.logs) ? review.logs : [];
-        if (logs.length) {
-            lines.push("", "recent backend log:");
-            logs.slice(-14).forEach((entry) => {
-                const timestamp = formatClassSplitQwenTraceTimestamp(entry?.timestamp ?? entry?.ts);
-                const message = String(entry?.message ?? entry?.msg ?? entry?.summary ?? entry ?? "").trim();
-                if (message) {
-                    lines.push(`${timestamp ? `${timestamp} ` : ""}${message}`);
-                }
-            });
-        }
-        const traceEvents = Array.isArray(review.trace_events) ? review.trace_events : [];
-        const visibleEvents = traceEvents.filter((event) => {
-            const type = String(event?.type || "");
-            return type === "model_output"
-                || type === "final_validation_error"
-                || type === "final_degenerate_output"
-                || type === "compact_final_expanded"
-                || type === "thinking_scratchpad_result"
-                || type === "specificity_probe_result";
-        }).slice(-12);
-        if (visibleEvents.length) {
-            lines.push("", "raw VLM / controller output:");
-            visibleEvents.forEach((event) => {
-                const type = String(event?.type || "event");
-                const phase = String(event?.phase || "").trim();
-                const label = phase ? `${type} (${phase})` : type;
-                if (typeof event?.text === "string") {
-                    lines.push("", `${label}:`, event.text);
-                } else {
-                    lines.push("", `${label}:`, JSON.stringify(event, null, 2));
-                }
-            });
-        }
-        const result = review.result && typeof review.result === "object" ? review.result : null;
-        if (result) {
-            lines.push("", "decision:");
-            lines.push(formatClassSplitQwenDecision(result));
-            if (Number.isFinite(Number(result.confidence))) {
-                lines.push(`confidence: ${Math.round(Number(result.confidence) * 100)}%`);
-            }
-            if (result.rationale_short) {
-                lines.push(`rationale: ${String(result.rationale_short)}`);
-            }
-            const guarded = result.guarded_recommendation && typeof result.guarded_recommendation === "object"
-                ? result.guarded_recommendation
-                : null;
-            if (guarded?.blocked) {
-                const reasons = Array.isArray(guarded.guardrail_reasons)
-                    ? guarded.guardrail_reasons.map((item) => String(item || "").trim()).filter(Boolean)
-                    : [];
-                lines.push(`guarded: held for human review${reasons.length ? ` • ${reasons[0]}` : ""}`);
-            }
-        }
-        return lines.join("\n");
     }
 
     function renderClassSplitQwenReviewTraceToast(review = null) {
@@ -69243,8 +68891,6 @@ function getClassSplitSingleBboxDeletionUiState(
             ).trim();
             const dualOtherClass = String(dualConflict?.other_class_name || dualConflict?.class_name || "").trim();
             const dualConflictLabel = formatClassSplitDualBBoxConflict(dualConflict, currentClass);
-            const suggestedClassAvailable = suggestedClass && classNames.includes(suggestedClass);
-            const dualOtherClassAvailable = dualOtherClass && classNames.includes(dualOtherClass);
             const qwenReview = getClassSplitQwenReviewForPoint(pointId);
             const qwenBusy = isClassSplitQwenReviewActive(qwenReview);
             const dispositionBusy = classSplitPointReviewActionInFlight(pointId);
@@ -70995,20 +70641,6 @@ function getClassSplitSingleBboxDeletionUiState(
                 "Restart the backend to reconcile a bbox that was already deleted."
             );
         }
-    }
-
-    function classSplitReviewActionOperationIsCurrent(operation) {
-        return Boolean(
-            operation
-            && operation.kind === "acknowledged_review"
-            && operation.jobId === String(classSplitState.currentJobId || "").trim()
-            && operation.analysisGeneration === classSplitState.analysisGeneration
-            && operation.pointIds.length > 0
-            && operation.pointIds.every((pointId) => (
-                classSplitState.reviewActionPendingOwners.get(pointId)
-                    === operation.token
-            ))
-        );
     }
 
     function classSplitPointIdSetsEqual(left, right) {

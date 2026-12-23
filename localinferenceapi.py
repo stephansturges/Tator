@@ -24598,6 +24598,9 @@ def _load_dataset_caption_records(entry: Dict[str, Any]) -> List[Dict[str, Any]]
     return records
 
 
+# Callers that load, change and rewrite caption or instruction records must hold
+# _dataset_annotation_mutation_lock(entry) for the whole cycle: the file is
+# replaced as one unit, so an unlocked cycle drops another request's records.
 def _write_dataset_caption_records(
     entry: Dict[str, Any],
     records: Sequence[Mapping[str, Any]],
@@ -25207,47 +25210,48 @@ def _add_caption_impl(
         allow_active_caption_job_id=allow_active_caption_job_id,
     )
     entry = _resolve_dataset_entry(dataset_id)
-    _require_dataset_annotation_lock_owner_if_active(entry, payload)
-    split, image_relpath, image_key = _dataset_caption_context(entry, image_name, payload)
-    caption = str(payload.get("caption") or "").strip()
-    if not caption:
-        raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="caption_required")
-    records = _load_dataset_caption_records(entry)
-    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    make_primary = bool(payload.get("make_primary"))
-    existing_primary = _annotation_effective_text_label(entry, image_relpath, split)
-    if not existing_primary:
-        make_primary = True
-    record = {
-        "id": f"cap_{uuid.uuid4().hex}",
-        "image_name": image_name,
-        "image": image_name,
-        "image_key": image_key,
-        "split": split,
-        "caption": caption,
-        "title": str(payload.get("title") or "").strip(),
-        "source": str(payload.get("source") or "manual").strip() or "manual",
-        "is_primary": make_primary,
-        "created_at": now,
-        "updated_at": now,
-        "metadata": dict(payload.get("metadata")) if isinstance(payload.get("metadata"), Mapping) else {},
-    }
-    if make_primary:
-        for existing in records:
-            if str(existing.get("image_key") or "") == image_key:
-                existing["is_primary"] = False
-        text_payload = {"caption": caption, "split": split}
-        session_id = str(payload.get("session_id") or "").strip()
-        if session_id:
-            text_payload["session_id"] = session_id
-        _set_text_label_impl(
-            dataset_id,
-            image_name,
-            text_payload,
-            allow_active_caption_job_id=allow_active_caption_job_id,
-        )
-    records.append(record)
-    _write_dataset_caption_records(entry, records)
+    with _dataset_annotation_mutation_lock(entry):
+        _require_dataset_annotation_lock_owner_if_active(entry, payload)
+        split, image_relpath, image_key = _dataset_caption_context(entry, image_name, payload)
+        caption = str(payload.get("caption") or "").strip()
+        if not caption:
+            raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="caption_required")
+        records = _load_dataset_caption_records(entry)
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        make_primary = bool(payload.get("make_primary"))
+        existing_primary = _annotation_effective_text_label(entry, image_relpath, split)
+        if not existing_primary:
+            make_primary = True
+        record = {
+            "id": f"cap_{uuid.uuid4().hex}",
+            "image_name": image_name,
+            "image": image_name,
+            "image_key": image_key,
+            "split": split,
+            "caption": caption,
+            "title": str(payload.get("title") or "").strip(),
+            "source": str(payload.get("source") or "manual").strip() or "manual",
+            "is_primary": make_primary,
+            "created_at": now,
+            "updated_at": now,
+            "metadata": dict(payload.get("metadata")) if isinstance(payload.get("metadata"), Mapping) else {},
+        }
+        if make_primary:
+            for existing in records:
+                if str(existing.get("image_key") or "") == image_key:
+                    existing["is_primary"] = False
+            text_payload = {"caption": caption, "split": split}
+            session_id = str(payload.get("session_id") or "").strip()
+            if session_id:
+                text_payload["session_id"] = session_id
+            _set_text_label_impl(
+                dataset_id,
+                image_name,
+                text_payload,
+                allow_active_caption_job_id=allow_active_caption_job_id,
+            )
+        records.append(record)
+        _write_dataset_caption_records(entry, records)
     _caption_artifact_record_caption(
         dataset_id=dataset_id,
         entry=entry,
@@ -25272,45 +25276,46 @@ def update_caption(dataset_id: str, caption_id: str, payload: Dict[str, Any]):
     payload = payload or {}
     _raise_if_qwen_caption_mutation_busy(dataset_id)
     entry = _resolve_dataset_entry(dataset_id)
-    _require_dataset_annotation_lock_owner_if_active(entry, payload)
-    records = _load_dataset_caption_records(entry)
-    caption_id = str(caption_id or "").strip()
-    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    updated: Optional[Dict[str, Any]] = None
-    for record in records:
-        if str(record.get("id") or "").strip() != caption_id:
-            continue
-        caption_changed = False
-        if "caption" in payload:
-            caption = str(payload.get("caption") or "").strip()
-            if not caption:
-                raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="caption_required")
-            record["caption"] = caption
-            caption_changed = True
-        if "title" in payload:
-            record["title"] = str(payload.get("title") or "").strip()
-        if "source" in payload:
-            record["source"] = str(payload.get("source") or "manual").strip() or "manual"
-        if isinstance(payload.get("metadata"), Mapping):
-            record["metadata"] = dict(payload.get("metadata") or {})
-        make_primary = bool(payload.get("make_primary"))
-        if make_primary:
-            for existing in records:
-                if str(existing.get("image_key") or "") == str(record.get("image_key") or ""):
-                    existing["is_primary"] = False
-            record["is_primary"] = True
-        if make_primary or (caption_changed and bool(record.get("is_primary"))):
-            text_payload = {"caption": str(record.get("caption") or ""), "split": record.get("split")}
-            session_id = str(payload.get("session_id") or "").strip()
-            if session_id:
-                text_payload["session_id"] = session_id
-            set_text_label(dataset_id, str(record.get("image_name") or ""), text_payload)
-        record["updated_at"] = now
-        updated = _dataset_caption_record_public(record)
-        break
-    if not updated:
-        raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="caption_not_found")
-    _write_dataset_caption_records(entry, records)
+    with _dataset_annotation_mutation_lock(entry):
+        _require_dataset_annotation_lock_owner_if_active(entry, payload)
+        records = _load_dataset_caption_records(entry)
+        caption_id = str(caption_id or "").strip()
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        updated: Optional[Dict[str, Any]] = None
+        for record in records:
+            if str(record.get("id") or "").strip() != caption_id:
+                continue
+            caption_changed = False
+            if "caption" in payload:
+                caption = str(payload.get("caption") or "").strip()
+                if not caption:
+                    raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="caption_required")
+                record["caption"] = caption
+                caption_changed = True
+            if "title" in payload:
+                record["title"] = str(payload.get("title") or "").strip()
+            if "source" in payload:
+                record["source"] = str(payload.get("source") or "manual").strip() or "manual"
+            if isinstance(payload.get("metadata"), Mapping):
+                record["metadata"] = dict(payload.get("metadata") or {})
+            make_primary = bool(payload.get("make_primary"))
+            if make_primary:
+                for existing in records:
+                    if str(existing.get("image_key") or "") == str(record.get("image_key") or ""):
+                        existing["is_primary"] = False
+                record["is_primary"] = True
+            if make_primary or (caption_changed and bool(record.get("is_primary"))):
+                text_payload = {"caption": str(record.get("caption") or ""), "split": record.get("split")}
+                session_id = str(payload.get("session_id") or "").strip()
+                if session_id:
+                    text_payload["session_id"] = session_id
+                set_text_label(dataset_id, str(record.get("image_name") or ""), text_payload)
+            record["updated_at"] = now
+            updated = _dataset_caption_record_public(record)
+            break
+        if not updated:
+            raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="caption_not_found")
+        _write_dataset_caption_records(entry, records)
     try:
         split, image_relpath, image_key = _dataset_caption_context(
             entry,
@@ -25343,13 +25348,14 @@ def delete_caption(dataset_id: str, caption_id: str, payload: Optional[Dict[str,
     payload = payload or {}
     _raise_if_qwen_caption_mutation_busy(dataset_id)
     entry = _resolve_dataset_entry(dataset_id)
-    _require_dataset_annotation_lock_owner_if_active(entry, payload)
-    records = _load_dataset_caption_records(entry)
-    caption_id = str(caption_id or "").strip()
-    kept = [record for record in records if str(record.get("id") or "").strip() != caption_id]
-    if len(kept) == len(records):
-        raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="caption_not_found")
-    _write_dataset_caption_records(entry, kept)
+    with _dataset_annotation_mutation_lock(entry):
+        _require_dataset_annotation_lock_owner_if_active(entry, payload)
+        records = _load_dataset_caption_records(entry)
+        caption_id = str(caption_id or "").strip()
+        kept = [record for record in records if str(record.get("id") or "").strip() != caption_id]
+        if len(kept) == len(records):
+            raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="caption_not_found")
+        _write_dataset_caption_records(entry, kept)
     return {"status": "deleted", "caption_id": caption_id}
 
 
@@ -25501,65 +25507,67 @@ def _dataset_caption_add_instruction_records(
         image_name,
         {"split": split} if split else None,
     )
-    existing = _load_dataset_caption_instruction_records(entry)
-    seen = {
-        _dataset_caption_instruction_record_key(record)
-        for record in existing
-        if _caption_lifecycle_is_active(record)
-    }
-    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    added = 0
-    added_records: List[Dict[str, Any]] = []
-    for raw_record in records:
-        if not isinstance(raw_record, Mapping):
-            continue
-        question = str(raw_record.get("question") or "").strip()
-        answer = str(raw_record.get("answer") or "").strip()
-        if not question or not answer:
-            continue
-        record = {
-            "id": str(raw_record.get("id") or f"inst_{uuid.uuid4().hex}").strip(),
-            "image_name": image_name,
-            "image": image_name,
-            "image_key": image_key,
-            "split": split_name,
-            "question": question,
-            "answer": answer,
-            "row_type": str(raw_record.get("row_type") or "generated_qa").strip() or "generated_qa",
-            "answer_source": str(raw_record.get("answer_source") or "vlm_generated").strip() or "vlm_generated",
-            "answer_format": str(raw_record.get("answer_format") or "").strip(),
-            "validated_against": (
-                [str(item) for item in raw_record.get("validated_against") or [] if str(item).strip()]
-                if isinstance(raw_record.get("validated_against"), list)
-                else []
-            ),
-            "validation_status": str(raw_record.get("validation_status") or "").strip(),
-            "review_status": str(raw_record.get("review_status") or "").strip(),
-            "source_fields": (
-                [str(item) for item in raw_record.get("source_fields") or [] if str(item).strip()]
-                if isinstance(raw_record.get("source_fields"), list)
-                else []
-            ),
-            "caption_id": str(raw_record.get("caption_id") or "").strip(),
-            "caption": str(raw_record.get("caption") or "").strip(),
-            "created_at": str(raw_record.get("created_at") or now).strip(),
-            "updated_at": now,
-            "lifecycle_status": _caption_lifecycle_status(raw_record.get("lifecycle_status")),
-            "superseded_at": str(raw_record.get("superseded_at") or "").strip(),
-            "superseded_by_run_id": str(raw_record.get("superseded_by_run_id") or "").strip(),
-            "superseded_reason": str(raw_record.get("superseded_reason") or "").strip(),
-            "metadata": dict(raw_record.get("metadata")) if isinstance(raw_record.get("metadata"), Mapping) else {},
-            "validation": dict(raw_record.get("validation")) if isinstance(raw_record.get("validation"), Mapping) else {},
+    with _dataset_annotation_mutation_lock(entry):
+        existing = _load_dataset_caption_instruction_records(entry)
+        seen = {
+            _dataset_caption_instruction_record_key(record)
+            for record in existing
+            if _caption_lifecycle_is_active(record)
         }
-        key = _dataset_caption_instruction_record_key(record)
-        if key in seen:
-            continue
-        existing.append(record)
-        seen.add(key)
-        added += 1
-        added_records.append(record)
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        added = 0
+        added_records: List[Dict[str, Any]] = []
+        for raw_record in records:
+            if not isinstance(raw_record, Mapping):
+                continue
+            question = str(raw_record.get("question") or "").strip()
+            answer = str(raw_record.get("answer") or "").strip()
+            if not question or not answer:
+                continue
+            record = {
+                "id": str(raw_record.get("id") or f"inst_{uuid.uuid4().hex}").strip(),
+                "image_name": image_name,
+                "image": image_name,
+                "image_key": image_key,
+                "split": split_name,
+                "question": question,
+                "answer": answer,
+                "row_type": str(raw_record.get("row_type") or "generated_qa").strip() or "generated_qa",
+                "answer_source": str(raw_record.get("answer_source") or "vlm_generated").strip() or "vlm_generated",
+                "answer_format": str(raw_record.get("answer_format") or "").strip(),
+                "validated_against": (
+                    [str(item) for item in raw_record.get("validated_against") or [] if str(item).strip()]
+                    if isinstance(raw_record.get("validated_against"), list)
+                    else []
+                ),
+                "validation_status": str(raw_record.get("validation_status") or "").strip(),
+                "review_status": str(raw_record.get("review_status") or "").strip(),
+                "source_fields": (
+                    [str(item) for item in raw_record.get("source_fields") or [] if str(item).strip()]
+                    if isinstance(raw_record.get("source_fields"), list)
+                    else []
+                ),
+                "caption_id": str(raw_record.get("caption_id") or "").strip(),
+                "caption": str(raw_record.get("caption") or "").strip(),
+                "created_at": str(raw_record.get("created_at") or now).strip(),
+                "updated_at": now,
+                "lifecycle_status": _caption_lifecycle_status(raw_record.get("lifecycle_status")),
+                "superseded_at": str(raw_record.get("superseded_at") or "").strip(),
+                "superseded_by_run_id": str(raw_record.get("superseded_by_run_id") or "").strip(),
+                "superseded_reason": str(raw_record.get("superseded_reason") or "").strip(),
+                "metadata": dict(raw_record.get("metadata")) if isinstance(raw_record.get("metadata"), Mapping) else {},
+                "validation": dict(raw_record.get("validation")) if isinstance(raw_record.get("validation"), Mapping) else {},
+            }
+            key = _dataset_caption_instruction_record_key(record)
+            if key in seen:
+                continue
+            existing.append(record)
+            seen.add(key)
+            added += 1
+            added_records.append(record)
+        if added:
+            _write_dataset_caption_instruction_records(entry, existing)
     if added:
-        _write_dataset_caption_instruction_records(entry, existing)
         _caption_artifact_record_instruction_records(
             dataset_id=dataset_id,
             entry=entry,
@@ -25896,39 +25904,40 @@ def _qwen_caption_dataset_soft_archive_generated_outputs(
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     archived_captions = 0
     archived_qa = 0
-    if archive_captions:
-        records = _load_dataset_caption_records(entry)
-        changed = False
-        for record in records:
-            if str(record.get("image_key") or "").strip() != image_key:
-                continue
-            if not _caption_lifecycle_is_active(record) or not _caption_record_is_generated(record):
-                continue
-            record["lifecycle_status"] = "superseded"
-            record["superseded_at"] = now
-            record["superseded_by_run_id"] = str(job_id or "").strip()
-            record["superseded_reason"] = reason
-            record["is_primary"] = False
-            changed = True
-            archived_captions += 1
-        if changed:
-            _write_dataset_caption_records(entry, records)
-    if archive_generated_qa:
-        instruction_records = _load_dataset_caption_instruction_records(entry)
-        changed = False
-        for record in instruction_records:
-            if str(record.get("image_key") or "").strip() != image_key:
-                continue
-            if not _caption_lifecycle_is_active(record) or not _caption_instruction_record_is_generated_qa(record):
-                continue
-            record["lifecycle_status"] = "superseded"
-            record["superseded_at"] = now
-            record["superseded_by_run_id"] = str(job_id or "").strip()
-            record["superseded_reason"] = reason
-            changed = True
-            archived_qa += 1
-        if changed:
-            _write_dataset_caption_instruction_records(entry, instruction_records)
+    with _dataset_annotation_mutation_lock(entry):
+        if archive_captions:
+            records = _load_dataset_caption_records(entry)
+            changed = False
+            for record in records:
+                if str(record.get("image_key") or "").strip() != image_key:
+                    continue
+                if not _caption_lifecycle_is_active(record) or not _caption_record_is_generated(record):
+                    continue
+                record["lifecycle_status"] = "superseded"
+                record["superseded_at"] = now
+                record["superseded_by_run_id"] = str(job_id or "").strip()
+                record["superseded_reason"] = reason
+                record["is_primary"] = False
+                changed = True
+                archived_captions += 1
+            if changed:
+                _write_dataset_caption_records(entry, records)
+        if archive_generated_qa:
+            instruction_records = _load_dataset_caption_instruction_records(entry)
+            changed = False
+            for record in instruction_records:
+                if str(record.get("image_key") or "").strip() != image_key:
+                    continue
+                if not _caption_lifecycle_is_active(record) or not _caption_instruction_record_is_generated_qa(record):
+                    continue
+                record["lifecycle_status"] = "superseded"
+                record["superseded_at"] = now
+                record["superseded_by_run_id"] = str(job_id or "").strip()
+                record["superseded_reason"] = reason
+                changed = True
+                archived_qa += 1
+            if changed:
+                _write_dataset_caption_instruction_records(entry, instruction_records)
     return {
         "captions": archived_captions,
         "generated_qa": archived_qa,
@@ -25963,32 +25972,33 @@ def _qwen_caption_dataset_soft_archive_generated_qa_not_in_questions(
         {"split": split} if split else None,
     )
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    instruction_records = _load_dataset_caption_instruction_records(entry)
-    archived = 0
-    changed = False
-    for record in instruction_records:
-        if archived >= archive_limit:
-            break
-        if str(record.get("image_key") or "").strip() != image_key:
-            continue
-        if not _caption_lifecycle_is_active(record) or not _caption_instruction_record_is_generated_qa(record):
-            continue
-        question_key = _qwen_caption_dataset_required_question_key(record.get("question"))
-        if question_key and question_key in keep_keys:
-            continue
-        record["lifecycle_status"] = "superseded"
-        record["superseded_at"] = now
-        record["superseded_by_run_id"] = str(job_id or "").strip()
-        record["superseded_reason"] = reason
-        record["metadata"] = {
-            **(dict(record.get("metadata") or {}) if isinstance(record.get("metadata"), Mapping) else {}),
-            "replacement_keep_question_count": len(keep_keys),
-            "replacement_split": split_name,
-        }
-        archived += 1
-        changed = True
-    if changed:
-        _write_dataset_caption_instruction_records(entry, instruction_records)
+    with _dataset_annotation_mutation_lock(entry):
+        instruction_records = _load_dataset_caption_instruction_records(entry)
+        archived = 0
+        changed = False
+        for record in instruction_records:
+            if archived >= archive_limit:
+                break
+            if str(record.get("image_key") or "").strip() != image_key:
+                continue
+            if not _caption_lifecycle_is_active(record) or not _caption_instruction_record_is_generated_qa(record):
+                continue
+            question_key = _qwen_caption_dataset_required_question_key(record.get("question"))
+            if question_key and question_key in keep_keys:
+                continue
+            record["lifecycle_status"] = "superseded"
+            record["superseded_at"] = now
+            record["superseded_by_run_id"] = str(job_id or "").strip()
+            record["superseded_reason"] = reason
+            record["metadata"] = {
+                **(dict(record.get("metadata") or {}) if isinstance(record.get("metadata"), Mapping) else {}),
+                "replacement_keep_question_count": len(keep_keys),
+                "replacement_split": split_name,
+            }
+            archived += 1
+            changed = True
+        if changed:
+            _write_dataset_caption_instruction_records(entry, instruction_records)
     return archived
 
 
@@ -31179,9 +31189,16 @@ def _caption_instruction_reject_unmatchable_actionable_review_rows(
 
 def apply_caption_instruction_review(dataset_id: str, payload: Any):
     _raise_if_qwen_caption_review_import_busy(dataset_id)
+    entry = _resolve_dataset_entry(dataset_id)
+    # Held from the first read to the last write so a concurrent caption save
+    # is neither overwritten nor missed.
+    with _dataset_annotation_mutation_lock(entry):
+        return _apply_caption_instruction_review_unlocked(dataset_id, payload, entry)
+
+
+def _apply_caption_instruction_review_unlocked(dataset_id: str, payload: Any, entry: Dict[str, Any]):
     payload = payload if payload is not None else {}
     payload_mapping = payload if isinstance(payload, Mapping) else {}
-    entry = _resolve_dataset_entry(dataset_id)
     _require_dataset_annotation_lock_owner_if_active(entry, payload_mapping)
     rows = _caption_instruction_review_payload_rows(payload)
     _caption_instruction_reject_malformed_review_rows(rows)

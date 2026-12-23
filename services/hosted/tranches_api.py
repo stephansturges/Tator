@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .preconditions import ImagePrecondition, precondition_payload
@@ -88,7 +89,8 @@ def install_tranches_api(app, store, actor, admin):
     @router.get('/tranches/{tranche_id}/members')
     def members(tranche_id: str, state: str = 'all', cursor: str | None = None,
                 limit: int = 100, boxes: bool = False, identity=Depends(actor)):
-        return store.tranche_members(identity, tranche_id, state=state, cursor=cursor, limit=limit, boxes=boxes)
+        # Up to 500 images with boxes: encode here, in the worker thread, rather than on the event loop.
+        return JSONResponse(store.tranche_members(identity, tranche_id, state=state, cursor=cursor, limit=limit, boxes=boxes))
 
     @router.get('/tranches/{tranche_id}/history')
     def history(tranche_id: str, cursor: str | None = None, limit: int = 100, identity=Depends(admin)):
@@ -99,9 +101,9 @@ def install_tranches_api(app, store, actor, admin):
               cursor: str | None = None, limit: int = 100, anchor_id: str | None = None,
               direction: Literal['forward', 'backward'] = 'forward', q: str = '',
               annotator_id: str | None = None, include_total: bool = False, not_assigned: bool = False, boxes: bool = False, identity=Depends(actor)):
-        return store.image_queue(identity, dataset_id, tranche_id=tranche_id, queue=queue,
-                                 cursor=cursor, limit=limit, anchor_id=anchor_id, direction=direction,
-                                 q=q, annotator_id=annotator_id, include_total=include_total, not_assigned=not_assigned, boxes=boxes)
+        return JSONResponse(store.image_queue(identity, dataset_id, tranche_id=tranche_id, queue=queue,
+                                              cursor=cursor, limit=limit, anchor_id=anchor_id, direction=direction,
+                                              q=q, annotator_id=annotator_id, include_total=include_total, not_assigned=not_assigned, boxes=boxes))
 
     @router.get('/images/{image_id}/scope')
     def scope(image_id: str, tranche_id: str | None = None, queue: str | None = None, identity=Depends(actor)):

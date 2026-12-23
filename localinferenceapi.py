@@ -32122,7 +32122,6 @@ OPENAI_CAPTION_BATCH_REMOTE_STATUS_MAP = {
     "finalizing": "in_progress",
     "queued": "in_progress",
 }
-OPENAI_CAPTION_BATCH_LEDGER_FILENAME = "openai_batch_ledger.json"
 OPENAI_CAPTION_BATCH_SCAN_LIMIT = 1000
 OPENAI_CAPTION_BATCH_SCAN_VISIT_LIMIT = 10000
 OPENAI_CAPTION_ADMIN_KEY_DEFAULT_FILE = "openAI_ADMIN_KEY_DoNotCommit"
@@ -32405,10 +32404,6 @@ def _openai_caption_batch_write(job: Mapping[str, Any]) -> Dict[str, Any]:
     tmp_path = job_dir / "openai_batch_job.json.tmp"
     tmp_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
     tmp_path.replace(job_dir / "openai_batch_job.json")
-    try:
-        _openai_caption_batch_update_ledger_entry(payload)
-    except Exception:
-        logger.debug("Failed to update OpenAI caption Batch ledger", exc_info=True)
     return payload
 
 
@@ -33408,7 +33403,6 @@ def _openai_caption_batch_list_jobs(
                 )
             )
     jobs.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
-    _openai_caption_batch_rebuild_ledger()
     return jobs
 
 
@@ -33502,92 +33496,6 @@ def _openai_caption_batch_current_identity_for_cases(
             }
         )
     return _openai_caption_batch_identity_from_rows(rows)
-
-
-def _openai_caption_batch_ledger_path() -> Path:
-    return _openai_caption_batch_root() / OPENAI_CAPTION_BATCH_LEDGER_FILENAME
-
-
-def _openai_caption_batch_ledger_entry(job: Mapping[str, Any]) -> Dict[str, Any]:
-    request = job.get("request") if isinstance(job.get("request"), Mapping) else {}
-    openai = job.get("openai") if isinstance(job.get("openai"), Mapping) else {}
-    target_identity = job.get("target_identity") if isinstance(job.get("target_identity"), Mapping) else {}
-    return {
-        "job_id": str(job.get("job_id") or "").strip(),
-        "parent_job_id": str(job.get("parent_job_id") or "").strip(),
-        "kind": str(job.get("kind") or "").strip(),
-        "status": str(job.get("status") or "").strip(),
-        "dataset_id": str(job.get("dataset_id") or "").strip(),
-        "dataset_label": str(job.get("dataset_label") or "").strip(),
-        "dataset_fingerprint": str(job.get("dataset_fingerprint") or target_identity.get("image_fingerprint") or "").strip(),
-        "label_fingerprint": str(job.get("label_fingerprint") or target_identity.get("label_fingerprint") or "").strip(),
-        "openai_batch_id": str(job.get("openai_batch_id") or "").strip(),
-        "case_count": int(job.get("case_count") or 0),
-        "shard_count": int(job.get("shard_count") or 1),
-        "model": str(openai.get("model") or request.get("openai_model") or "").strip(),
-        "output_dir": str(job.get("output_dir") or "").strip(),
-        "source_output_dir": str(job.get("source_output_dir") or "").strip(),
-        "created_at": str(job.get("created_at") or "").strip(),
-        "updated_at": str(job.get("updated_at") or "").strip(),
-        "archived": bool(job.get("archived")),
-    }
-
-
-def _openai_caption_batch_update_ledger_entry(job: Mapping[str, Any]) -> None:
-    job_id = str(job.get("job_id") or "").strip()
-    if not job_id:
-        return
-    path = _openai_caption_batch_ledger_path()
-    ledger: Dict[str, Any] = {"format": "tator_openai_caption_batch_ledger_v1", "jobs": {}}
-    if path.exists():
-        try:
-            existing = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(existing, Mapping):
-                ledger.update(dict(existing))
-        except Exception:
-            ledger = {"format": "tator_openai_caption_batch_ledger_v1", "jobs": {}}
-    jobs = ledger.get("jobs") if isinstance(ledger.get("jobs"), Mapping) else {}
-    jobs = dict(jobs)
-    jobs[job_id] = _openai_caption_batch_ledger_entry(job)
-    ledger["jobs"] = jobs
-    ledger["updated_at"] = _openai_caption_batch_now()
-    tmp_path = path.with_suffix(".json.tmp")
-    tmp_path.write_text(json.dumps(ledger, indent=2, sort_keys=True), encoding="utf-8")
-    tmp_path.replace(path)
-
-
-def _openai_caption_batch_rebuild_ledger() -> Dict[str, Any]:
-    jobs: Dict[str, Any] = {}
-    root = _openai_caption_batch_root()
-    try:
-        children = [child for child in root.iterdir() if child.is_dir()]
-    except Exception:
-        children = []
-    for child in children:
-        path = child / "openai_batch_job.json"
-        if not path.exists():
-            continue
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        if isinstance(payload, Mapping):
-            entry = _openai_caption_batch_ledger_entry(payload)
-            if entry.get("job_id"):
-                jobs[str(entry["job_id"])] = entry
-    ledger = {
-        "format": "tator_openai_caption_batch_ledger_v1",
-        "updated_at": _openai_caption_batch_now(),
-        "jobs": jobs,
-    }
-    try:
-        path = _openai_caption_batch_ledger_path()
-        tmp_path = path.with_suffix(".json.tmp")
-        tmp_path.write_text(json.dumps(ledger, indent=2, sort_keys=True), encoding="utf-8")
-        tmp_path.replace(path)
-    except Exception:
-        logger.debug("Failed to rebuild OpenAI caption Batch ledger", exc_info=True)
-    return ledger
 
 
 def _openai_caption_batch_build_target_snapshot(

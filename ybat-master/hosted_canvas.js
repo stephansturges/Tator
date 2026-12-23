@@ -493,8 +493,17 @@
             captionJobContexts.set(id, body); activeTools.set(id, { id, operation: "qwen_caption_job", state: resumed.status });
             return jsonResponse(resumed);
         }
-        const job = await api(`/api/hosted/tools/caption-jobs/${id}${action ? "/" + action : ""}`,
-            action === "cancel" ? { operation_id: uuid() } : undefined);
+        let job;
+        try {
+            job = await api(`/api/hosted/tools/caption-jobs/${id}${action ? "/" + action : ""}`,
+                action === "cancel" ? { operation_id: uuid() } : undefined);
+        } catch (error) {
+            // The page stops following a job after a failed poll. A later good poll of the same job lists it again.
+            activeTools.delete(id); throw error;
+        } finally {
+            // A cancelled job may still report "running" for a moment, and nothing asks for it again.
+            if (action === "cancel") { activeTools.delete(id); captionJobContexts.delete(id); }
+        }
         const state = job.status || job.state;
         if (["completed", "failed", "cancelled", "interrupted", "waiting_for_editor"].includes(state)) activeTools.delete(id);
         else if (captionJobContexts.has(id)) activeTools.set(id, { id, operation: "qwen_caption_job", state });
@@ -512,7 +521,7 @@
         if (["/qwen/cancel", "/qwen/caption/cancel"].includes(path)) {
             const targets = [...activeTools.values()].filter((item) => path === "/qwen/cancel" ? (item.operation.startsWith("qwen_") || item.operation === "edr_prepass") : ["qwen_caption", "qwen_caption_job"].includes(item.operation));
             await Promise.all(targets.map((item) => item.operation === "qwen_caption_job"
-                ? api(`/api/hosted/tools/caption-jobs/${item.id}/cancel`, { operation_id: uuid() })
+                ? api(`/api/hosted/tools/caption-jobs/${item.id}/cancel`, { operation_id: uuid() }).finally(() => { activeTools.delete(item.id); captionJobContexts.delete(item.id); })
                 : api(`/api/hosted/tools/requests/${item.id}/cancel`, {})));
             return jsonResponse({ cancelled: targets.length });
         }

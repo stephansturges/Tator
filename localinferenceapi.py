@@ -86647,21 +86647,6 @@ CLASS_ANALYSIS_QWEN_REVIEW_OPTIONAL_PREFINAL_TOOLS: Set[str] = {
     "inspect_local_consensus_context",
 }
 
-CLASS_ANALYSIS_QWEN_REVIEW_ROUTER_ACTIONS: Tuple[str, ...] = (
-    "finalize_now",
-    "inspect_local_consensus_context",
-)
-
-CLASS_ANALYSIS_QWEN_REVIEW_ROUTER_REASON_CODES: Tuple[str, ...] = (
-    "evidence_complete",
-    "needs_same_image_consensus",
-    "target_quality_not_clear",
-    "target_quality_not_reviewable",
-    "no_suggested_class",
-    "local_consensus_disabled",
-    "policy_blocked",
-)
-
 CLASS_ANALYSIS_QWEN_REVIEW_CUE_VERIFIER_REQUIRED_FIELDS: Tuple[str, ...] = (
     "verified",
     "target_class",
@@ -86697,56 +86682,6 @@ def _class_analysis_qwen_review_cue_verifier_required_fields_text() -> str:
 
 def _class_analysis_qwen_review_cue_verifier_optional_fields_text() -> str:
     return ", ".join(CLASS_ANALYSIS_QWEN_REVIEW_CUE_VERIFIER_OPTIONAL_FIELDS)
-
-
-def _class_analysis_qwen_review_router_tool_spec(
-    *,
-    allow_local_consensus: bool,
-) -> Dict[str, Any]:
-    """Hermes/Qwen-style single-tool schema for the routing state.
-
-    The controller, not the model, decides which tool schemas are visible in
-    each state. This mirrors the OpenClaw-style separation between state policy
-    and model output: the model receives one narrow function contract instead
-    of an open-ended toolbox.
-    """
-    action_enum = ["finalize_now"]
-    if allow_local_consensus:
-        action_enum.append("inspect_local_consensus_context")
-    return {
-        "name": "route_review",
-        "description": (
-            "Choose whether required evidence is enough for a final class review, "
-            "or whether the single optional local-consensus evidence module is required."
-        ),
-        "parameters": {
-            "type": "object",
-            "additionalProperties": False,
-            "properties": {
-                "action": {
-                    "type": "string",
-                    "enum": action_enum,
-                    "description": "Next controller action.",
-                },
-                "reason_code": {
-                    "type": "string",
-                    "enum": list(CLASS_ANALYSIS_QWEN_REVIEW_ROUTER_REASON_CODES),
-                    "description": "Short reason for the route.",
-                },
-                "confidence": {
-                    "type": "number",
-                    "minimum": 0.0,
-                    "maximum": 1.0,
-                    "description": "Confidence in the route, not the final class decision.",
-                },
-                "rationale_short": {
-                    "type": "string",
-                    "description": "Under 20 words; no hidden reasoning.",
-                },
-            },
-            "required": ["action", "reason_code", "confidence", "rationale_short"],
-        },
-    }
 
 
 def _class_analysis_qwen_review_final_tool_spec(labelmap: Sequence[str]) -> Dict[str, Any]:
@@ -87362,56 +87297,6 @@ def _class_analysis_qwen_review_local_consensus_policy(
     return {
         "allowed": not reasons,
         "reasons": reasons,
-    }
-
-
-def _class_analysis_qwen_review_validate_router(
-    payload: Dict[str, Any],
-    *,
-    local_consensus_enabled: bool,
-    visual_quality: Dict[str, Any],
-    point: Dict[str, Any],
-    executed_tools: Set[str],
-) -> Dict[str, Any]:
-    args = _class_analysis_qwen_review_tool_arguments(
-        payload,
-        expected_name="route_review",
-        aliases={"router", "route", "review_route"},
-    )
-    action = str(args.get("action") or "").strip()
-    reason_code = str(args.get("reason_code") or "").strip() or "evidence_complete"
-    rationale_short = str(args.get("rationale_short") or "").strip()[:240]
-    try:
-        confidence = float(args.get("confidence"))
-    except Exception:
-        confidence = 0.0
-    if not math.isfinite(confidence):
-        confidence = 0.0
-    confidence = max(0.0, min(1.0, confidence))
-    if action not in CLASS_ANALYSIS_QWEN_REVIEW_ROUTER_ACTIONS:
-        raise ValueError("router action must be finalize_now or inspect_local_consensus_context")
-    policy = _class_analysis_qwen_review_local_consensus_policy(
-        local_consensus_enabled=local_consensus_enabled,
-        visual_quality=visual_quality,
-        point=point,
-        executed_tools=executed_tools,
-    )
-    policy_reasons = list(policy.get("reasons") or [])
-    if action == "inspect_local_consensus_context" and not bool(policy.get("allowed")):
-        action = "finalize_now"
-        reason_code = "policy_blocked"
-        confidence = min(confidence, 0.35)
-    if action == "finalize_now" and reason_code == "needs_same_image_consensus":
-        reason_code = "evidence_complete"
-    if reason_code not in CLASS_ANALYSIS_QWEN_REVIEW_ROUTER_REASON_CODES:
-        reason_code = "evidence_complete"
-    return {
-        "action": action,
-        "reason_code": reason_code,
-        "confidence": confidence,
-        "rationale_short": rationale_short,
-        "policy_allowed_local_consensus": bool(policy.get("allowed")),
-        "policy_reasons": policy_reasons,
     }
 
 CLASS_ANALYSIS_QWEN_REVIEW_EVIDENCE_LEVELS: Tuple[str, ...] = ("strong", "moderate", "weak", "none")
@@ -92921,48 +92806,6 @@ Decision policy:
   cases.
 The controller budget is {max_turns} model turns, but your active state may be
 stricter."""
-
-
-def _class_analysis_qwen_review_router_instruction(
-    *,
-    evidence_ids: Set[str],
-    point: Dict[str, Any],
-    visual_quality: Dict[str, Any],
-    local_consensus_policy: Dict[str, Any],
-) -> Dict[str, Any]:
-    evidence_list = ", ".join(sorted(evidence_ids)) or "(none)"
-    quality_summary = _class_analysis_qwen_review_quality_summary(visual_quality)
-    allowed = bool(local_consensus_policy.get("allowed"))
-    reasons = ", ".join(str(item) for item in (local_consensus_policy.get("reasons") or [])) or "none"
-    action_policy = (
-        "Allowed actions: finalize_now or inspect_local_consensus_context. Choose local consensus only when same-image annotation consensus is genuinely the missing context."
-        if allowed
-        else f"Allowed action: finalize_now only. Local consensus is blocked by backend policy: {reasons}."
-    )
-    return {
-        "role": "user",
-        "content": [
-            {
-                "type": "text",
-                "text": "\n".join(
-                    [
-                        "Router state.",
-                        "Required evidence has been rendered by the controller.",
-                        'Expected shape: {"name":"route_review","arguments":{"action":"finalize_now","reason_code":"evidence_complete","confidence":0.0,"rationale_short":"short reason"}}',
-                        f"Available evidence ids: {evidence_list}.",
-                        f"Current class: {point.get('class_name')}",
-                        f"Suggested class: {point.get('suggested_neighbor_class') or '(none)'}",
-                        quality_summary,
-                        action_policy,
-                        "Return only route_review.",
-                        "Use reason_code=evidence_complete when final evidence is enough.",
-                        "Use reason_code=needs_same_image_consensus only when local consensus is allowed and necessary.",
-                        "Do not finalize the class here; this state only chooses the next controller action.",
-                    ]
-                ),
-            }
-        ],
-    }
 
 
 def _class_analysis_qwen_review_final_instruction(

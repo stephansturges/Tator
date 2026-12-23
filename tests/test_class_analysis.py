@@ -1297,10 +1297,6 @@ def test_class_analysis_qwen_review_system_prompt_gates_local_consensus_tool():
     assert "active schema" in default_text
     assert "inspect_local_consensus_context" not in enabled_text
     assert "controller renders one local-consensus context" in enabled_text
-    default_router = api._class_analysis_qwen_review_router_tool_spec(allow_local_consensus=False)
-    enabled_router = api._class_analysis_qwen_review_router_tool_spec(allow_local_consensus=True)
-    assert default_router["parameters"]["properties"]["action"]["enum"] == ["finalize_now"]
-    assert "inspect_local_consensus_context" in enabled_router["parameters"]["properties"]["action"]["enum"]
 
 
 def test_class_analysis_qwen_review_system_prompt_preserves_limited_advisory_changes():
@@ -1315,58 +1311,34 @@ def test_class_analysis_qwen_review_system_prompt_preserves_limited_advisory_cha
     assert "may only return an advisory confirm_current" not in text
 
 
-def test_class_analysis_qwen_review_router_policy_allows_limited_local_consensus():
+def test_class_analysis_qwen_review_policy_allows_limited_local_consensus():
     point = {"class_name": "PoleFixture", "suggested_neighbor_class": "SmallVehicle"}
     limited_quality = {"tier": "limited"}
-    payload = {
-        "name": "route_review",
-        "arguments": {
-            "action": "inspect_local_consensus_context",
-            "reason_code": "needs_same_image_consensus",
-            "confidence": 0.9,
-            "rationale_short": "Need dot context.",
-        },
-    }
 
-    router = api._class_analysis_qwen_review_validate_router(
-        payload,
+    policy = api._class_analysis_qwen_review_local_consensus_policy(
         local_consensus_enabled=True,
         visual_quality=limited_quality,
         point=point,
         executed_tools=set(),
     )
 
-    assert router["action"] == "inspect_local_consensus_context"
-    assert router["reason_code"] == "needs_same_image_consensus"
-    assert router["policy_allowed_local_consensus"] is True
-    assert router["policy_reasons"] == []
+    assert policy["allowed"] is True
+    assert policy["reasons"] == []
 
 
-def test_class_analysis_qwen_review_router_policy_masks_poor_local_consensus():
+def test_class_analysis_qwen_review_policy_masks_poor_local_consensus():
     point = {"class_name": "PoleFixture", "suggested_neighbor_class": "SmallVehicle"}
     poor_quality = {"tier": "poor"}
-    payload = {
-        "name": "route_review",
-        "arguments": {
-            "action": "inspect_local_consensus_context",
-            "reason_code": "needs_same_image_consensus",
-            "confidence": 0.9,
-            "rationale_short": "Need dot context.",
-        },
-    }
 
-    router = api._class_analysis_qwen_review_validate_router(
-        payload,
+    policy = api._class_analysis_qwen_review_local_consensus_policy(
         local_consensus_enabled=True,
         visual_quality=poor_quality,
         point=point,
         executed_tools=set(),
     )
 
-    assert router["action"] == "finalize_now"
-    assert router["reason_code"] == "policy_blocked"
-    assert router["confidence"] <= 0.35
-    assert "target_quality_not_reviewable" in router["policy_reasons"]
+    assert policy["allowed"] is False
+    assert "target_quality_not_reviewable" in policy["reasons"]
 
 
 def test_class_analysis_qwen_review_compact_final_schema_expands_to_full_audit_payload():

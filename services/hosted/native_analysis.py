@@ -76,12 +76,12 @@ def _failure_reason(error: BaseException) -> str | None:
         return detail
     if text.startswith("Training needs training and validation images"):
         return "training_validation_split_required"
-    if text.startswith(("Failed to load CLIP backbone", "Failed to load DINOv3 backbone", "cradio_load_failed", "cradio_transformers_unavailable")):
-        return "model_unavailable"
     if text.startswith(("The fixed training split lacks classes", "Classifier samples require nonempty")):
         return "classifier_classes_missing"
     if "CUDA" in text and any(marker in text for marker in ("not available", "Invalid CUDA", "not compiled", "no CUDA GPUs", "No CUDA GPUs")):
         return "gpu_unavailable"
+    if "out of memory" not in text and text.startswith(("Failed to load CLIP backbone", "Failed to load DINOv3 backbone", "cradio_load_failed", "cradio_transformers_unavailable")):
+        return "model_unavailable"
     return None
 
 

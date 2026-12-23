@@ -644,7 +644,8 @@ class ToolController:
                 "LEFT JOIN hosted_archived_datasets a ON a.dataset_id=d.id ORDER BY d.name")
                 if (json.loads(settings).get("classifier") or {}).get("model_id") == model_id]
             if users:
-                raise DomainError("tool_model_in_use", 409, f"{model_id} is the class predictor of {', '.join(users)}. Set another one, or No class predictor, there first.")
+                restore = " Restore an archived dataset to change it." if any(name.endswith(" (archived)") for name in users) else ""
+                raise DomainError("tool_model_in_use", 409, f"{model_id} is the class predictor of {', '.join(users)}. Set another one, or No class predictor, there first.{restore}")
             recipes = [name for name, value in con.execute("SELECT model_id,definition_json FROM hosted_tool_models ORDER BY model_id")
                        if model_id in (json.loads(value).get("components") or {}).values()]
             if recipes:

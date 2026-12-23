@@ -830,8 +830,9 @@ class HostedOperations:
                         if definition.get('recipe_file') not in definition['files']:
                             raise ValueError('SAM3 recipe file missing from manifest')
                     hashes = [definition[key] for key in ("checkpoint_sha256", "bpe_sha256", "metadata_sha256") if definition.get(key)]
-                    for field in ("files", "adapter_files"):
-                        contents = definition.get(field, {})
+                    source = definition.get("source") if isinstance(definition.get("source"), dict) else {}
+                    encoder = source.get("encoder") if isinstance(source.get("encoder"), dict) else {}
+                    for contents in (definition.get("files", {}), definition.get("adapter_files", {}), encoder.get("files", {})):
                         if not isinstance(contents, dict):
                             raise ValueError("invalid model directory manifest")
                         for name, file_digest in contents.items():

@@ -383,11 +383,43 @@ refused with a sentence asking for a new run. Selecting it is the separate
 links. Auto Class never proposes a background class: when the head's best
 answer is background, the worker returns the best dataset class instead.
 
-The training child's ``HOME`` is private, so a CLIP backbone must be given to
-the job as a verified ``cache_inputs`` entry with namespace ``clip`` and
-``relative_path`` ``ViT-B-32.pt`` (the file name ``clip.load`` uses, under
-``~/.cache/clip``); otherwise ``clip.load`` tries to download it. DINOv3
-encoders come through the ``huggingface`` namespace.
+``POST /datasets/{id}/classifier/clear`` leaves a dataset without a class
+predictor. ``POST /models/{model_id}/remove`` takes an installed class predictor
+off the server. It is refused with the names of the datasets that use it,
+archived ones included, and while an installed recipe contains it. The training
+result is kept, so the predictor can be installed again.
+
+Image encoders of class predictors
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A class predictor works only with the image encoder it was trained on.
+``classes.json`` names the encoder files the run loaded, the run publishes them
+with its result, and installing the predictor installs those same files with it.
+Annotators' workers check their checksums and load them, with the loader and
+image preparation that training used, so they need no download and no model
+folder of their own. The files are stored once, however many predictors share
+them. Predictors installed before this version load their encoder by its public
+name, as before.
+
+What a ``clip_training`` task needs in ``cache_inputs``:
+
+* CLIP: namespace ``clip`` and the file name ``clip.load`` uses. The Standard
+  task (``clip_training`` in the model example) needs ``ViT-B-32.pt`` (about
+  354 MB); the Stronger task (``clip_training_strong``: ViT-L/14 with an MLP
+  head) needs ``ViT-L-14.pt`` (about 933 MB). Without the entry ``clip.load``
+  tries to download the file. Every annotator who uses Auto Class loads a copy
+  of the encoder on the GPU, so allow more memory per person for Stronger.
+* DINOv3: every file of the model's package under namespace ``models``, and
+  ``DINOV3_TORCH_MODEL_ROOT`` in ``model_environment``, as in the Incoming
+  diversity example below. The package folder is the model name with ``/``
+  written as ``--``, and it needs ``config.json`` and ``model.safetensors``.
+* C-RADIO: the same with ``CRADIO_TORCH_MODEL_ROOT``, and also
+  ``preprocessor_config.json`` and the package's Python sources.
+
+A DINOv3 or C-RADIO task without those files is shown as unavailable and cannot
+start, because annotators could not load its result. Class predictors always
+train in Torch, as annotators' workers do, so an MLX package does not count.
+A server may list only one of the tasks; each entry is independent.
 
 Models trained in the workbench
 -------------------------------
@@ -956,8 +988,9 @@ lists::
 
 The `model example <../deployment/hosted/models.example.json>`_ holds this task
 together with ``dqe`` and ``pruning`` tasks for the thorough recipe (DINOv3,
-C-RADIO and SAM3), a ``clip_training`` task (Train class predictor) with its
-CLIP backbone as a ``clip`` cache input, and a ``yolo_training`` task. Replace every ``sha256`` and ``size_bytes`` with the real
+C-RADIO and SAM3), and the Standard and Stronger class predictor tasks, each
+with its CLIP backbone as a ``clip`` cache input. A task's ``description`` is
+shown in the launcher. Replace every ``sha256`` and ``size_bytes`` with the real
 values (``sha256sum`` and ``stat -c %s``). A directory named in
 ``model_environment`` must contain exactly the listed files: list every file of
 the C-RADIO package, including its Python sources, not only the three the

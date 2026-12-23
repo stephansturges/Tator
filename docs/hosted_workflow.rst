@@ -132,9 +132,10 @@ tools; on a phone the bar folds behind **Administrator tools**. Leaving
 annotation for an analysis saves the current image and releases its editing
 reservation first; a failed save keeps you on the image. These destinations use
 the hosted dataset and its versioned analysis results, and every dialog names
-the dataset it opened for. When the server runs the `admin workbench
-<hosted_workbench.rst>`_, the tool entries open the full original tools instead
-and **More tools** appears. The administrator navigation is never shown to
+the dataset it opened for. **Train models** holds **Class predictor** and
+**SALAD descriptor**. When the server runs the `admin workbench
+<hosted_workbench.rst>`_, the tool entries except **Class predictor** open the
+full original tools instead and **More tools** appears. The administrator navigation is never shown to
 annotators. A link that opens a tool (``?tool=``) or a result (``?analysis=``)
 opens it once and then leaves the address, which keeps the result's dataset.
 
@@ -559,7 +560,9 @@ without sharing their interactive SAM state.
 
 Administrators install server-configured packages and select **Dataset detector**,
 **Dataset class predictor** and **Dataset detection recipe** in **Tools & models**.
-Each model label must map to a dataset class. **Your segmentation model** lets
+Each model label must map to a dataset class. **No class predictor** turns Auto
+Class off for the dataset, and **Remove from server…** deletes an installed
+class predictor that no dataset uses. **Your segmentation model** lets
 each user choose any installed SAM1 or SAM3 model with **Use this SAM model**.
 SAM availability is installation-wide, not a dataset permission. Backend
 capabilities still matter: the Apple MLX SAM3 bridge supports point and box

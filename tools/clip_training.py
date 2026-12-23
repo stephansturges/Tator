@@ -51,6 +51,7 @@ from utils.embedding_recipe import (
     normalize_rows as _embedding_normalize_rows,
     preprocess_crop as _embedding_preprocess_crop,
 )
+from services.dinov3_runtime import load_dinov3_torch, pool_dinov3_outputs
 from utils.classifier_utils import _is_background_class_name
 from utils.labels import _normalize_class_name_for_match
 from utils.cradio_embedding import (
@@ -726,11 +727,6 @@ def _load_dinov3(model_name: str, device: str) -> Tuple[Any, Any]:
                 raise TrainingError(f"Failed to load MLX-DINOv3 backend: {exc}") from exc
             logger.warning("MLX-DINOv3 auto backend failed for %s; falling back to Torch: %s", model_name, exc)
 
-    try:
-        from transformers import AutoImageProcessor, AutoModel
-    except Exception as exc:  # noqa: BLE001
-        raise TrainingError(f"DINOv3 requires transformers: {exc}") from exc
-
     def _format_hf_error(err: Exception) -> str:
         msg = str(err)
         lowered = msg.lower()
@@ -746,15 +742,9 @@ def _load_dinov3(model_name: str, device: str) -> Tuple[Any, Any]:
         return msg
 
     try:
-        from services.dinov3_runtime import native_dinov3_package, DinoV3RecipeProcessor
-        package = native_dinov3_package(model_name)
-        processor = DinoV3RecipeProcessor() if package else AutoImageProcessor.from_pretrained(model_name)
-        model = AutoModel.from_pretrained(str(package), local_files_only=True) if package else AutoModel.from_pretrained(model_name)
+        return load_dinov3_torch(model_name, device)
     except Exception as exc:  # noqa: BLE001
         raise TrainingError(f"Failed to load DINOv3 backbone '{model_name}': {_format_hf_error(exc)}") from exc
-    model.eval()
-    model.to(device)
-    return model, processor
 
 
 def _dinov3_backend_name(model: Any) -> str:
@@ -940,19 +930,10 @@ def _encode_batch_dinov3(
         batch = processor(images=list(images), return_tensors="pt")
         batch = {k: v.to(device) for k, v in batch.items()}
         outputs = model(**batch)
-        pooling_norm = _embedding_normalize_dinov3_pooling(pooling)
-        last_hidden = getattr(outputs, "last_hidden_state", None)
-        feats = getattr(outputs, "pooler_output", None) if pooling_norm == "pooler" else None
-        if feats is None and pooling_norm == "patch_mean" and last_hidden is not None and last_hidden.ndim == 3 and last_hidden.shape[1] > 1:
-            feats = last_hidden[:, 1:, :].mean(dim=1)
-        elif feats is None and pooling_norm == "cls_patch_concat" and last_hidden is not None and last_hidden.ndim == 3 and last_hidden.shape[1] > 1:
-            cls_feats = torch.nn.functional.normalize(last_hidden[:, 0, :], dim=-1)
-            patch_feats = torch.nn.functional.normalize(last_hidden[:, 1:, :].mean(dim=1), dim=-1)
-            feats = torch.cat([cls_feats, patch_feats], dim=-1)
-        elif feats is None:
-            if last_hidden is None:
-                raise TrainingError("DINOv3 output missing pooler_output/last_hidden_state.")
-            feats = last_hidden[:, 0, :]
+        try:
+            feats = pool_dinov3_outputs(model, outputs, _embedding_normalize_dinov3_pooling(pooling))
+        except ValueError as exc:
+            raise TrainingError(str(exc)) from exc
         if normalize:
             feats = feats / feats.norm(dim=-1, keepdim=True)
     return feats.detach().cpu().numpy().astype(np.float32)
@@ -3012,7 +2993,7 @@ def train_clip_from_yolo(
 
         phase_timings["train"] = time.perf_counter() - train_start
 
-        _safe_progress(progress_cb, 0.75, f"Saving classifier to {model_output} and labelmap to {labelmap_output} ...")
+        _safe_progress(progress_cb, 0.75, "Saving classifier and labelmap ...")
         save_start = time.perf_counter()
         _check_cancel()
         joblib.dump(clf, model_output, compress=3)

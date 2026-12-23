@@ -11,7 +11,8 @@
     const controls = node("section"), history = node("section"), content = node("section");
     const close = node("button", "Close"); close.onclick = () => dialog.close();
     const title = node("h2", "Server jobs");
-    dialog.append(title, node("p", "Every run uses a fixed copy of the confirmed image list and annotation versions. Incoming work is excluded. Heavy compute pauses annotation assistance; manual editing and saving continue."), notice, controls, history, content, close);
+    const progressBar = node("progress"); progressBar.max = 1; progressBar.hidden = true; progressBar.setAttribute("aria-label", "Task progress");
+    dialog.append(title, node("p", "Every run uses a fixed copy of the confirmed image list and annotation versions. Incoming work is excluded. Heavy compute pauses annotation assistance; manual editing and saving continue."), notice, progressBar, controls, history, content, close);
     document.body.append(dialog);
     let epoch = 0, datasetId = "", currentJob = null, timer = null, activeRequest = null, cancel = null, selectedOperation = null;
     const operationNames = {dqe: "Data Quality Explorer", pruning: "Dataset pruning", ingestion: "Data ingestion", clip_training: "Train class predictor", yolo_training: "Train YOLO", rfdetr_training: "Train RF-DETR", qwen_training: "Train Qwen", salad_training: "Train SALAD descriptor", caption_export: "Export captions for training"};
@@ -20,6 +21,8 @@
     const licences = {yolo_training: "I have read and accept the Ultralytics YOLO licence terms", rfdetr_training: "I have read and accept the RF-DETR licence terms"};
     // Launcher order: the quick, read-only tasks first; exports last.
     const taskOrder = ["statistics", "dqe", "pruning", "ingestion", "clip_training", "yolo_training", "rfdetr_training", "qwen_training", "salad_training", "caption_export"];
+    // Not offered any more; their saved results stay readable.
+    const hiddenTasks = new Set(["yolo_training", "rfdetr_training", "qwen_training"]);
     const trainingTasks = new Set(["clip_training", "yolo_training", "rfdetr_training", "qwen_training"]);
     // Trainers whose result can be installed as a model, and what it becomes.
     const installable = {yolo_training: {kind: "detector", noun: "detector", short: "yolo"}, rfdetr_training: {kind: "detector", noun: "detector", short: "rfdetr"},
@@ -29,7 +32,7 @@
         worker_operation_failed: "The task failed on the server; its log is kept on the server.", worker_failed: "The task failed on the server; its log is kept on the server.", worker_disconnected: "The compute worker stopped unexpectedly; its log is kept on the server.", worker_protocol_invalid: "The compute worker sent an unreadable reply; its log is kept on the server.", worker_termination_failed: "The compute worker could not be stopped cleanly; an administrator should check the server.",
         runtime_cancelled: "The task was cancelled.", request_cancelled: "The task was cancelled.", runtime_closed: "The compute service shut down before the task finished. Start it again.", control_restarted: "The server restarted while the task ran. Start it again.", supervisor_closed: "The server restarted while the task ran. Start it again.", runtime_queue_full: "Too many tasks are waiting. Try again when the current task finishes.", runtime_heavy_window_busy: "Another administrator task is running. Try again when it finishes.", runtime_configuration_changed: "The server's model configuration changed. Start the task again.", runtime_authority_changed: "Your account changed while the task ran. Sign in again and restart it.", runtime_owner_limit: "You already have the maximum number of running tasks.", runtime_payload_budget_exceeded: "The task's input is too large for this server's limits.",
         heavy_disk_insufficient: "The server does not have enough free scratch disk space for this task.", heavy_tool_not_configured: "This task is not configured on this server.", heavy_job_interrupted: "The task was interrupted, for example by a server restart. Start it again.", native_analysis_interrupted: "The task was interrupted, for example by a server restart. Start it again.", heavy_job_authority_revoked: "Your administrator access changed while the task ran.",
-        native_model_not_verified: "A model file failed verification. An administrator must reinstall it.", native_cache_input_missing: "A model file listed for this task is missing on the server. Ask the operator to install it or correct the task's file list.", native_cache_input_mismatch: "A model file listed for this task does not match the size or checksum in the server configuration. Ask the operator to correct the task's file list.", native_cache_source_not_allowed: "A model file listed for this task is outside the task's allowed folders. Ask the operator to correct the task's file list.", native_parameters_not_allowed: "This task's server configuration does not allow one of the chosen settings.", native_model_environment_invalid: "A model's runtime environment is not set up correctly on this server.", analysis_validation_split_required: "Training needs training and validation images; add images or capture groups so some can be held out.",
+        native_model_not_verified: "A model file failed verification. An administrator must reinstall it.", native_cache_input_missing: "A model file listed for this task is missing on the server. Ask the operator to install it or correct the task's file list.", native_cache_input_mismatch: "A model file listed for this task does not match the size or checksum in the server configuration. Ask the operator to correct the task's file list.", native_cache_source_not_allowed: "A model file listed for this task is outside the task's allowed folders. Ask the operator to correct the task's file list.", native_parameters_not_allowed: "This task's server configuration does not allow one of the chosen settings.", native_model_environment_invalid: "A model's runtime environment is not set up correctly on this server.", analysis_validation_split_required: "Training needs both training and validation images. Set some images to Validation, or leave images from more than one capture group unsplit, so that some can be held out.",
         analysis_snapshot_stale: "The confirmed images changed since this run was prepared. Start a new run.", analysis_snapshot_identity_changed: "The confirmed images changed while the task was preparing. Start it again.", analysis_media_changed: "An image file changed while the task was preparing. Start it again.", analysis_manifest_changed: "The confirmed images changed while the task was preparing. Start it again.", analysis_materialization_changed: "The task's prepared images changed. Start it again.", native_annotation_identity_changed: "Annotations changed while the task was running. Start it again.", native_cache_input_changed: "A cached input changed while the task was running. Start it again.",
         native_yolo_terms_required: "YOLO training needs the Ultralytics licence accepted: tick the licence box when you start the task.", native_rfdetr_terms_required: "RF-DETR training needs the RF-DETR licence accepted: tick the licence box when you start the task.",
         native_gpu_unavailable: "The task needs a GPU, but none is available to it on the server. Ask the operator to check the GPU or the task's device setting.", native_classifier_classes_missing: "The class predictor needs confirmed objects of at least two classes in its training images.", native_dqe_scope_required: "This Data Quality Explorer task needs a class, or all classes, in its server configuration.", native_model_unavailable: "A model this task needs is not installed for server jobs. Ask the operator to add it to the task's verified model files.",
@@ -78,7 +81,9 @@
         const progress = state.state === "admitting" && state.progress?.total ? ` · ${state.progress.done.toLocaleString()} of ${state.progress.total.toLocaleString()} images` : "";
         notice.textContent = state.state === "admitting"
             ? `Preparing inputs: ${(state.phase || "snapshot").replaceAll("_", " ")}${progress}. You can cancel until the run starts.`
-            : `${stateNames[state.state] || state.state.replaceAll("_", " ")}${state.error ? ": " + computeError(state.error) : ""}`;
+            : `${stateNames[state.state] || state.state.replaceAll("_", " ")}${state.error ? ": " + computeError(state.error) : state.progress ? ` · ${Math.round(state.progress.fraction * 100)}% · ${state.progress.message}` : ""}`;
+        progressBar.hidden = state.state !== "running" || !state.progress;
+        if (!progressBar.hidden) progressBar.value = state.progress.fraction;
         notice.dataset.error = String(Boolean(state.error) || ["failed", "interrupted", "unavailable"].includes(state.state));
         if (["completed", "failed", "cancelled", "interrupted", "stale", "unavailable"].includes(state.state)) {
             activeRequest = null; cancel?.remove(); cancel = null;
@@ -87,7 +92,7 @@
         } else watchAgain(requestId, ticket);
     }
     async function track(requestId, ticket) {
-        clearTimeout(timer); activeRequest = requestId; cancel?.remove();
+        clearTimeout(timer); activeRequest = requestId; cancel?.remove(); progressBar.hidden = true;
         cancel = act(controls, "Cancel this compute task", async () => {
             if (activeRequest !== requestId) return;
             await api(`/tools/requests/${encodeURIComponent(requestId)}/cancel`, {});
@@ -148,12 +153,12 @@
         title.textContent = `${operationNames[selectedOperation] || "Server jobs"}${name ? ` · ${name}` : ""}`;
         disposeGraph?.(); disposeGraph = null;
         clearTimeout(timer); currentJob = null; activeRequest = null; cancel?.remove(); cancel = null; const ticket = ++epoch; datasetId = app.datasetId;
-        notice.textContent = ""; content.replaceChildren(); controls.replaceChildren(); history.replaceChildren(); dialog.showModal();
+        notice.textContent = ""; progressBar.hidden = true; content.replaceChildren(); controls.replaceChildren(); history.replaceChildren(); dialog.showModal();
         if (!datasetId) { notice.textContent = "Choose a dataset first."; return; }
         const catalog = await api(`/tools/catalog?dataset_id=${encodeURIComponent(datasetId)}`);
         if (!valid(ticket)) return;
         const rank = value => { const index = taskOrder.indexOf(value.operation); return index < 0 ? taskOrder.length : index; };
-        const options = Object.entries(catalog.heavy_job_options || {}).filter(([, value]) => value.operation !== "dqe_review" && (!selectedOperation || value.operation === selectedOperation))
+        const options = Object.entries(catalog.heavy_job_options || {}).filter(([, value]) => value.operation !== "dqe_review" && !hiddenTasks.has(value.operation) && (!selectedOperation || value.operation === selectedOperation))
             .sort(([, a], [, b]) => rank(a) - rank(b));
         const profiles = options.some(([, value]) => value.operation === "ingestion") ? await api(`/datasets/${datasetId}/salad-profiles`) : null;
         if (!valid(ticket)) return;
@@ -170,6 +175,8 @@
             function render() {
                 parameters.replaceChildren(); readers = {};
                 const definition = catalog.heavy_job_options[recipe.value];
+                if (definition.description) parameters.append(node("p", definition.description));
+                if (definition.unavailable) { const problem = node("p", definition.unavailable); problem.setAttribute("role", "alert"); parameters.append(problem); }
                 for (const key of definition.allowed_parameters || []) {
                     if (definition.operation === "ingestion" && ["candidate_image_ids", "salad_head_id", "object_aware", "object_weight", "detector_confidence"].includes(key)) continue;
                     const value = key === "accept_tos" ? Boolean(definition.defaults?.[key]) : definition.defaults?.[key];
@@ -195,6 +202,7 @@
             act(controls, "Start task", async () => {
                 const parameters = Object.fromEntries(Object.entries(readers).map(([key, read]) => [key, read()]));
                 const definition = catalog.heavy_job_options[recipe.value];
+                if (definition.unavailable) throw new Error(definition.unavailable);
                 // A whole-image run sends no object settings at all.
                 if (!parameters.object_aware) for (const key of ["object_aware", "object_weight", "detector_confidence"]) delete parameters[key];
                 if (licences[definition.operation] && readers.accept_tos && !parameters.accept_tos) throw new Error("Tick the licence box to start this training.");

@@ -124,7 +124,7 @@ class ModelRegistry:
         kind = value.get("kind")
         if kind not in {"sam1", "sam3", "yolo", "rfdetr", "classifier", "qwen", "edr", "sam3_recipe"}:
             raise ValueError("hosted_model_kind_unsupported")
-        allowed = {"model_id", "kind", "backend", "checkpoint", "checkpoint_sha256", "model_type", "variant", "labels", "bpe_path", "bpe_sha256", "enable_segmentation", "class_ids", "metadata_path", "metadata_sha256", "model_path", "files", "adapter_path", "adapter_files", "recipe_file", "ensemble_model_file", "ensemble_meta_file", "feature_contract_file", "components", "component_identities", "source"}
+        allowed = {"model_id", "kind", "backend", "checkpoint", "checkpoint_sha256", "model_type", "variant", "labels", "bpe_path", "bpe_sha256", "enable_segmentation", "class_ids", "metadata_path", "metadata_sha256", "model_path", "files", "adapter_path", "adapter_files", "recipe_file", "ensemble_model_file", "ensemble_meta_file", "feature_contract_file", "components", "component_identities", "source", "encoder_path"}
         if set(value) - allowed:
             raise ValueError("hosted_model_settings_unknown")
         # Provenance of a detector or class predictor installed from a server training job's result.
@@ -243,6 +243,10 @@ class ModelRegistry:
         with self._lock:
             self._definitions[model_id] = value
 
+    def remove(self, model_id):
+        with self._lock:
+            self._definitions.pop(model_id, None)
+
     def definition(self, model_id):
         with self._lock:
             if model_id not in self._definitions:
@@ -251,7 +255,7 @@ class ModelRegistry:
 
     def model_identity(self, model_id):
         definition = self.definition(model_id)
-        for field in ("checkpoint", "bpe_path", "metadata_path", "model_path", "adapter_path"):
+        for field in ("checkpoint", "bpe_path", "metadata_path", "model_path", "adapter_path", "encoder_path"):
             definition.pop(field, None)
         return hashlib.sha256(json.dumps(definition, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 

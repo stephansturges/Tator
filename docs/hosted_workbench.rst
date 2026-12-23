@@ -21,10 +21,10 @@ When the server has a workbench, the administrator navigation opens it:
 
 * **Data Quality Explorer**, **Dataset pruning** and **Data ingestion** open the
   matching workbench tab.
-* **Train models** entries open the matching training tab. SALAD training
-  opens Data ingestion, where SALAD heads are trained.
-* **More tools** lists detection recipes, SAM3 recipe mining, the SAM3
-  vocabulary explorer, workbench annotation, workbench datasets and model
+* **Train models** → **SALAD descriptor** opens Data ingestion, where SALAD
+  heads are trained. **Class predictor** opens the hosted training task instead
+  of a workbench tab, because only its result can be given to annotators.
+* **More tools** lists workbench annotation, workbench datasets and model
   settings.
 * **Server jobs** opens the hosted analysis launcher, which runs analysis on
   frozen hosted snapshots as before.

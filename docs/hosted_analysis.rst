@@ -3,12 +3,14 @@ Hosted analysis and training
 
 Administrators open **Data Quality Explorer**, **Dataset pruning** or
 **Data ingestion** from the top navigation in either the dataset workspace or
-annotation view. **Train models** lists the supported training tasks. Each
-entry shows that tool's server-configured tasks and saved results. Leaving the
+annotation view. **Train models** lists **Class predictor** and **SALAD
+descriptor**. Each entry shows that tool's server-configured tasks and saved results. Leaving the
 canvas saves the current image and releases its editing reservation first.
 **Quality & compute** remains the advanced launcher for all job types.
 On a server with the `admin workbench <hosted_workbench.rst>`_, these entries
-open the full workbench tabs instead, and **Server jobs** opens this launcher.
+open the full workbench tabs instead, except **Class predictor**, which always
+opens this launcher, as **Server jobs** does. YOLO, RF-DETR and Qwen training
+are no longer offered; their saved results stay readable.
 Review the parameters and select **Start task** to run the selected operation.
 If no compute recipes are configured, saved results remain readable; an operator
 must configure the available tasks before a new run can start. A dataset without
@@ -19,11 +21,9 @@ dataset, and a training result says how many images it trained and validated on.
 A run that fails says why when the reason is known: the trainer's licence was
 not accepted, the task needs a GPU that is not available, training has no
 validation images, or the class predictor has fewer than two classes. Other
-failures keep their details in the server log of that run. YOLO and RF-DETR
-training run only after their licence is accepted for the run: allow
-``accept_tos`` in the task's ``allowed_parameters`` (with a ``false``
-default), and the launcher shows the licence box, which must be ticked to
-start. Without that setting the launcher warns that the run would be refused.
+failures keep their details in the server log of that run. When every confirmed
+image is set to Train, a training task is refused at once: set some images to
+Validation, or leave them unsplit and the run holds out about a tenth itself.
 A Data Quality Explorer server job reviews all classes of the confirmed dataset
 unless its configuration names a class.
 
@@ -39,7 +39,14 @@ selects **Set dataset detector**. Segmentation runs cannot be installed as a
 detector. See `Hosted inference runtime <hosted_runtime.rst>`_ for the files
 used and the refusals.
 
-A completed **Train class predictor** result says how many validation boxes it
+**Class predictor** trains the model behind annotators' Auto Class. A server
+can offer two recipes: **Standard** (CLIP ViT-B/32) is quick and light;
+**Stronger** (CLIP ViT-L/14 with an MLP head) usually tells similar classes
+apart better, trains longer and needs more GPU memory for each annotator. While
+it runs, the launcher shows the current step and a progress bar; reopen it with
+**Follow this task**.
+
+A completed class predictor result says how many validation boxes it
 named correctly, and per class how many validation boxes there were, the share
 named correctly (recall) and the share correct when it named that class
 (precision). Validation boxes come from the run's validation images only, so
@@ -50,7 +57,10 @@ the result says so, and Auto Class still always proposes a dataset class.
 **Set as this dataset's class predictor…** opens **Tools & models** with the
 labels linked to the classes it was trained on. Classes with fewer than two
 boxes are left out of the head. Annotators' Auto Class uses it once the
-administrator selects **Set dataset classifier**. The trainer runs on the
+administrator selects **Set dataset class predictor**. To turn Auto Class off
+for a dataset, choose **No class predictor** there and select the same button.
+**Remove from server…** deletes an installed predictor that no dataset uses.
+The trainer runs on the
 task's device (``cuda:N``, ``mps`` or ``cpu``), and the result names it; an
 ``mps`` setting no longer falls back to the CPU silently.
 

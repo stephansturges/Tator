@@ -19,6 +19,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 
+from services.hosted.classifier_encoders import encoder_problem
 from services.hosted.config import RFDETR_CLASSES, ModelRegistry, file_digest, model_uses_manifest, validate_model_id, validate_model_member
 from services.hosted.analysis import CanonicalAnalysis
 from services.hosted.artifacts import ArtifactError, ArtifactRef, fsync_directory
@@ -72,6 +73,8 @@ TRAINED_DETECTORS = {"yolo_training": ("yolo", "yolo_runs", ("best.pt",)),
 # (services.hosted.native_analysis._run_classifier).
 TRAINED_CLASSIFIER = {"head": "classifier-output/classifier.pkl", "metadata": "classifier-output/classifier.meta.pkl",
                       "classes": "classifier-output/classes.json"}
+# Trainers that need training and validation images.
+SPLIT_TRAINING = {*TRAINED_DETECTORS, "qwen_training", "clip_training"}
 # Plain text for refusals people meet while annotating; the code stays in "error".
 RUNTIME_MESSAGES = {
     "runtime_automation_paused": "Assistance is paused while an administrator job uses the server's GPU. Manual annotation and saving still work; the tools come back when the job finishes.",
@@ -206,6 +209,12 @@ class InstallModel(BaseModel):
     operation_id: str = Field(min_length=8, max_length=128)
 
 
+class ClearDatasetModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(ge=0)
+    operation_id: str = Field(min_length=8, max_length=128)
+
+
 class InstallTrainedModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
     analysis_job_id: str = Field(min_length=1, max_length=128)
@@ -267,6 +276,11 @@ class ToolController:
             "label": "Caption training export", "factory": NATIVE_ANALYSIS_FACTORY, "device": "cpu",
             "operation": "caption_export", "config": {"native_root": str(Path(root) / "native-caption-export")},
             "allowed_parameters": list(export_defaults), "defaults": export_defaults, "timeout": 1800})
+        # Files of removed models: kept until now, because a running worker may
+        # still reload the settings it started with. They are links to stored artifacts.
+        for directory in self.model_root.iterdir():
+            if directory.name not in {row[0] for row in installed}:
+                shutil.rmtree(directory, ignore_errors=True)
         self.registry = ModelRegistry(allowed_roots=[self.model_root])
         # One damaged installed model must not stop the service: manual
         # annotation and the other tools keep working, and administrators see
@@ -295,6 +309,21 @@ class ToolController:
             body.generation, body.editor_id, workspace_id=body.workspace_id, actor_role=actor.role,
             session_id=actor.session_id, instance_id=actor.instance_id)
 
+    def _link_files(self, directory, target_root, files):
+        """Verified artifacts under their own file names, as links below ``target_root``."""
+        target_root.mkdir(exist_ok=True, mode=0o700)
+        if target_root.is_symlink():
+            raise DomainError("tool_model_definition_invalid", 409)
+        for relative, digest in files.items():
+            validate_model_member(relative)
+            target = target_root / relative
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if any(path.is_symlink() for path in (target, *target.parents)):
+                raise DomainError("tool_model_definition_invalid", 409)
+            self.artifacts.pin(digest, directory)
+            if not target.exists():
+                os.link(directory / digest, target, follow_symlinks=False)
+
     def _load_definition(self, model_id, definition):
         validate_model_id(model_id)
         definition = dict(definition)
@@ -317,20 +346,8 @@ class ToolController:
             for field, folder in (("files", "model"), ("adapter_files", "adapter")):
                 if field not in definition:
                     continue
-                target_root = revision / folder
-                target_root.mkdir(exist_ok=True, mode=0o700)
-                if target_root.is_symlink():
-                    raise DomainError("tool_model_definition_invalid", 409)
-                for relative, digest in definition[field].items():
-                    validate_model_member(relative)
-                    target = target_root / relative
-                    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    if any(path.is_symlink() for path in (target, *target.parents)):
-                        raise DomainError("tool_model_definition_invalid", 409)
-                    self.artifacts.pin(digest, directory)
-                    if not target.exists():
-                        os.link(directory / digest, target, follow_symlinks=False)
-                definition["model_path" if field == "files" else "adapter_path"] = str(target_root)
+                self._link_files(directory, revision / folder, definition[field])
+                definition["model_path" if field == "files" else "adapter_path"] = str(revision / folder)
             self.registry.register(model_id, definition)
             return
         for field in ("checkpoint", "bpe", "metadata"):
@@ -345,6 +362,12 @@ class ToolController:
             if not target.exists():
                 os.link(directory / digest, target, follow_symlinks=False)
             definition["checkpoint" if field == "checkpoint" else field + "_path"] = str(target)
+        encoder = definition.get("source", {}).get("encoder")
+        if encoder:
+            # The image encoder this class predictor was trained on, in the layout its loader expects.
+            folder = directory / ("encoder-" + hashlib.sha256(json.dumps(encoder["files"], sort_keys=True).encode()).hexdigest())
+            self._link_files(directory, folder, encoder["files"])
+            definition["encoder_path"] = str(folder)
         self.registry.register(model_id, definition)
 
     def _reload_model(self, model_id):
@@ -537,14 +560,23 @@ class ToolController:
         # records them separately in classes.json.
         backgrounds = recorded.get("background_classes")
         backgrounds = [name for name in backgrounds if isinstance(name, str)] if isinstance(backgrounds, list) else []
+        references = {"checkpoint": files[TRAINED_CLASSIFIER["head"]], "metadata": files[TRAINED_CLASSIFIER["metadata"]]}
+        # A run from before the encoder was recorded still loads it by its public name.
+        encoder = recorded.get("encoder")
+        if isinstance(encoder, dict):
+            kept = encoder.get("files")
+            if not isinstance(kept, dict) or not kept or any(path not in files for path in kept.values()):
+                raise DomainError("trained_model_encoder_missing", 409, f"This run did not keep the files of its image encoder ({encoder.get('model')}), so annotators could not load the class predictor. Ask the operator to list them in the training task, then train again.")
+            references.update({"encoder:" + name: files[path] for name, path in kept.items()})
+            encoder = {"type": encoder.get("type"), "model": encoder.get("model"), "files": {name: files[path].sha256 for name, path in kept.items()}}
         definition = {"kind": "classifier", "labels": [row["name"] for row in used],
                       "checkpoint_sha256": files[TRAINED_CLASSIFIER["head"]].sha256, "checkpoint_suffix": ".pkl",
                       "metadata_sha256": files[TRAINED_CLASSIFIER["metadata"]].sha256, "metadata_suffix": ".pkl",
                       "source": {"analysis_job_id": job_id, "operation": job["consumer"], "snapshot_id": job["snapshot_id"],
                                  "dataset_id": manifest["dataset_id"], "dataset_name": manifest.get("dataset_name", ""),
                                  "completed_at": job["updated_at"], "dataset_class_ids": [row["id"] for row in used],
-                                 "background_classes": backgrounds}}
-        return definition, {"checkpoint": files[TRAINED_CLASSIFIER["head"]], "metadata": files[TRAINED_CLASSIFIER["metadata"]]}
+                                 "background_classes": backgrounds, **({"encoder": encoder} if encoder else {})}}
+        return definition, references
 
     def install_trained_model(self, actor, job_id, model_id, operation_id):
         """Install the weights a completed server training job published as a tool model.
@@ -593,6 +625,39 @@ class ToolController:
                 {"analysis_job_id": job_id, "model_id": model_id}, publish, admin=True)
             self._load_definition(model_id, definition)
             self.unavailable_models.pop(model_id, None)
+            return result
+
+    def remove_model(self, actor, model_id, operation_id):
+        """Take an installed class predictor off the server, when nothing uses it.
+
+        The training result it came from is kept, so it can be installed again.
+        """
+        self.auth.require_admin(actor)
+        def remove(con):
+            row = con.execute("SELECT definition_json FROM hosted_tool_models WHERE model_id=?", (model_id,)).fetchone()
+            if row is None:
+                raise DomainError("tool_model_not_installed", 404, f"{model_id} is not installed.")
+            if json.loads(row[0])["kind"] != "classifier":
+                raise DomainError("tool_model_kind_invalid", 422, "Only class predictors can be removed here.")
+            users = [name + (" (archived)" if archived else "") for name, archived, settings in con.execute(
+                "SELECT d.name,a.dataset_id IS NOT NULL,s.settings_json FROM hosted_datasets d JOIN hosted_dataset_settings s ON s.dataset_id=d.id "
+                "LEFT JOIN hosted_archived_datasets a ON a.dataset_id=d.id ORDER BY d.name")
+                if (json.loads(settings).get("classifier") or {}).get("model_id") == model_id]
+            if users:
+                raise DomainError("tool_model_in_use", 409, f"{model_id} is the class predictor of {', '.join(users)}. Set another one, or No class predictor, there first.")
+            recipes = [name for name, value in con.execute("SELECT model_id,definition_json FROM hosted_tool_models ORDER BY model_id")
+                       if model_id in (json.loads(value).get("components") or {}).values()]
+            if recipes:
+                raise DomainError("tool_model_in_use", 409, f"{model_id} is part of the installed recipe {', '.join(recipes)}.")
+            con.execute("DELETE FROM hosted_tool_models WHERE model_id=?", (model_id,))
+            con.execute("DELETE FROM hosted_artifact_references WHERE kind='tool_model' AND owner_id=?", (model_id,))
+            return {"model_id": model_id, "removed": True}
+        with self._lock, self.artifacts.exclusive():
+            result = self.store._command(actor, operation_id, "remove_tool_model", {"model_id": model_id}, remove, admin=True)
+            # A replayed command must not touch a model installed under this name since.
+            if not self._installed_definition(model_id):
+                self.registry.remove(model_id)
+                self.unavailable_models.pop(model_id, None)
             return result
 
     def _sam_model_ids(self):
@@ -703,6 +768,26 @@ class ToolController:
         if int((dataset.get("counts") or {}).get("confirmed") or 0) < 2:
             return {**mode, "reason": "Comparing objects needs at least two confirmed images with boxes."}
         return {**mode, "available": True, "selection": selection, "bindings": bindings, "model": model, "dataset": dataset}
+
+    @staticmethod
+    def _heavy_unavailable(definition, parameters):
+        """Why this task cannot give a usable result with these settings, or None."""
+        if definition.get("operation") != "clip_training":
+            return None
+        config = definition.get("config", {})
+        return encoder_problem(config, {**config.get("parameters", {}), **parameters})
+
+    def _check_training_splits(self, dataset_id):
+        """Refuse now what a training run would only find after its inputs were prepared."""
+        with self.store.read_connection() as con:
+            splits = {row[0] for row in con.execute("SELECT DISTINCT split FROM hosted_images WHERE dataset_id=? AND state='confirmed' "
+                                                    "AND id NOT IN (SELECT image_id FROM hosted_archived_images)", (dataset_id,))}
+        if not splits or "unsplit" in splits:
+            return  # The run splits these images itself.
+        for split, name, purpose in (("val", "Validation", "check the result on"), ("train", "Train", "train on")):
+            if split not in splits:
+                raise DomainError("training_split_missing", 409, f"No confirmed image is set to {name}, so there is nothing to {purpose}. "
+                    f"Set some images to {name}, or leave them unsplit and the run holds out about a tenth for validation itself.")
 
     def _qwen_config(self, actor, *, required):
         policy = self.configuration.get("user_qwen", {})
@@ -1047,10 +1132,17 @@ class ToolController:
             with self._lock:
                 self._publishing.discard(request_id)
 
+    @staticmethod
+    def _progress_file(binding):
+        return Path(binding["native_root"]) / f"progress-{binding['request_id']}.json"
+
     def _cleanup(self, request_id):
         with self._lock:
             pinned = self._pins.get(request_id)
             if pinned:
+                binding = self._analysis_binding(request_id)
+                if binding:
+                    self._progress_file(binding).unlink(missing_ok=True)  # Left by a cancelled run.
                 try:
                     shutil.rmtree(pinned[0], ignore_errors=False)
                 except FileNotFoundError:
@@ -1255,7 +1347,7 @@ class ToolController:
         previous = self.store.raw_receipt(actor, body.operation_id)
         if previous:
             result = previous["result"]
-            if previous["operation"] != "patch_dataset_settings" or result.get("id") != dataset_id or result.get("settings", {}).get(kind, {}).get("selection_request") != request:
+            if previous["operation"] != "patch_dataset_settings" or result.get("id") != dataset_id or (result.get("settings", {}).get(kind) or {}).get("selection_request") != request:
                 raise DomainError("operation_id_reused", 409)
             return self.store.disclose_receipt_result(actor, body.operation_id, previous["operation"], result)
         definition = self._definition(body.model_id)
@@ -1280,6 +1372,12 @@ class ToolController:
                 spec, _ = self._spec(actor, dataset_id, "detect_full")
                 self._runtime.register_dataset(dataset_id, spec)
             return result
+
+    def clear_classifier(self, actor, dataset_id, body):
+        """No class predictor for this dataset: Auto Class is off until one is chosen again."""
+        self.auth.require_admin(actor)
+        with self._lock:
+            return self.store.patch_dataset_settings(actor, dataset_id, {"classifier": None}, body.expected_revision, body.operation_id)
 
     def catalog(self, actor, dataset_id=None):
         from services.hosted.caption_case import CaptionSettings
@@ -1330,7 +1428,8 @@ class ToolController:
             result["unavailable_models"] = dict(self.unavailable_models)
             result["heavy_jobs"] = sorted(self.configuration.get("heavy_jobs", {}))
             result["heavy_job_options"] = {name: {"operation": value["operation"],
-                "label": value.get("label", name), "allowed_parameters": heavy_allowed_parameters(value),
+                "label": value.get("label", name), "description": value.get("description", ""), "allowed_parameters": heavy_allowed_parameters(value),
+                "unavailable": self._heavy_unavailable(value, value.get("defaults", {})),
                 "defaults": {key: item for key, item in value.get("defaults", {}).items() if key in value.get("allowed_parameters", [])}}
                 for name, value in self.configuration.get("heavy_jobs", {}).items()}
             if dataset:
@@ -1445,6 +1544,11 @@ class ToolController:
         if binding:
             binding = self._analysis_binding(request_id)
             status.update(analysis_job_id=binding["job_id"], publication_state=binding["state"])
+            if status["state"] == "running":
+                try:
+                    status["progress"] = json.loads(self._progress_file(binding).read_text())
+                except (OSError, ValueError):
+                    pass  # Not every task reports progress, and none at its start.
             if binding["state"] == "complete":
                 status.update(state="completed", error=None, result_available=True)
             elif binding["state"] in {"failed", "cancelled", "interrupted"}:
@@ -1522,6 +1626,11 @@ class ToolController:
                     mode = self._ingestion_object_mode(actor, body.dataset_id, definition)
                     if not mode["available"]:
                         raise DomainError("ingestion_object_mode_unavailable", 409, mode["reason"])
+            if native and definition["operation"] in SPLIT_TRAINING:
+                problem = self._heavy_unavailable(definition, body.parameters)
+                if problem:
+                    raise DomainError("heavy_task_unavailable", 409, problem)
+                self._check_training_splits(body.dataset_id)
             spec = AdapterSpec(definition["factory"], {**definition.get("config", {}),
                 **({"allowed_parameters": heavy_allowed_parameters(definition)} if native else {}),
                 "canonical_root": str(self.media_root)}, definition["device"])
@@ -1902,6 +2011,10 @@ def install_tool_api(app, store, auth, artifacts, actor_dependency, admin_depend
     def install_trained(body: InstallTrainedModel, actor=Depends(admin_dependency)):
         return translate(controller.install_trained_model, actor, body.analysis_job_id, body.model_id, body.operation_id)
 
+    @router.post("/models/{model_id}/remove")
+    def remove_model(model_id: str, body: InstallModel, actor=Depends(admin_dependency)):
+        return translate(controller.remove_model, actor, model_id, body.operation_id)
+
     @router.post("/sam")
     def select_sam(body: ModelSelection, actor=Depends(actor_dependency)):
         return translate(controller.select_sam, actor, body)
@@ -1913,6 +2026,10 @@ def install_tool_api(app, store, auth, artifacts, actor_dependency, admin_depend
     @router.post("/datasets/{dataset_id}/classifier")
     def select_classifier(dataset_id: str, body: DatasetModelSelection, actor=Depends(admin_dependency)):
         return translate(controller.select_dataset_model, actor, dataset_id, body, "classifier")
+
+    @router.post("/datasets/{dataset_id}/classifier/clear")
+    def clear_classifier(dataset_id: str, body: ClearDatasetModel, actor=Depends(admin_dependency)):
+        return translate(controller.clear_classifier, actor, dataset_id, body)
 
     @router.post("/datasets/{dataset_id}/sam3-recipes")
     def select_sam_recipes(dataset_id: str, body: DatasetRecipeSelection, actor=Depends(admin_dependency)):

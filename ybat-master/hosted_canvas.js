@@ -1999,6 +1999,7 @@
             else save().catch(() => {});
         }
     }, 2000);
+    let leaseProblem = null; // the message this check left behind, cleared by its next success
     setInterval(async () => {
         if (!record || !editable || busy || saving || handoff) return;
         const origin = {imageId, generation: record.generation};
@@ -2015,7 +2016,11 @@
                 record = { ...record, current_version: renewed.current_version, version_id: renewed.version_id, generation: renewed.generation };
                 await adoptRetirement(renewed.class_retirement);
             }
-        } catch (error) { if (current()) report(error); }
+            if (leaseProblem !== null) {
+                if (current() && !pending && !rejected && editable && $("hostedSaveState")?.textContent === leaseProblem) status("Connected · edits save automatically");
+                leaseProblem = null;
+            }
+        } catch (error) { if (current()) { report(error); leaseProblem = $("hostedSaveState")?.textContent ?? null; } }
     }, 30000);
     window.addEventListener("beforeunload", (event) => {
         // Undo may reach the saved baseline before the next autosave tick.

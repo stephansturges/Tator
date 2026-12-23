@@ -880,6 +880,22 @@ class ToolController:
                     self._start_publication(row[0])
             return self._runtime
 
+    def stop_unfinished_jobs(self):
+        """At startup, under the control lock: end what the last process left running.
+
+        Nothing starts again by itself. Finished work is kept, a computed result
+        still waiting to be published is published later, and Batch jobs already
+        with the provider are still collected.
+        """
+        self.caption_jobs.stop_unfinished()
+        self.caption_batches.stop_unfinished()
+        self.paid_batches.stop_unfinished()
+        with self.store.transaction() as con:
+            lost = con.execute("SELECT request_id FROM hosted_tool_analysis WHERE state IN ('pending','publishing') AND output_json IS NULL "
+                               "UNION SELECT request_id FROM hosted_heavy_grants WHERE state='active' AND job_id IS NULL").fetchall()
+            for row in lost:
+                self.job_authority.terminal(con, row[0], 'interrupted', 'control_restarted')
+
     def _runtime_options(self):
         """Worker cap, idle unload and GPU placement from ``runtime`` settings."""
         policy = self.configuration.get("runtime", {})
@@ -1285,7 +1301,7 @@ class ToolController:
                   "parameters": {operation: sorted(_parameters_for(operation)) for operation in QWEN_OPERATIONS | SAM_RECIPE_OPERATIONS},
                   "caption_job_parameters": {"caption_request": sorted(_parameters_for("qwen_caption")), "settings": sorted(CaptionSettings.model_fields)},
                   "caption_job_capabilities": {"current_image": True, "dataset_batch": actor.role == "admin", "providers": ["local_qwen"],
-                    "instruction_qa": True, "annotation_writes": False, "automatic_restart_resume": True,
+                    "instruction_qa": True, "annotation_writes": False, "automatic_restart_resume": False,
                     "pilot_certification": actor.role == "admin", "pilot_scope": "hosted_sequential_local_qwen"},
                   "qwen": {key: value for key, value in self.configuration.get("user_qwen", {}).items() if key in {"default_model_id", "allowed_model_ids", "refinement_model_id", "fallback_model_id"}}}
         from services.hosted.paid_caption import PaidCaptionOptions

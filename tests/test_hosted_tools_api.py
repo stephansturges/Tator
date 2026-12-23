@@ -18,6 +18,7 @@ import pytest
 from services.hosted.artifacts import ArtifactStore
 from services.hosted.auth import AuthService
 from services.hosted.errors import DomainError
+from services.hosted.job_notices import install_job_notices
 from services.hosted.runtime import AdapterSpec
 from services.hosted.store import HostedStore
 from services.hosted.tool_api import install_tool_api
@@ -170,6 +171,7 @@ def system(tmp_path, monkeypatch):
         auth.require_admin(actor)
         return actor
     controller = install_tool_api(app, store, auth, artifacts, identity, administrator, root)
+    install_job_notices(app, store, administrator)
     original_spec = controller._spec
     def fixture_spec(actor, dataset_id, operation):
         selected, owner = original_spec(actor, dataset_id, operation)
@@ -894,7 +896,8 @@ def test_edr_package_is_portable_pinned_and_shares_one_stable_dataset_queue(syst
         controller._spec(system["alice"], dataset_id, "edr_prepass")
 
 
-def test_caption_restart_waits_for_real_lease_reacquire_and_consumes_resume_budget(system, monkeypatch):
+def test_caption_restart_stops_the_job_until_a_person_resumes_it(system, monkeypatch):
+    from services.hosted.caption_jobs import CaptionJobRequest
     from services.hosted.tool_api import ToolController
     install(system)
     install(system, "qwen")
@@ -918,20 +921,22 @@ def test_caption_restart_waits_for_real_lease_reacquire_and_consumes_resume_budg
     monkeypatch.setattr(restarted, "_spec", fixture_spec)
     try:
         state = restarted.caption_jobs.status(system["alice"], job_id)
-        assert state["status"] == "waiting_for_editor" and state["auto_resume_count"] == 0
-        assert state["error"] == "editor_lease_expired"
+        assert state["status"] == "interrupted" and state["auto_resume_count"] == 0
+        assert state["message"].startswith("The server restarted.")
         (system["gate"] / "hold-caption-restart.release").touch()
         fresh = system["store"].acquire_editor(system["alice"], image["id"], "alice-new-editor",
             expected_version=image["current_version"], generation=image["generation"])
         resumed = restarted.caption_jobs.resume_waiting(system["alice"], image["id"], "alice-new-editor",
             previous_generation=image["generation"], generation=fresh["generation"], expected_version=fresh["current_version"])
-        assert resumed == [job_id]
+        assert resumed == []
+        assert restarted.caption_jobs.status(system["alice"], job_id)["status"] == "interrupted"
+        restarted.caption_jobs.resume(system["alice"], job_id, CaptionJobRequest(**{**body, "operation_id": op(),
+            "editor_id": "alice-new-editor", "generation": fresh["generation"]}))
         done = eventually(lambda: (value if (value := restarted.caption_jobs.status(system["alice"], job_id))["status"] in {"completed", "failed"} else None))
         assert done["status"] == "completed", done
-        assert done["auto_resume_count"] == 1 and done["context"]["generation"] == fresh["generation"]
+        assert done["auto_resume_count"] == 0 and done["context"]["generation"] == fresh["generation"]
         assert done["result"]["attempts_seen"] == 2
         assert system["store"].image(system["alice"], image["id"])["current_version"] == image["current_version"]
-        assert restarted.caption_jobs._automatic_resume(job_id) is None
     finally:
         restarted.close()
 
@@ -1033,9 +1038,13 @@ def test_caption_batch_restart_reuses_retained_success_without_generating_it_aga
     bind(restarted)
     try:
         state = restarted.caption_batches.status(admin, job["job_id"])
+        assert state["status"] == "interrupted" and state["result"]["processed"] >= 1
+        assert not restarted.caption_batches.threads
+        resume_id = op()
+        restarted.caption_batches.resume(admin, job["job_id"], resume_id)
         finished = eventually(lambda: (value if (value := restarted.caption_batches.status(admin, job["job_id"]))["status"] in {"completed", "failed"} else None))
         assert finished["status"] == "completed", finished
-        assert finished["auto_resume_count"] == 1
+        assert finished["auto_resume_count"] == 0
         assert finished["result"]["attempts_seen"] == 3
         assert (system["gate"] / (first + ".calls")).read_text().count("called") == 1
         assert (system["gate"] / (second + ".calls")).read_text().count("called") == 2
@@ -1046,8 +1055,8 @@ def test_caption_batch_restart_reuses_retained_success_without_generating_it_aga
         def changed_configuration(*_):
             raise DomainError("caption_batch_configuration_changed", 409)
         monkeypatch.setattr(restarted.caption_batches, "_validate", changed_configuration)
-        replay = restarted.caption_batches.resume(admin, job["job_id"], f"batch-auto-{job['job_id']}-1", automatic=True)
-        assert replay["status"] == "completed" and replay["auto_resume_count"] == 1
+        replay = restarted.caption_batches.resume(admin, job["job_id"], resume_id)
+        assert replay["status"] == "completed" and replay["auto_resume_count"] == 0
     finally:
         restarted.close()
 

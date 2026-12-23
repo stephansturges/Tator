@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from services.hosted.artifacts import fsync_directory
 from services.hosted.caption_case import CaptionSettings
+from services.hosted.caption_jobs import RESTART_ERRORS
 from services.hosted.errors import DomainError
 from services.hosted.runtime import AdapterSpec, RequestContext, RuntimeRejected, TERMINAL
 from services.hosted.types import Actor, MutationContext
@@ -272,17 +273,18 @@ class CaptionBatches:
             "snapshot_id": body.snapshot_id, "caption_request": body.caption_request, "settings": body.settings.model_dump(), **media_identity}).encode()).hexdigest()
         return manifest, qwen, identity
 
+    def stop_unfinished(self):
+        """Close what the previous control process was running. A person resumes it."""
+        with self.store.transaction() as con:
+            con.execute("UPDATE hosted_caption_batches SET state='interrupted',error='control_restarted',updated_at=? WHERE state IN ('queued','running','paused')", (self.store.clock(),))
+
     def _recover(self):
         with self.lock:
             if self.recovered:
                 return
             self.tools._ensure_runtime()
-            with self.store.transaction() as con:
-                con.execute("UPDATE hosted_caption_batches SET state='interrupted',error='control_restarted' WHERE state IN ('queued','running','paused')")
-                rows = con.execute("SELECT id FROM hosted_caption_batches WHERE state='interrupted'").fetchall()
+            self.stop_unfinished()
             self.recovered = True
-            for row in rows:
-                self._automatic_resume(row[0])
 
     def start(self, actor, body):
         self._recover()
@@ -480,7 +482,7 @@ class CaptionBatches:
             directory = None
         except Exception as exc:
             code = exc.code if isinstance(exc, (DomainError, RuntimeRejected)) else "caption_batch_failed"
-            state = "cancelled" if code == "caption_batch_cancelled" else "interrupted" if code in {"caption_control_stopped", "media_policy_upgrade_required"} else "failed"
+            state = "cancelled" if code == "caption_batch_cancelled" else "interrupted" if code in RESTART_ERRORS | {"media_policy_upgrade_required"} else "failed"
             if worker_id and actor:
                 try:
                     self.tools._runtime.cancel(worker_id, actor_id=actor.user_id)

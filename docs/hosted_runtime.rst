@@ -569,8 +569,12 @@ gate failure instead of presenting the run as healthy.
 operation ID; ``POST /{id}/resume`` takes the original request with a new
 operation ID and a currently authorized editor/session. Resume preserves the
 image/version/generation, caption settings, model identity and previous attempt
-history. Repeating either command is idempotent. A controller restart records
-the interrupted attempt. With ``set_and_forget`` enabled, at most
+history. Repeating either command is idempotent.
+
+A server restart ends the job as ``interrupted``: it records the interrupted
+attempt, keeps the finished ones and does not start again by itself. A person
+resumes it, also from a newly opened editing session on the same unchanged
+image version. After a worker crash, with ``set_and_forget`` enabled, at most
 ``max_auto_resumes`` (default two) automatic resumptions may occur. A valid
 original session and editor lease are checked again. An expired lease puts the
 job in ``waiting_for_editor``; the ordinary editor-acquisition endpoint can
@@ -611,9 +615,10 @@ automation pause. No inference result saves annotations automatically.
 
 Every attempt writes one atomic evidence file. The controller verifies its
 case identity and retains its raw output in the artifact store before recording
-the attempt in SQLite. A restart reuses successful retained cases and records
-an interrupted attempt; it does not regenerate already successful captions.
-Retries have both a per-image attempt limit and a bounded automatic-resume
+the attempt in SQLite. A server restart ends the run as ``interrupted``; it does
+not start again by itself. Resuming it reuses successful retained cases, records
+an interrupted attempt and does not regenerate already successful captions.
+Retries after a worker crash have both a per-image attempt limit and a bounded automatic-resume
 count. Expired admin authority requires an explicit resume from a valid admin
 session. Cancellation and per-image timeout terminate only the owned heavy
 worker group. Complete evidence survives removal of the private working files.
@@ -862,7 +867,9 @@ actors while preserving each actor's order.
 
 An atomic, fsynced journal records request identities and terminal states, without
 pixels, payloads, model configuration or results. On restart, unfinished requests
-become ``interrupted`` and are never replayed. Even previously completed results
+become ``interrupted`` and are never replayed. Requests that a normal stop ends
+are ``interrupted`` too (``supervisor_closed``), also when the service manager
+signals the workers directly; only a person's cancellation is ``cancelled``. Even previously completed results
 must be recomputed if their bodies were lost. Register active owner configurations
 again from the canonical server settings after restart.
 

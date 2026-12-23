@@ -216,6 +216,50 @@ def test_batch_restart_collects_already_terminal_remote_without_resubmitting(sys
     assert gateway.accounts.calls(system["admin"])[0]["state"] == "settled"
 
 
+def test_restart_never_sends_an_unsubmitted_batch_and_tells_the_administrator(system, monkeypatch):
+    gateway, transport = configure(system)
+    controller = system["controller"].paid_batches
+    image = acquire(system, system["images"][0])
+    url, client = "/api/hosted/tools/paid-batches", system["client"]
+    # The process ends after the budget was reserved and before anything was sent.
+    uploaded = controller._upload_rows
+    def lose_process(*arguments):
+        uploaded(*arguments)
+        raise SystemExit
+    monkeypatch.setattr(controller, "_upload_rows", lose_process)
+    monkeypatch.setattr(threading, "excepthook", lambda *_: None)
+    job_id = client.post(url, json=body_for(image)).json()["job_id"]
+    eventually(lambda: not controller.threads)
+    assert controller._row(None, job_id)["state"] == "uploading"
+    assert gateway.accounts.calls(system["admin"])[0]["state"] == "reserved"
+    monkeypatch.setattr(controller, "_upload_rows", uploaded)
+    system["controller"].stop_unfinished_jobs()
+    controller.recovered = False
+    stopped = client.get(url + "/" + job_id).json()
+    assert (stopped["status"], stopped["error"]) == ("interrupted", "control_restarted")
+    assert not controller.threads and not transport.batches
+    assert gateway.accounts.calls(system["admin"])[0]["charged"] == 0
+    # The administrator sees it until it is dismissed; the annotator never does.
+    admin, notices = system["admin_client"], "/api/hosted/job-notices"
+    assert client.get(notices).status_code == 403
+    listed = admin.get(notices).json()["notices"]
+    assert [(row["job_id"], row["reason"], row["open"]) for row in listed] == [(job_id, "The server restarted.", None)]
+    dismissal = {"operation_id": op(), "notices": [{key: listed[0][key] for key in ("kind", "job_id", "failed_at")}]}
+    assert client.post(notices + "/dismiss", json=dismissal).status_code == 403
+    assert admin.post(notices + "/dismiss", json=dismissal).status_code == 200
+    assert admin.get(notices).json()["notices"] == []
+    # A later failure of the same job is news again; a cancelled job is not.
+    controller._update(job_id, state="failed", error="paid_batch_provider_request_failed")
+    assert len(admin.get(notices).json()["notices"]) == 1
+    controller._update(job_id, state="cancelled", error="paid_batch_cancelled")
+    assert admin.get(notices).json()["notices"] == []
+    # A person can still resume it, and it is then sent once.
+    body = {"operation_id": op(), "image_context": body_for(image)["image_context"]}
+    assert client.post(url + "/" + job_id + "/resume", json=body).status_code == 202
+    eventually(lambda: client.get(url + "/" + job_id).json()["status"] == "collected")
+    assert len(transport.batches) == 1
+
+
 def test_admin_batch_uses_all_frozen_images_and_keeps_source_versions_until_apply(system):
     from services.hosted.types import MutationContext
     gateway, transport = configure(system)

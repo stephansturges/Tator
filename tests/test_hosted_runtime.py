@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -326,6 +327,21 @@ os._exit(0)
         assert "not-for-journal" not in journal and str(started) not in journal
         with pytest.raises(RuntimeRejected, match="runtime_supervisor_already_running"):
             RuntimeSupervisor(state, authorize=lambda ctx, phase: True)
+
+
+@pytest.mark.parametrize("signalled", [False, True])
+def test_work_ended_by_stopping_the_server_is_interrupted_not_cancelled_or_failed(supervisor, tmp_path, signalled):
+    # A service manager sends SIGTERM to the workers and the server together.
+    started = tmp_path / "started"
+    runtime = supervisor()
+    request = runtime.begin_heavy(context(), spec(), "hold", {"started": str(started), "release": str(tmp_path / "release")})
+    eventually(started.exists)
+    if signalled:
+        os.kill(runtime._heavy_worker.process.pid, signal.SIGTERM)
+        eventually(lambda: runtime.request_status(request, actor_id="alice")["state"] in {"failed", "interrupted"})
+    runtime.close()
+    status = runtime.request_status(request, actor_id="alice")
+    assert (status["state"], status["error"]) == ("interrupted", "supervisor_closed")
 
 
 def test_journal_failure_closes_automation_admission(supervisor, monkeypatch):

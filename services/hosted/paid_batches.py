@@ -338,18 +338,36 @@ class PaidBatches:
         self._launch(receipt["job_id"])
         return self.status(actor, receipt["job_id"])
 
+    def stop_unfinished(self):
+        """Close batches the previous control process had not submitted yet.
+
+        Nothing was sent for them, so nothing is billed: free their reserved
+        budget and let a person resume them. Submitted batches are left alone.
+        """
+        with self.store.transaction() as con:
+            now = self.store.clock()
+            con.execute("UPDATE hosted_paid_batches SET state='submission_unknown',error='control_restarted_during_submission',updated_at=? WHERE state='creating'", (now,))
+            stopped = [row[0] for row in con.execute("SELECT id FROM hosted_paid_batches WHERE state IN ('queued','uploading','paused') AND remote_id IS NULL")]
+            con.executemany("UPDATE hosted_paid_batches SET state='interrupted',error='control_restarted',updated_at=? WHERE id=?", [(now, job_id) for job_id in stopped])
+        for job_id in stopped:
+            self._release(job_id, "control_restarted")
+
+    def _release(self, job_id, reason):
+        for item in self._iter_rows(job_id):
+            if item["call_id"]:
+                self.gateway.accounts.release_reserved(item["call_id"], reason)
+
     def _recover(self):
         with self.lock:
             if self.recovered:
                 return
             self.tools._ensure_runtime()
             self.gateway.accounts.normalize_terminal_batches()
-            with self.store.transaction() as con:
-                con.execute("UPDATE hosted_paid_batches SET state='submission_unknown',error='control_restarted_during_submission' WHERE state='creating'")
-                con.execute("UPDATE hosted_paid_batches SET state='queued' WHERE state IN ('uploading','paused') AND remote_id IS NULL")
+            self.stop_unfinished()
+            with self.store.read_connection() as con:
                 # Provider-terminal status precedes local collection. A restart
                 # in that gap must finish retention and billing automatically.
-                ids = [row[0] for row in con.execute("SELECT id FROM hosted_paid_batches WHERE state='queued' OR (remote_id IS NOT NULL AND state!='collected')")]
+                ids = [row[0] for row in con.execute("SELECT id FROM hosted_paid_batches WHERE remote_id IS NOT NULL AND state!='collected'")]
             self.recovered = True
             for job_id in ids:
                 self._launch(job_id)
@@ -425,9 +443,7 @@ class PaidBatches:
             state = "submission_unknown" if row["state"] == "creating" else "cancelled" if code == "paid_batch_cancelled" else "interrupted" if code == "paid_batch_control_stopped" else "failed"
             self._update(job_id, state=state, error=code)
             if row["remote_id"] is None and state != "submission_unknown":
-                for item in self._iter_rows(job_id):
-                    if item["call_id"]:
-                        self.gateway.accounts.release_reserved(item["call_id"], code)
+                self._release(job_id, code)
         finally:
             with self.lock:
                 self.threads.pop(job_id, None)

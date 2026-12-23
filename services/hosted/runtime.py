@@ -156,6 +156,15 @@ class _ProcessWorker:
             chunks.append(self.stderr.popleft())
         return b"".join(chunks)[-limit:].decode("utf-8", "replace")
 
+    def _end_reason(self):
+        # This supervisor only ever uses SIGKILL. SIGTERM comes from the service
+        # manager, which stops the workers together with the server.
+        try:
+            stopped = self.process.wait(timeout=1) == -signal.SIGTERM
+        except subprocess.TimeoutExpired:
+            stopped = False
+        return "supervisor_closed" if stopped else "worker_disconnected"
+
     def _exchange(self, message, timeout):
         frame = encode_message(message)
         deadline = time.monotonic() + timeout
@@ -183,7 +192,7 @@ class _ProcessWorker:
                     raise RuntimeRejected("worker_timeout")
                 chunk = os.read(self.process.stdout.fileno(), count - len(output))
                 if not chunk:
-                    raise RuntimeRejected("worker_disconnected")
+                    raise RuntimeRejected(self._end_reason())
                 output.extend(chunk)
             return bytes(output)
 
@@ -540,6 +549,9 @@ class RuntimeSupervisor:
     def _finish_locked(self, record, state, *, result=_MISSING, error=None):
         if record["state"] in TERMINAL:
             return
+        if state != "completed" and (record.get("closing") or error == "supervisor_closed"):
+            # The server stopped this request; nobody cancelled it.
+            state, error = "interrupted", "supervisor_closed"
         self._payload_bytes -= record.get("payload_bytes", 0)
         record.update(payload=None, payload_bytes=0, state=state, error=error, finished_at=time.time())
         if state == "completed" and result is not _MISSING:
@@ -986,6 +998,7 @@ class RuntimeSupervisor:
                 workers.append(self._heavy_worker)
             for record in self._requests.values():
                 if record["state"] not in TERMINAL:
+                    record["closing"] = not record["cancel_requested"]
                     record["cancel_requested"] = True
             self._condition.notify_all()
         for worker in workers:

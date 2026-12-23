@@ -423,6 +423,30 @@ Leases and sessions use the wall clock: if the clock jumps forward, open
 editors reacquire their lease; if it jumps back, a lease can last longer by
 that amount.
 
+**Jobs across a restart.** At startup the server closes what the previous
+process left running, and starts none of it again:
+
+* Image captions and dataset caption runs end as ``interrupted`` and keep their
+  finished captions. A person resumes them.
+* A remote caption batch that was not sent yet ends as ``interrupted`` and its
+  reserved budget is freed. A batch the provider already has is still collected.
+  One that was being sent at that moment is ``submission_unknown``: check it
+  with the provider.
+* Data Quality Explorer, pruning, ingestion and training jobs end as
+  ``interrupted``. A job whose result was already computed still publishes it.
+* Exports and recovery backups run inside their request. A restart ends the
+  request; start the export again.
+
+**Failed jobs.** Administrators see **Failed jobs** with a count in the
+administrator strip of the workspace and the annotation page. It lists jobs
+that failed or were stopped by a restart, with the time, the reason and who
+started them, until **Dismiss**. A dismissed job that is resumed and fails again
+is listed again. Cancelled jobs are not listed, and annotators never see the
+list. **Open** shows the job; a caption run or remote batch opens only for the
+administrator who started it. The page asks for the list once a minute. The list
+is read from the job tables; the ``hosted_job_dismissals`` table only holds what
+was dismissed. Jobs of the separate workbench service are not included.
+
 Storage reclamation
 -------------------
 

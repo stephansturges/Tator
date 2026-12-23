@@ -41,6 +41,7 @@ from services.hosted.http_boundary import BodyLimitMiddleware, JsonGzipMiddlewar
 from services.hosted.tool_api import install_tool_api
 from services.hosted.provider_api import install_provider_api
 from services.hosted.analysis_api import install_analysis_api
+from services.hosted.job_notices import install_job_notices
 from services.hosted.tranches_api import install_tranches_api
 from services.hosted.workbench_bridge import WorkbenchBridge
 from services.hosted.workbench import PREFIX as WORKBENCH_PREFIX, UPLOAD_LIMIT as WORKBENCH_UPLOAD_LIMIT, install_workbench, workbench_url
@@ -293,6 +294,7 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
                 # Remote Batch work outlives this process. Its reservations
                 # become reconcilable only with verified terminal evidence.
                 con.execute("UPDATE hosted_provider_calls SET state='unknown' WHERE state='dispatched' AND NOT EXISTS (SELECT 1 FROM hosted_paid_batch_rows r WHERE r.call_id=hosted_provider_calls.id)")
+            app.state.tools.stop_unfinished_jobs()
             # Upkeep for months of uptime: WAL, expired rows, leftovers, disk.
             maintenance.start()
             yield
@@ -872,6 +874,7 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         return bridge.start_apply(identity, bridge_id, expected=body.expected, confirm_empty=body.confirm_empty, operation_id=body.operation_id)
     app.state.tools.provider_gateway = app.state.provider_gateway
     install_analysis_api(app, store, artifacts, actor, admin, app.state.tools.analysis)
+    install_job_notices(app, store, admin)
 
     @app.get("/", response_class=HTMLResponse)
     def index():

@@ -20,8 +20,10 @@ from services.hosted.paid_caption import PaidCaptionOptions
 
 
 # A job that ran all of its attempts reached a verdict; resuming it would only
-# repeat the same request. Worker crashes are resumed by the server itself.
+# repeat the same request. Worker crashes are resumed by the server itself; a
+# server restart is not.
 EXHAUSTED_ERRORS = {"caption_attempts_failed", "caption_health_gate_failed"}
+RESTART_ERRORS = {"control_restarted", "caption_control_stopped", "supervisor_closed"}
 ATTEMPT_ERROR_TEXT = {
     "worker_operation_failed": "the caption model reported an error",
     "worker_failed": "the caption model could not load",
@@ -40,6 +42,8 @@ def failure_message(error, attempts):
                 "Start a new caption to try again; the attempts and their model output are kept with this job.")
     if error == "caption_health_gate_failed":
         return "A caption was produced but failed this job's quality limits. It is kept with the job; start a new caption to try again."
+    if error in RESTART_ERRORS:
+        return "The server restarted. Resume the caption to continue."
     return None
 
 
@@ -77,23 +81,24 @@ class CaptionJobs:
             # Every editor lease looks up the caller's waiting caption jobs.
             con.execute("CREATE INDEX IF NOT EXISTS hosted_caption_jobs_actor ON hosted_caption_jobs(actor_id,state)")
 
+    def stop_unfinished(self):
+        """Close what the previous control process was running. A person resumes it."""
+        with self.store.transaction() as con:
+            con.execute("UPDATE hosted_caption_jobs SET state='interrupted',error='control_restarted',updated_at=? WHERE state IN ('queued','running','paused','retrying')", (self.store.clock(),))
+            for row in con.execute("SELECT id,worker_id,attempts_json FROM hosted_caption_jobs WHERE state='interrupted' AND error IN ('control_restarted','caption_control_stopped','supervisor_closed')").fetchall():
+                attempts = json.loads(row["attempts_json"])
+                if row["worker_id"] and not any(item.get("worker_id") == row["worker_id"] for item in attempts):
+                    attempts.append({"worker_id": row["worker_id"], "attempt": len(attempts) + 1,
+                        "status": "interrupted", "error": "control_restarted", "final_status": "failed_attempt"})
+                    con.execute("UPDATE hosted_caption_jobs SET attempts_json=? WHERE id=?", (json.dumps(attempts), row["id"]))
+
     def _recover(self):
         with self.lock:
             if self.recovered:
                 return
             self.tools._ensure_runtime()  # Acquires the sole controller lock.
-            with self.store.transaction() as con:
-                con.execute("UPDATE hosted_caption_jobs SET state='interrupted',error='control_restarted',updated_at=? WHERE state IN ('queued','running','paused','retrying')", (self.store.clock(),))
-                interrupted = con.execute("SELECT id,worker_id,attempts_json FROM hosted_caption_jobs WHERE state='interrupted' AND error IN ('control_restarted','caption_control_stopped')").fetchall()
-                for row in interrupted:
-                    attempts = json.loads(row["attempts_json"])
-                    if row["worker_id"] and not any(item.get("worker_id") == row["worker_id"] for item in attempts):
-                        attempts.append({"worker_id": row["worker_id"], "attempt": len(attempts) + 1,
-                            "status": "interrupted", "error": "control_restarted", "final_status": "failed_attempt"})
-                        con.execute("UPDATE hosted_caption_jobs SET attempts_json=? WHERE id=?", (json.dumps(attempts), row["id"]))
+            self.stop_unfinished()
             self.recovered = True
-            for row in interrupted:
-                self._automatic_resume(row[0])
 
     def _row(self, job_id, actor=None):
         with self.store.read_connection() as con:
@@ -389,7 +394,7 @@ class CaptionJobs:
                     con.execute("UPDATE hosted_caption_jobs SET state=?,result_json=?,error=?,updated_at=? WHERE id=?", (state, json.dumps(result, allow_nan=False), error, self.store.clock(), job_id))
         except Exception as exc:
             code = exc.code if isinstance(exc, (DomainError, RuntimeRejected)) else "caption_job_failed"
-            state = "cancelled" if code == "caption_job_cancelled" else "interrupted" if code in {"caption_control_stopped", "media_policy_upgrade_required"} else "failed"
+            state = "cancelled" if code == "caption_job_cancelled" else "interrupted" if code in RESTART_ERRORS | {"media_policy_upgrade_required"} else "failed"
             self._update(job_id, state=state, error=code)
             if worker_id:
                 try:
@@ -407,7 +412,7 @@ class CaptionJobs:
                     current = self._row(job_id)
                     attempts = json.loads(current["attempts_json"])
                     last_error = attempts[-1].get("error") if attempts else current["error"]
-                    if current["state"] in {"failed", "interrupted"} and last_error in {"worker_disconnected", "worker_timeout", "worker_failed"}:
+                    if current["state"] in {"failed", "interrupted"} and current["error"] not in RESTART_ERRORS and last_error in {"worker_disconnected", "worker_timeout", "worker_failed"}:
                         self._automatic_resume(job_id)
 
     def status(self, actor, job_id):
@@ -424,7 +429,7 @@ class CaptionJobs:
             if not matches(actor) or not matches(Actor(**json.loads(row["actor_json"]))):
                 raise DomainError("caption_result_context_changed", 409)
         return {"job_id": job_id, "status": row["state"], "error": row["error"], "result": result,
-            "message": failure_message(row["error"], json.loads(row["attempts_json"])) if row["state"] == "failed" else None,
+            "message": failure_message(row["error"], json.loads(row["attempts_json"])) if row["state"] in {"failed", "interrupted"} else None,
             "auto_resume_count": row["auto_resumes"], "max_auto_resumes": body.settings.max_auto_resumes,
             "request": body.model_dump(exclude={"operation_id"}),
             "created_at": row["created_at"], "updated_at": row["updated_at"],
@@ -469,7 +474,10 @@ class CaptionJobs:
             body = body.model_copy(update={"caption_request": {**caption, **body.caption_request}})
             same_generation = original.generation == body.generation
             acquired_generation = automatic and generation_transition == (original.generation, body.generation) and body.generation == original.generation + 1
-            if not (same_generation or acquired_generation) or any(getattr(original, key) != getattr(body, key) for key in ("dataset_id", "image_id", "expected_version", "caption_request", "settings", "provider", "provider_options")):
+            # After a restart the page has usually opened a new editing session.
+            # The checks below still require it to hold this unchanged image.
+            reopened = row["state"] == "interrupted" and row["error"] in RESTART_ERRORS and body.generation > original.generation
+            if not (same_generation or acquired_generation or reopened) or any(getattr(original, key) != getattr(body, key) for key in ("dataset_id", "image_id", "expected_version", "caption_request", "settings", "provider", "provider_options")):
                 raise DomainError("caption_resume_input_changed", 409)
             if row["state"] not in {"failed", "interrupted", "cancelled", "waiting_for_editor"}:
                 raise DomainError("caption_job_not_resumable", 409)

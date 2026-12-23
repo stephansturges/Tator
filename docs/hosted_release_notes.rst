@@ -15,6 +15,10 @@ Release notes
 * **Class predictor** always opens the hosted training, whose result annotators
   can use. It offers a second recipe, **Stronger**, on servers that configure it,
   shows progress, and installs its encoder files with the predictor.
+* The Standard recipe's solver works in longer rounds: training takes less time
+  and depends less on where it happened to stop.
+* A pruning preview or export that finished while its status was read is no
+  longer reported as interrupted by a restart.
 * **Tools & models** can set **No class predictor** for a dataset and remove a
   predictor that no dataset uses.
 * The menu no longer lists YOLO, RF-DETR and Qwen training, SAM3 recipe mining,

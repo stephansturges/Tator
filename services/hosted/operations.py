@@ -69,6 +69,7 @@ class HostedOperations:
                     size_bytes INTEGER NOT NULL, state TEXT NOT NULL,
                     PRIMARY KEY(actor_id,operation_id,sha256),
                     FOREIGN KEY(actor_id,operation_id) REFERENCES hosted_purge_commands(actor_id,operation_id))""",
+                "CREATE INDEX IF NOT EXISTS hosted_artifact_references_sha256 ON hosted_artifact_references(sha256)",
             ):
                 con.execute(statement)
 
@@ -225,9 +226,11 @@ class HostedOperations:
             raise DomainError("archive_not_found", 404)
         captures = json.loads(archive["captured_json"])
         digests = {capture["media_hash"] for capture in captures}
-        snapshots = Counter()
-        for row in con.execute("SELECT manifest_json FROM hosted_snapshots"):
-            snapshots.update(image["media_hash"] for image in json.loads(row[0])["images"])
+        # SQLite reads every retained manifest without holding the GIL; parsing
+        # them here would stop the server for seconds per snapshot.
+        snapshots = Counter(row[0] for row in con.execute(
+            "SELECT json_extract(i.value,'$.media_hash') AS digest FROM hosted_snapshots s,json_each(s.manifest_json,'$.images') i "
+            "WHERE digest IN (SELECT value FROM json_each(?))", (_json(sorted(digests)),)))
         rows = []
         for digest in sorted(digests):
             members = con.execute("SELECT COUNT(*) FROM hosted_images WHERE media_hash=?", (digest,)).fetchone()[0]

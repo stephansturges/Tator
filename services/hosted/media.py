@@ -323,6 +323,7 @@ class HostedMedia:
         with store.transaction() as con:
             con.execute("CREATE TABLE IF NOT EXISTS hosted_media_views (source_sha256 TEXT NOT NULL,policy TEXT NOT NULL,view_json TEXT NOT NULL,PRIMARY KEY(source_sha256,policy))")
             con.execute("CREATE TABLE IF NOT EXISTS hosted_artifact_references (kind TEXT NOT NULL,owner_id TEXT NOT NULL,sha256 TEXT NOT NULL,size_bytes INTEGER NOT NULL,created_at REAL NOT NULL,PRIMARY KEY(kind,owner_id,sha256))")
+            con.execute("CREATE INDEX IF NOT EXISTS hosted_artifact_references_sha256 ON hosted_artifact_references(sha256)")
             for verb in ("UPDATE", "DELETE"):
                 con.execute(f"CREATE TRIGGER IF NOT EXISTS hosted_media_views_immutable_{verb.lower()} BEFORE {verb} ON hosted_media_views BEGIN SELECT RAISE(ABORT,'immutable media view'); END")
 

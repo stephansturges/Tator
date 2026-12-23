@@ -1828,13 +1828,18 @@
         };
         try { checkedResult(operation, await api(operation.path, operation.body)); await finish(); }
         catch (error) {
+            // A refusal ends the proposal, as for a refused submission: editing or reconnecting stays possible.
+            if (await settleRejectedTransition(operation, error)) { report(error); throw error; }
             if (!$(retryId)) addButton($("hostedSaveState").parentElement, retryId, "Check saved proposal result", async () => {
                 const receipt = await commandReceipt(operation);
                 if (receipt?.result_restricted === true) {
                     retainRestrictedCommit(operation, receipt);
                     throw new Error("The proposal was saved, but your account can no longer view its result. Return to the workspace to check your access.");
                 }
-                if (!receipt) checkedResult(operation, await api(operation.path, operation.body));
+                if (!receipt) {
+                    try { checkedResult(operation, await api(operation.path, operation.body)); }
+                    catch (error) { if (await settleRejectedTransition(operation, error)) $(retryId)?.remove(); throw error; }
+                }
                 await finish();
             });
             report(error); throw error;

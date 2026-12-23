@@ -654,11 +654,6 @@ class HostedStore(TrancheMixin):
         dataset["settings_version"] = settings["version"] if settings else 0
         return dataset
 
-    def set_dataset_settings(self, actor: Actor, dataset_id: str, settings: dict[str, Any],
-                             expected_revision: int, operation_id: str) -> dict[str, Any]:
-        """Version model/recipe configuration; route adapters validate its schema."""
-        return self._change_dataset_settings(actor, dataset_id, settings, expected_revision, operation_id, patch=False)
-
     def patch_dataset_settings(self, actor: Actor, dataset_id: str, patch: dict[str, Any],
                                expected_revision: int, operation_id: str) -> dict[str, Any]:
         """Merge top-level settings atomically, with a receipt for the stable patch.
@@ -667,24 +662,17 @@ class HostedStore(TrancheMixin):
         another command has since changed an unrelated setting. Nested values
         are replaced as units; this is deliberately not a recursive JSON merge.
         """
-        return self._change_dataset_settings(actor, dataset_id, patch, expected_revision, operation_id, patch=True)
-
-    def _change_dataset_settings(self, actor: Actor, dataset_id: str, settings: dict[str, Any],
-                                 expected_revision: int, operation_id: str, *, patch: bool) -> dict[str, Any]:
         def run(con: sqlite3.Connection) -> dict[str, Any]:
             dataset = self._dataset(con, dataset_id)
             if dataset["revision"] != expected_revision:
                 raise DomainError("dataset_revision_changed", 409)
-            if not isinstance(settings, dict):
+            if not isinstance(patch, dict):
                 raise DomainError("invalid_dataset_settings", 422)
-            value = settings
-            if patch:
-                current = con.execute("SELECT settings_json FROM hosted_dataset_settings WHERE dataset_id=?", (dataset_id,)).fetchone()
-                value = {**(json.loads(current[0]) if current else {}), **settings}
+            current = con.execute("SELECT settings_json FROM hosted_dataset_settings WHERE dataset_id=?", (dataset_id,)).fetchone()
+            value = {**(json.loads(current[0]) if current else {}), **patch}
             self._write_settings(con, actor, dataset_id, value)
             return self._dataset_result(con, actor, dataset_id)
-        operation = "patch_dataset_settings" if patch else "set_dataset_settings"
-        return self._command(actor, operation_id, operation, dict(dataset_id=dataset_id,settings=settings,expected_revision=expected_revision), run, admin=True)
+        return self._command(actor, operation_id, "patch_dataset_settings", dict(dataset_id=dataset_id,settings=patch,expected_revision=expected_revision), run, admin=True)
 
     def _write_settings(self, con: sqlite3.Connection, actor: Actor, dataset_id: str, value: dict[str, Any]) -> int:
         encoded = _json(value)
@@ -1702,66 +1690,6 @@ class HostedStore(TrancheMixin):
         return self._command(actor, operation_id, "recall_images", dict(dataset_id=dataset_id,
             image_ids=image_ids, expected=expected, reason=reason), run, admin=True)
 
-    def reassign(self, actor: Actor, ctx: MutationContext, annotator_id: str) -> dict[str, Any]:
-        """Assign an explicitly recovered image; never silently override its owner."""
-        def run(con: sqlite3.Connection) -> dict[str, Any]:
-            image = self._guard(con, actor, ctx)
-            if image["state"] != "unassigned":
-                raise DomainError("explicit_override_required", 409)
-            self._annotator(con, annotator_id)
-            if self._member(con, ctx.image_id):
-                raise DomainError("image_not_assignable", 409)
-            tranche = self._new_tranche(con, actor, image["dataset_id"], "Reassignment " + ctx.operation_id[:80], annotator_id=annotator_id)
-            self._reserve(con, actor, tranche["id"], [image])
-            con.execute("UPDATE hosted_tranches SET lifecycle='active' WHERE id=?", (tranche["id"],))
-            assignment_id = self._episode(con, actor, self._tranche(con, tranche["id"]), [image], annotator_id)
-            self._event(con, actor, image["dataset_id"], ctx.image_id, "reassigned", {"assignment_id": assignment_id, "annotator_id": annotator_id})
-            return self._image_result(con, ctx.image_id)
-        return self._command(actor, ctx.operation_id, "reassign", {"context": asdict(ctx), "annotator_id": annotator_id}, run, admin=True)
-
-    def override_assignment(self, actor: Actor, assignment_id: str, operation_id: str,
-                            expected: dict[str, dict[str, Any]], reason: str = "") -> dict[str, Any]:
-        """Recover an exact captured selection; changed members reject atomically.
-
-        Existing receipt payloads remain unchanged for pre-upgrade retries.
-        """
-        def run(con: sqlite3.Connection) -> dict[str, Any]:
-            assignment = con.execute("SELECT * FROM hosted_assignments WHERE id=?", (assignment_id,)).fetchone()
-            if not assignment:
-                raise DomainError("assignment_not_found", 404)
-            if not isinstance(expected, dict) or not expected:
-                raise DomainError("exact_assignment_preconditions_required", 422)
-            members = {row[0] for row in con.execute("SELECT image_id FROM hosted_assignment_members WHERE assignment_id=?", (assignment_id,))}
-            if not set(expected).issubset(members):
-                raise DomainError("assignment_member_mismatch", 409)
-            recovered, skipped = [], []
-            for image_id, pre in expected.items():
-                pre = validate_precondition(pre, field=f"expected.{image_id}")
-                image = self._image(con, image_id)
-                if image["assignment_id"] != assignment_id or image["state"] not in ("assigned", "returned"):
-                    raise DomainError("assignment_member_changed", 409, {"image_id": image_id})
-                self._expected(image, pre.get("expected_version", pre.get("version_id")), pre.get("generation"))
-                self._handoff(con, image_id, "unassigned", assignee=None, assignment=None, actor_id=actor.user_id)
-                self._event(con, actor, assignment["dataset_id"], image_id, "ownership_overridden", {
-                    "assignment_id": assignment_id, "previous_assignee": image["assignee_id"], "reason": reason,
-                    "version_id": image["current_version"]})
-                recovered.append(self._image_result(con, image_id))
-            return {"assignment_id": assignment_id, "images": recovered, "skipped": skipped}
-        return self._command(actor, operation_id, "override_assignment", dict(assignment_id=assignment_id,expected=expected,reason=reason), run, admin=True)
-
-    def bulk_approve(self, actor: Actor, contexts: list[MutationContext], feedback: str = "") -> list[dict[str, Any]]:
-        """Independent exact-version commits with a durable receipt for each image."""
-        if (not contexts or len({ctx.image_id for ctx in contexts}) != len(contexts)
-                or len({ctx.operation_id for ctx in contexts}) != len(contexts)):
-            raise DomainError("invalid_bulk_targets", 422)
-        results = []
-        for ctx in contexts:
-            try:
-                results.append({"image_id": ctx.image_id, "status": "committed", "result": self.approve(actor, ctx, feedback)})
-            except DomainError as exc:
-                results.append({"image_id": ctx.image_id, "status": "rejected", "error": exc.as_dict(), "http_status": exc.status})
-        return results
-
     def own_submission_status(self, actor: Actor, dataset_id: str | None = None, *,
                               limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
         """Receipt-like progress after handoff, without access to pixels or labels."""
@@ -2251,9 +2179,3 @@ class HostedStore(TrancheMixin):
             if not row:
                 raise DomainError("snapshot_not_found", 404)
             return {"snapshot_id": snapshot_id, "name": row["name"], "manifest": json.loads(row["manifest_json"])}
-
-    def media_references(self, connection: sqlite3.Connection | None = None) -> list[str]:
-        if connection is not None:
-            return [row[0] for row in connection.execute("SELECT sha256 FROM hosted_media ORDER BY sha256")]
-        with self.read_connection() as con:
-            return self.media_references(con)

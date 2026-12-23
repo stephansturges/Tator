@@ -239,19 +239,6 @@ def test_draft_and_submission_archives_release_reservations_restore_unallocated(
         assert_counts(store, tranche['id'], archived=1)
 
 
-def test_legacy_receipt_replay_and_reserved_reassign_cannot_bypass(store):
-    ds = dataset(store); image = imported(store, ds); tranche = draft(store, ds, [image])
-    image = store.acquire_editor(ADMIN, image['id'], 'admin')
-    error('image_not_assignable', lambda: store.reassign(ADMIN, ctx(image, 'legacy-reassign', 'admin'), BOB.user_id))
-    context = ctx(image, 'historic-reassign', 'admin')
-    from dataclasses import asdict
-    result = {'historical': 'original result'}
-    payload = {'context': asdict(context), 'annotator_id': BOB.user_id}
-    store._command(ADMIN, context.operation_id, 'reassign', payload, lambda con: result, admin=True)
-    assert store.reassign(ADMIN, context, BOB.user_id) == result
-    assert_counts(store, tranche['id'], not_assigned=1)
-
-
 def test_raw_episode_insert_requires_tranche_and_failed_migration_rolls_back(store):
     with store.transaction() as con:
         with pytest.raises(sqlite3.IntegrityError):

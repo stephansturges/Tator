@@ -349,8 +349,9 @@ def test_same_user_tabs_expiry_override_and_disabled_actor_cannot_apply_late_wor
     error("image_not_found", lambda: store.save(ALICE, ctx(replacement, "late-b", "tab-b"), objects(ds)))
     assert override["current_version"] == image["current_version"]
     admin_lease = store.acquire_editor(ADMIN, image["id"], "admin-tab")
-    reassigned = store.reassign(ADMIN, ctx(admin_lease, "reassign", "admin-tab"), BOB.user_id)
-    assert reassigned["assignee_id"] == BOB.user_id
+    released = store.release_editor(ADMIN, ctx(admin_lease, "release", "admin-tab"))
+    reassigned = store.assign(ADMIN, ds["id"], [image["id"]], BOB.user_id, "reassign", expected([released]))
+    assert reassigned["images"][0]["assignee_id"] == BOB.user_id
     error("image_not_found", lambda: store.image(ALICE, image["id"]))
     bob_lease = store.acquire_editor(BOB, image["id"], "tab")
     with store.transaction() as con:
@@ -366,7 +367,6 @@ def test_import_identity_conflicts_cross_dataset_visibility_and_atomic_assignmen
     assert one["media_hash"] == other["media_hash"] and one["id"] != other["id"]
     assigned(store, first, one, ALICE)
     assigned(store, second, other, BOB)
-    assert len(store.media_references()) == 1
     assert store.image(ALICE, one["id"])["annotations"] == objects(first)
     error("image_not_found", lambda: store.image(ALICE, other["id"]))
     duplicate = store.import_image(ADMIN, first["id"], one["media_hash"], "new-name.png", {"objects": []}, "conflict")
@@ -464,7 +464,7 @@ def test_geometry_takeover_and_transaction_failure_leave_current_version_intact(
     assert store.save(ADMIN, ctx(switched, "retryable", "new"), objects(ds), complete=True)["complete"]
 
 
-def test_assignment_override_preserves_submitted_members_and_bulk_reports_each_version(store):
+def test_recall_preserves_submitted_members_and_approval_requires_the_reviewed_version(store):
     ds = dataset(store)
     one, two = imported(store, ds, "one"), imported(store, ds, "two")
     group = store.assign(ADMIN, ds["id"], [one["id"], two["id"]], ALICE.user_id, "group", expected([one, two]))
@@ -472,24 +472,19 @@ def test_assignment_override_preserves_submitted_members_and_bulk_reports_each_v
     lease = store.acquire_editor(ALICE, one["id"], "tab")
     draft = store.save(ALICE, ctx(lease, "save"), objects(ds), complete=True)
     store.submit(ALICE, ctx(draft, "submit"))
-    error("assignment_member_changed", lambda: store.override_assignment(ADMIN, group["assignment_id"], "recover-group", captured))
-    assert store.image(ADMIN, two["id"])["state"] == "assigned"
-    recovered = store.override_assignment(ADMIN, group["assignment_id"], "recover-exact", {two["id"]: captured[two["id"]]})
+    recovered = store.recall_images(ADMIN, ds["id"], [two["id"]], {two["id"]: captured[two["id"]]}, "Recover unfinished work", "recover-exact")
     assert [row["id"] for row in recovered["images"]] == [two["id"]]
-    assert recovered["skipped"] == []
     assert store.image(ADMIN, one["id"])["state"] == "submitted"
     assert not store.list_images(ALICE)
     review = store.acquire_editor(ADMIN, one["id"], "tab")
     other = store.acquire_editor(ADMIN, two["id"], "tab")
     other = store.save(ADMIN, ctx(other, "negative"), {"objects": []}, negative=True)
-    commands = [ctx(review, "approve-one"), ctx(other, "approve-two")]
     newer = store.save(ADMIN, ctx(other, "newer-negative"), {"objects": []}, negative=True)
-    result = store.bulk_approve(ADMIN, commands)
-    assert [item["status"] for item in result] == ["committed", "rejected"]
-    assert result[1]["error"]["code"] == "annotation_version_changed"
+    approved = store.approve(ADMIN, ctx(review, "approve-one"))
+    error("annotation_version_changed", lambda: store.approve(ADMIN, ctx(other, "approve-two")))
     assert len(store.snapshot(ADMIN, ds["id"])["images"]) == 1
     assert store.image(ADMIN, two["id"])["current_version"] == newer["current_version"]
-    assert store.bulk_approve(ADMIN, commands) == result
+    assert store.approve(ADMIN, ctx(review, "approve-one")) == approved
 
 
 def test_whole_selection_recall_is_atomic_preserves_drafts_and_replays_after_reassignment(store):
@@ -681,7 +676,6 @@ def test_nested_precondition_validation_and_legacy_fingerprints(store):
     assert payload == {image["id"]: legacy} and "expected_version" not in payload[image["id"]]
     result = store.assign(ADMIN, ds["id"], [image["id"]], ALICE.user_id, "legacy-assignment", payload)
     assert store.assign(ADMIN, ds["id"], [image["id"]], ALICE.user_id, "legacy-assignment", payload) == result
-    error("invalid_precondition", lambda: store.override_assignment(ADMIN, result["assignment_id"], "bad-override", {image["id"]: None}))
     assert store.image(ALICE, image["id"])["assignment_id"] == result["assignment_id"]
 
 

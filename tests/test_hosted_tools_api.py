@@ -368,7 +368,7 @@ def test_detector_selection_cas_preserves_settings_and_recovers_receipt(system):
     install(system, "detector")
     store, admin, dataset_id = system["store"], system["admin"], system["dataset"]["id"]
     current = store.get_dataset(admin, dataset_id)
-    current = store.set_dataset_settings(admin, dataset_id, {"salad": {"id": "keep-recipe"}}, current["revision"], op())
+    current = store.patch_dataset_settings(admin, dataset_id, {"salad": {"id": "keep-recipe"}}, current["revision"], op())
     selection = {"model_id": "detector", "expected_revision": current["revision"], "operation_id": op()}
     url = f"/api/hosted/tools/datasets/{dataset_id}/detector"
     assert system["client"].post(url, json=selection).status_code == 403

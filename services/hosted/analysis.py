@@ -9,15 +9,11 @@ from collections import OrderedDict
 from dataclasses import asdict
 import hashlib
 import json
-import os
 from pathlib import Path
-import re
 import sqlite3
 import threading
-from types import SimpleNamespace
-from typing import Any
 
-from utils.capture_metadata import CAPTURE_METADATA_FIELDS, portable_capture_metadata
+from utils.capture_metadata import portable_capture_metadata
 
 from .artifacts import ArtifactRef, ArtifactStore, open_regular
 from .errors import DomainError
@@ -29,7 +25,6 @@ from .types import Actor, MutationContext
 
 CONSUMERS = {"dqe", "dqe_review", "qwen_caption", "caption_export", "ingestion", "salad_training", "pruning", "statistics", "yolo_training", "sam3_training", "rfdetr_training", "qwen_training", "clip_training"}
 SNAPSHOT_SCHEMA = "hosted-canonical-snapshot-v1"
-CAPTURE_FIELDS = set(CAPTURE_METADATA_FIELDS)
 # Parsed snapshot manifests kept in memory, at about 4.5 bytes per JSON byte.
 MANIFEST_CACHE_ENTRIES = 2
 MANIFEST_CACHE_JSON_BYTES = 128 * 1024 * 1024
@@ -621,40 +616,6 @@ class CanonicalAnalysis:
                 "workspace_dir": package["dataset_root"], "workspace_manifest": package["manifest"],
                 "workspace_manifest_path": "", "snapshot_id": package["snapshot_id"], "dataset_id": "", "session_id": "",
                 "yolo_layout": "split", "labelmap": package["manifest"]["labelmap"]}
-
-    def resolve_yolo_input(self, actor: Actor, job_id: str, *, task="detect") -> dict:
-        """Call Tator's existing dataset resolver with one frozen registry entry."""
-        from fastapi import HTTPException
-        from services.datasets import _resolve_yolo_training_dataset_impl, _detect_yolo_layout_impl, _yolo_labels_have_polygons_impl
-        from utils.io import _compute_dir_signature, _sanitize_yolo_run_id
-
-        package = self.prepare(actor, job_id)
-        if package["request"]["consumer"] != "yolo_training" or task not in {"detect", "segment"}:
-            raise DomainError("analysis_consumer_mismatch", 409)
-        if task == "segment":
-            # Export keeps boxes and polygons separately. A segmentation
-            # training adapter must explicitly select the polygon view.
-            raise DomainError("analysis_polygon_training_adapter_required", 409)
-        splits = {image["original_split"] for image in package["manifest"]["images"]}
-        if "train" not in splits or "val" not in splits:
-            raise DomainError("analysis_validation_split_required", 409, "Create an explicit grouped train/validation split before training; no image is silently reused for validation.")
-        dataset_id = package["request"]["dataset_id"]
-        entry = {"id": dataset_id, "dataset_root": package["dataset_root"], "signature": package["provenance"]["snapshot_sha256"]}
-        def resolve(identifier):
-            if identifier != dataset_id:
-                raise DomainError("analysis_snapshot_identity_changed", 409)
-            return entry
-        def no_legacy_fallback(_identifier):
-            raise DomainError("analysis_snapshot_identity_changed", 409)
-        result = _resolve_yolo_training_dataset_impl(SimpleNamespace(dataset_id=dataset_id, task=task),
-            resolve_dataset_entry_fn=resolve, resolve_sam3_or_qwen_dataset_fn=no_legacy_fallback,
-            compute_dir_signature_fn=_compute_dir_signature, sanitize_yolo_run_id_fn=_sanitize_yolo_run_id,
-            detect_yolo_layout_fn=_detect_yolo_layout_impl, yolo_labels_have_polygons_fn=_yolo_labels_have_polygons_impl,
-            stable_hash_fn=lambda value: hashlib.sha256(_json(value).encode()).hexdigest(),
-            yolo_cache_root=self.root / job_id / "training-cache", http_exception_cls=HTTPException)
-        if result["prepared_root"] != package["dataset_root"]:
-            raise DomainError("analysis_unqualified_training_cache", 409)
-        return {**result, "hosted_snapshot_id": package["snapshot_id"], "hosted_provenance": package["provenance"], "identity_map": package["identity_map"]}
 
     def publish_result(self, actor: Actor, job_id: str, result: dict, operation_id: str,
                        *, artifacts: list[dict] | None = None) -> dict:

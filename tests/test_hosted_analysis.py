@@ -150,22 +150,6 @@ def test_pending_legacy_analysis_requires_known_compatible_policy(setup, registe
         assert service.status(actor, job['job_id'])['state'] == 'interrupted'
 
 
-def test_existing_yolo_dataset_resolver_uses_only_exact_snapshot(setup):
-    _, _, service, actor, ds, images = setup
-    job = service.capture(actor, ds["id"], "yolo_training", {"epochs": 2}, "training")
-    resolved = service.resolve_yolo_input(actor, job["job_id"])
-    assert resolved["yolo_ready"] and resolved["yolo_layout"] == "split"
-    assert set(resolved["identity_map"]) == {images[0]["id"], images[1]["id"]}
-    assert resolved["signature"] == resolved["hosted_provenance"]["snapshot_sha256"]
-    # A subsequent consumer may not ingest altered labels from a reused view.
-    from pathlib import Path
-    label = next(Path(resolved["yolo_labels_dir"]).glob("*.txt"))
-    label.chmod(0o600)
-    label.write_text("0 0.2 0.2 0.3 0.3\n")
-    with pytest.raises(DomainError, match="analysis_materialization_changed"):
-        service.resolve_yolo_input(actor, job["job_id"])
-
-
 def test_result_application_checks_population_lease_and_retry_inside_transaction(setup):
     store, artifacts, service, actor, ds, images = setup
     job = service.capture(actor, ds["id"], "dqe", {"quality_recipe": "thorough_quality_v1"}, "analysis")

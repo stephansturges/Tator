@@ -90,13 +90,6 @@ group metadata is preserved through native analysis and grouped export, using
 the same fields as the hosted split editor. Whole-image negative examples remain in the snapshot even
 though they supply no object crops to DQE.
 
-``resolve_yolo_input`` calls the existing dataset resolver in
-``services.datasets`` with exactly one snapshot registry entry. It verifies that
-the resolver returns the materialized tree. It requires an explicit train and
-validation split: it does not silently reuse training images for validation.
-Polygon training needs a dedicated polygon view because canonical exports retain
-bounding boxes and polygon labels separately.
-
 Before DQE or its review runs, the private native annotation sidecar is seeded
 with the snapshot's existing image/object identities and exact label rows.
 Legacy row-number migration must not replace these identities: object zero in

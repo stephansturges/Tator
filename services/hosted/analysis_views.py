@@ -120,28 +120,3 @@ class AnalysisViews:
             return result.getvalue()
         finally:
             view.close()
-
-    def _pruning_file(self, actor, job_id, filename):
-        meta = self.metadata(actor, job_id)
-        if meta["consumer"] != "pruning" or not meta.get("native_job_id"):
-            raise DomainError("analysis_consumer_mismatch", 409)
-        return f"class_analysis/pruning/{meta['native_job_id']}/{filename}"
-
-    def pruning_families(self, actor, job_id):
-        from services.dataset_pruning_evidence import PairStore
-        from services.dataset_pruning_review import family_inventory
-        with self._file(actor, job_id, self._pruning_file(actor, job_id, "images.json")) as path:
-            images = json.loads(path.read_text())
-        with self._file(actor, job_id, self._pruning_file(actor, job_id, "evidence.sqlite3")) as path:
-            families = family_inventory(images, PairStore(path))
-        return {"families": families, "images": images, "stale": self.analysis.status(actor, job_id)["stale"]}
-
-    def pruning_pair(self, actor, job_id, left, right):
-        from services.dataset_pruning_evidence import PairStore
-        if type(left) is not int or type(right) is not int or min(left, right) < 0 or left == right:
-            raise DomainError("analysis_pair_invalid", 422)
-        with self._file(actor, job_id, self._pruning_file(actor, job_id, "evidence.sqlite3")) as path:
-            result = PairStore(path).pair(left, right)
-        if result is None:
-            raise DomainError("analysis_pair_unavailable", 404)
-        return {"pair": result, "stale": self.analysis.status(actor, job_id)["stale"]}

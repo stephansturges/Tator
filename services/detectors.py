@@ -359,17 +359,6 @@ def _ensure_yolo_inference_runtime_impl(
         raise http_exception_cls(status_code=412, detail="yolo_active_missing")
     if _active_regular_file(best_path) is None:
         raise http_exception_cls(status_code=412, detail="yolo_active_missing_weights")
-    run_id = active.get("run_id")
-    try:
-        run_dir = Path(best_path).parent
-        run_meta = run_dir / "run.json"
-        if run_id and run_meta.exists():
-            meta = json.loads(run_meta.read_text())
-            dataset_root = str((meta.get("config") or {}).get("dataset_root") or "")
-            if "tator_yolo_smoke" in dataset_root:
-                raise http_exception_cls(status_code=412, detail="yolo_active_smoke_run")
-    except Exception:
-        pass
     labelmap_path = active.get("labelmap_path")
     task = active.get("task")
     with yolo_lock:

@@ -48,6 +48,12 @@ def test_legacy_review_binds_alias_and_old_empty_digest_does_not_qualify(applica
     assert review['rows'][0]['decision'] == 'unreviewed' and review['rows'][0]['text_changed_since_review']
 
 
+def _create_snapshot(client, dataset_id, **body):
+    created = client.post(f"/api/hosted/datasets/{dataset_id}/snapshots", json={"operation_id": op(), **body}).json()
+    assert set(created) == {"snapshot_id"}
+    return client.get(f"/api/hosted/snapshots/{created['snapshot_id']}").json()
+
+
 def _native_export_snapshot(application, snapshot, tmp_path):
     from services.hosted.native_analysis import NativeAnalysisAdapter
     manifest = copy.deepcopy(snapshot['manifest']) | {'snapshot_id': snapshot['snapshot_id']}
@@ -115,7 +121,7 @@ def test_effective_language_review_exports_with_preserved_raw_history(applicatio
     elif case == 'current_over_tombstone':
         assert current['alternate_captions'][0] == annotations['alternate_captions'][0]
         assert current['alternate_captions'][1]['lifecycle_status'] == 'active'
-    snapshot = admin.post(f"/api/hosted/datasets/{ds['id']}/snapshots", json={'operation_id': op()}).json()
+    snapshot = _create_snapshot(admin, ds['id'])
     exported, directory = _native_export_snapshot(application, snapshot, tmp_path)
     readiness = exported['instruction_report']['training_readiness']
     assert readiness['ready_for_training'] is True, readiness
@@ -179,7 +185,7 @@ def test_historical_nested_qa_preflight_before_actual_native_export(application,
     saved = admin.post(base + "/save", json={**context(image), "annotations": annotations, "negative": True})
     assert saved.status_code == 200
     assert admin.post(base + "/approve", json=context(saved.json())).status_code == 200
-    snapshot = admin.post(f"/api/hosted/datasets/{ds['id']}/snapshots", json={"operation_id": op()}).json()
+    snapshot = _create_snapshot(admin, ds["id"])
     manifest = snapshot["manifest"] | {"snapshot_id": snapshot["snapshot_id"]}
     frozen = tmp_path / "frozen"
     frozen.mkdir()
@@ -279,14 +285,14 @@ def test_primary_only_caption_review_reaches_original_export_readiness(applicati
     image = admin.post(base + "/save", json={**context(image), "annotations": annotations, "complete": True}).json()
     image = admin.post(base + "/approve", json=context(image)).json()
     image = acquire(admin, image)
-    before = admin.post(f"/api/hosted/datasets/{ds['id']}/snapshots", json={"operation_id": op(), "name": "Before review"}).json()
+    before = _create_snapshot(admin, ds["id"], name="Before review")
     path = f"/api/hosted/tools/images/{image['id']}/instruction-review"
     review = admin.get(path).json()
     assert review["rows"][0]["target_id"] == "primary"
     response = admin.post(path, json={**context(image), "source_sha256": review["source_sha256"], "decisions": [
         {"target_id": "primary", "decision": "accepted", "notes": "Checked the complete image"}]})
     assert response.status_code == 200, response.text
-    after = admin.post(f"/api/hosted/datasets/{ds['id']}/snapshots", json={"operation_id": op(), "name": "After review"}).json()
+    after = _create_snapshot(admin, ds["id"], name="After review")
 
     def export(snapshot, name, *, include_metadata=False):
         # Invoke the actual isolated native CPU export, not a readiness double.
@@ -333,7 +339,7 @@ def test_primary_only_caption_review_reaches_original_export_readiness(applicati
     current["annotations"]["alternate_captions"][0]["generated_qa_pairs"][0]["answer"] = "An entirely different surface."
     response = admin.post(base + "/save", json={**context(current), "annotations": current["annotations"], "complete": True})
     assert response.status_code == 200
-    changed = admin.post(f"/api/hosted/datasets/{ds['id']}/snapshots", json={"operation_id": op(), "name": "Changed wording"}).json()
+    changed = _create_snapshot(admin, ds["id"], name="Changed wording")
     invalidated = export(changed, "changed-wording", include_metadata=True)
     assert invalidated["readiness"]["pending_manual_review_row_count"] == 2
     assert invalidated["blocked_reason"] and not invalidated["bundle_path"]

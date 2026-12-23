@@ -662,7 +662,7 @@ def test_admin_and_unknown_receipts_restrict_after_role_change(store):
     assert store.receipt(changed, "private-snapshot")["result"] is None
     error("committed_result_restricted", lambda: store.create_snapshot(changed, ds["id"], "private-snapshot"))
     error("admin_required", lambda: store.create_snapshot(changed, ds["id"], "new-snapshot"))
-    assert store.raw_receipt(changed, "private-snapshot")["result"] == result
+    assert store.raw_receipt(changed, "private-snapshot")["result"] == {"snapshot_id": result["snapshot_id"]}
     store._command(ADMIN2, "unknown-operation", "legacy_unknown", {}, lambda con: {"secret": "opaque"})
     assert store.receipt(ADMIN2, "unknown-operation")["result_restricted"] is True
     error("committed_result_restricted", lambda: store._command(ADMIN2, "unknown-operation", "legacy_unknown", {}, lambda con: {}))

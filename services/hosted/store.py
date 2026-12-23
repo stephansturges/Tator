@@ -2229,12 +2229,19 @@ class HostedStore(TrancheMixin):
             return self._snapshot(con, dataset_id)
 
     def create_snapshot(self, actor: Actor, dataset_id: str, operation_id: str, name: str = "") -> dict[str, Any]:
+        built = {}
+
         def run(con: sqlite3.Connection) -> dict[str, Any]:
-            manifest = self._snapshot(con, dataset_id)
+            manifest = built["manifest"] = self._snapshot(con, dataset_id)
             snapshot_id = _id("snapshot")
             con.execute("INSERT INTO hosted_snapshots VALUES (?,?,?,?,?,?,?)", (snapshot_id, dataset_id, manifest["revision"], name, _json(manifest), actor.user_id, self.clock()))
-            return {"snapshot_id": snapshot_id, "manifest": manifest}
-        return self._command(actor, operation_id, "create_snapshot", dict(dataset_id=dataset_id,name=name), run, admin=True)
+            return {"snapshot_id": snapshot_id}
+        result = self._command(actor, operation_id, "create_snapshot", dict(dataset_id=dataset_id,name=name), run, admin=True)
+        if "manifest" in result:
+            return result  # a receipt written before the manifest was left out of it
+        # The receipt names the snapshot; hosted_snapshots holds its only copy.
+        manifest = built["manifest"] if built else self.get_snapshot(actor, result["snapshot_id"])["manifest"]
+        return {**result, "manifest": manifest}
 
     def get_snapshot(self, actor: Actor, snapshot_id: str) -> dict[str, Any]:
         with self.read_connection() as con:

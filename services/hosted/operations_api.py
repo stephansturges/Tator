@@ -80,7 +80,9 @@ def install_operations_api(app, store, auth, artifacts, admin, root):
 
     @router.post("/datasets/{dataset_id}/snapshots")
     def snapshot(dataset_id: str, body: Snapshot, identity=Depends(admin)):
-        return store.create_snapshot(identity, dataset_id, body.operation_id, body.name)
+        # The manifest holds every confirmed image and box: encoding it here would
+        # stall every other request. GET /snapshots/{id} serves it when wanted.
+        return {"snapshot_id": store.create_snapshot(identity, dataset_id, body.operation_id, body.name)["snapshot_id"]}
 
     @router.get("/snapshots/{snapshot_id}")
     def get_snapshot(snapshot_id: str, identity=Depends(admin)):

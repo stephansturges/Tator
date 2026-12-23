@@ -669,6 +669,13 @@ def _list_all_datasets_impl(
                 existing_idx, existing_origin = existing
                 if prefer_registry:
                     if existing_origin == "registry":
+                        # Links to one folder share its signature, but each holds
+                        # its own annotations and captions: never hide one.
+                        if source == "registry" and "linked" in (
+                            storage_mode,
+                            entries[existing_idx]["storage_mode"],
+                        ):
+                            entries.append(entry)
                         continue
                     if source == "registry":
                         entries[existing_idx] = entry

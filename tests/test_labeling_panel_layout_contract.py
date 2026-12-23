@@ -326,7 +326,7 @@ def test_qwen_caption_all_advertises_resumable_backend_job():
     js = _js()
 
     assert "Set-and-forget is the default dataset-backed path for Caption image, next-N, and Caption all" in html
-    assert "uses persisted backend jobs, isolated retries, health gates, and a bounded auto-resume limit after backend restarts" in html
+    assert "uses persisted backend jobs, isolated retries, health gates, and a bounded auto-resume limit after a caption process crash" in html
     assert "Direct single-image captioning is only for deliberate non-set-and-forget diagnostics" in html
     assert "Saved generated captions are appended as alternate caption records" in html
     assert "qwenCaptionAlternates" in html
@@ -406,7 +406,7 @@ def test_qwen_caption_all_advertises_resumable_backend_job():
     assert "VLM JSONL emits one normal image/question/answer training row per caption" in html
     assert "Caption archive status will appear here" in html
     assert "VLM export validation has not run yet" in html
-    assert "backend launcher or another process supervisor is running" in html
+    assert "waits for you to resume it" in html
     assert "tools/run_macos_backend.sh or another process supervisor" in html
     assert "Requires a caption dataset so the request runs as a persisted backend job" in html
     assert "/qwen/caption/jobs" in js

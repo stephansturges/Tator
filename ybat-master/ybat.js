@@ -6208,6 +6208,7 @@ const AUTOMATION_LOCKED_TABS = new Set([
     let qwenCaptionOpenAiBatchPollRunning = false;
     let qwenCaptionSetAndForgetWatchTimer = null;
     let qwenCaptionSetAndForgetWatchBusy = false;
+    let qwenCaptionStoppedJobNoticeId = null;
     let qwenCaptionSetAndForgetWatchCheckedAt = 0;
     let qwenCaptionSetAndForgetWatchImmediatePending = false;
     let qwenCaptionAbortController = null;
@@ -31517,7 +31518,7 @@ async function cancelRfDetrTrainingJobRequest() {
             {
                 title: "Run mode",
                 body: mode.setAndForget
-                    ? "Set-and-forget backend job: persisted dataset job, isolated child attempts, health gates, and auto-resume after supervised backend restarts."
+                    ? "Set-and-forget backend job: persisted dataset job, isolated child attempts, health gates, and auto-resume after a caption process crash."
                     : "Direct diagnostic: one current-image request in the active browser flow; use this only for deliberate non-set-and-forget debugging.",
             },
             ...(pilotEnabled ? [{
@@ -31708,7 +31709,7 @@ async function cancelRfDetrTrainingJobRequest() {
             const restartMax = String(qwenBackendSupervision.restart_max || "").trim();
             const limitText = restartMax && restartMax !== "0" ? `, restart limit ${restartMax}` : ", unlimited crash restarts";
             const autoResumeLimit = getCaptionMaxAutoResumes(true);
-            return `Set-and-forget auto-resume is armed up to ${autoResumeLimit} job resume cycle${autoResumeLimit === 1 ? "" : "s"}; ${launcher} will restart backend crashes${limitText}.`;
+            return `Set-and-forget auto-resume is armed up to ${autoResumeLimit} job resume cycle${autoResumeLimit === 1 ? "" : "s"} after a caption process crash; ${launcher} will restart backend crashes${limitText}. A job stopped by a backend restart waits for you to resume it.`;
         }
         if (qwenBackendSupervision.restart_capable) {
             const policy = qwenBackendSupervision.restart_policy || {};
@@ -38588,7 +38589,9 @@ async function cancelRfDetrTrainingJobRequest() {
         if (status === "failed" && isQwenCaptionBackendJobHardFailure(job)) {
             return false;
         }
-        if (status === "interrupted" && !hasQwenCaptionBackendResumeEvidence(job)) {
+        // The hosted server says when its restart stopped a job; that one can be resumed.
+        const restarted = ["control_restarted", "caption_control_stopped", "supervisor_closed"].includes(job?.error);
+        if (status === "interrupted" && !restarted && !hasQwenCaptionBackendResumeEvidence(job)) {
             return false;
         }
         if (["queued", "running", "interrupted", "failed", "waiting_for_editor"].includes(status)) {
@@ -40042,6 +40045,9 @@ async function cancelRfDetrTrainingJobRequest() {
             .filter((job) => !selectedDatasetId || qwenCaptionBackendJobDatasetId(job) === selectedDatasetId)
             .sort((a, b) => qwenCaptionBackendJobSortValue(b) - qwenCaptionBackendJobSortValue(a));
         const recoverable = candidates.find(isQwenCaptionBackendJobRecoverable) || null;
+        if (options.auto && String(recoverable?.status || "").toLowerCase() === "interrupted") {
+            return candidates.find((job) => ["queued", "running", "waiting_for_editor"].includes(String(job?.status || "").toLowerCase())) || recoverable;
+        }
         return recoverable || (options.auto ? null : candidates[0] || null);
     }
 
@@ -40204,6 +40210,14 @@ async function cancelRfDetrTrainingJobRequest() {
             return;
         }
         const status = String(job?.status || "").toLowerCase();
+        if (auto && status === "interrupted") {
+            // Stopped by a restart: only a person resumes it. Say so once per job.
+            if (qwenCaptionStoppedJobNoticeId !== job.job_id) {
+                qwenCaptionStoppedJobNoticeId = job.job_id;
+                setQwenCaptionBackendJobStatus("The server restarted and stopped the last caption job. Use “Attach / recover selected dataset” to resume it.");
+            }
+            return;
+        }
         const failedCount = qwenCaptionBackendJobFailureCount(job);
         if (status === "cancelled") {
             if (!auto) {

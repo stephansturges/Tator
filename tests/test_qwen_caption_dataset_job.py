@@ -8834,7 +8834,7 @@ def test_caption_dataset_job_cancel_tombstones_shared_artifact_lineage(
     assert child_payload["status"] == "cancelled"
     assert child_payload["result"]["artifact_cancelled_by_job_id"] == "qcap_child"
     assert api._qwen_caption_dataset_job_should_auto_resume(source_payload) is False
-    assert api._auto_resume_qwen_caption_dataset_jobs() == []
+    assert api._recover_qwen_caption_dataset_jobs() == []
 
     with pytest.raises(api.HTTPException) as exc_info:
         api._resume_qwen_caption_dataset_job("qcap_source")
@@ -8900,7 +8900,7 @@ def test_caption_dataset_auto_resume_skips_artifact_with_legacy_cancelled_child(
         lambda *_args, **_kwargs: pytest.fail("legacy-cancelled artifact must not auto-resume"),
     )
 
-    assert api._auto_resume_qwen_caption_dataset_jobs() == []
+    assert api._recover_qwen_caption_dataset_jobs() == []
 
     with pytest.raises(api.HTTPException) as exc_info:
         api._resume_qwen_caption_dataset_job("qcap_source")
@@ -9205,7 +9205,7 @@ def test_caption_dataset_job_list_includes_persisted_interrupted_jobs(monkeypatc
     by_id = {job["job_id"]: job for job in jobs}
 
     assert by_id["qcap_old"]["status"] == "interrupted"
-    assert by_id["qcap_old"]["message"] == "Interrupted while backend was not tracking the job"
+    assert by_id["qcap_old"]["message"] == api.QWEN_CAPTION_DATASET_JOB_RESTARTED_MESSAGE
     assert by_id["qcap_old"]["request"]["dataset_id"] == "ds"
 
 
@@ -9345,7 +9345,7 @@ def test_caption_dataset_auto_resume_does_not_load_terminal_job_payloads(
         ),
     )
 
-    assert api._auto_resume_qwen_caption_dataset_jobs() == []
+    assert api._recover_qwen_caption_dataset_jobs() == []
 
 
 def test_caption_dataset_active_guard_finds_custom_output_persisted_runner(
@@ -9440,7 +9440,7 @@ def test_caption_dataset_auto_resume_adopts_custom_output_persisted_runner(
         lambda *_args, **_kwargs: pytest.fail("custom live runner should be adopted, not restarted"),
     )
 
-    adopted = api._auto_resume_qwen_caption_dataset_jobs()
+    adopted = api._recover_qwen_caption_dataset_jobs()
 
     assert [payload["job_id"] for payload in adopted] == ["qcap_custom_adopt"]
     assert adopted[0]["status"] == "queued"
@@ -9717,7 +9717,7 @@ def test_caption_dataset_job_resume_reuses_manifest_cases_with_existing_text_lab
     assert job.result["total_cases"] == 2
 
 
-def test_caption_dataset_set_and_forget_auto_resume_selects_newest_artifact_owner(monkeypatch, tmp_path: Path) -> None:
+def test_caption_dataset_restart_leaves_the_job_stopped_until_a_person_resumes_it(monkeypatch, tmp_path: Path) -> None:
     import localinferenceapi as api
 
     jobs_root = tmp_path / "jobs"
@@ -9776,15 +9776,18 @@ def test_caption_dataset_set_and_forget_auto_resume_selects_newest_artifact_owne
     monkeypatch.setattr(api, "QWEN_CAPTION_SET_AND_FORGET_MAX_AUTO_RESUMES", 25)
     monkeypatch.setattr(api, "_start_qwen_caption_dataset_job", fake_start)
 
-    resumed = api._auto_resume_qwen_caption_dataset_jobs()
+    assert api._recover_qwen_caption_dataset_jobs() == []
+    assert captured == {}
+    assert api._load_qwen_caption_dataset_job_payload("qcap_original")["message"] == api.QWEN_CAPTION_DATASET_JOB_RESTARTED_MESSAGE
+
+    api._resume_qwen_caption_dataset_job("qcap_resume")
 
     payload = captured["payload"]
-    assert [job["job_id"] for job in resumed] == ["qcap_auto"]
     assert payload.dataset_id == "ds"
     assert payload.resume is True
     assert payload.set_and_forget is True
     assert payload.allow_model_download is True
-    assert payload.auto_resume_count == 2
+    assert payload.auto_resume_count == 1
     assert payload.output_dir == str(artifact_dir)
     assert captured["force_default_output_dir"] is True
 
@@ -9860,7 +9863,7 @@ def test_caption_dataset_set_and_forget_auto_resume_reconciles_completed_externa
         lambda *_args, **_kwargs: pytest.fail("completed external artifacts should not start a resume job"),
     )
 
-    assert api._auto_resume_qwen_caption_dataset_jobs() == []
+    assert api._recover_qwen_caption_dataset_jobs() == []
 
     completed_payload = json.loads((metadata_dir / "job.json").read_text())
     assert completed_payload["status"] == "completed"
@@ -9927,7 +9930,7 @@ def test_caption_dataset_set_and_forget_auto_resume_suppressed_by_newer_complete
         lambda *_args, **_kwargs: pytest.fail("older failed artifact owner should be suppressed"),
     )
 
-    assert api._auto_resume_qwen_caption_dataset_jobs() == []
+    assert api._recover_qwen_caption_dataset_jobs() == []
 
 
 def test_caption_dataset_set_and_forget_auto_resume_skips_cancelled_and_limit(monkeypatch, tmp_path: Path) -> None:
@@ -10002,7 +10005,7 @@ def test_caption_dataset_set_and_forget_auto_resume_skips_cancelled_and_limit(mo
         lambda *_args, **_kwargs: pytest.fail("auto-resume should not start"),
     )
 
-    assert api._auto_resume_qwen_caption_dataset_jobs() == []
+    assert api._recover_qwen_caption_dataset_jobs() == []
 
 
 def test_caption_dataset_set_and_forget_auto_resume_skips_ephemeral_test_artifacts(
@@ -10072,7 +10075,7 @@ def test_caption_dataset_set_and_forget_auto_resume_skips_ephemeral_test_artifac
     metadata_payload = api._load_qwen_caption_dataset_job_payload("qcap_ephemeral_metadata")
     assert metadata_payload is not None
     assert api._qwen_caption_dataset_job_hidden_reason(metadata_payload) == "ephemeral_test_output"
-    assert api._auto_resume_qwen_caption_dataset_jobs() == []
+    assert api._recover_qwen_caption_dataset_jobs() == []
     assert client.get("/qwen/caption/jobs").json() == []
     hidden_jobs = client.get("/qwen/caption/jobs?include_hidden=true").json()
     hidden_by_id = {job["job_id"]: job for job in hidden_jobs}
@@ -10178,7 +10181,7 @@ def test_caption_dataset_set_and_forget_auto_resume_skips_nonrecoverable_failure
         lambda *_args, **_kwargs: pytest.fail("nonrecoverable failure should not auto-resume"),
     )
 
-    assert api._auto_resume_qwen_caption_dataset_jobs() == []
+    assert api._recover_qwen_caption_dataset_jobs() == []
 
 
 def test_caption_dataset_set_and_forget_auto_resume_skips_live_artifact_owner(
@@ -10221,64 +10224,7 @@ def test_caption_dataset_set_and_forget_auto_resume_skips_live_artifact_owner(
         lambda *_args, **_kwargs: pytest.fail("auto-resume should not duplicate a live artifact owner"),
     )
 
-    assert api._auto_resume_qwen_caption_dataset_jobs() == []
-
-
-def test_caption_dataset_set_and_forget_auto_resume_ignores_failed_live_record(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    import localinferenceapi as api
-
-    jobs_root = tmp_path / "jobs"
-    artifact_dir = tmp_path / "artifacts"
-    persisted_dir = jobs_root / "qcap_failed"
-    artifact_dir.mkdir(parents=True)
-    persisted_dir.mkdir(parents=True)
-    persisted_payload = {
-        "job_id": "qcap_failed",
-        "status": "failed",
-        "error": "caption_runner_exit_1",
-        "request": {
-            "dataset_id": "ds",
-            "caption_request": {"user_prompt": "Describe it"},
-            "set_and_forget": True,
-            "allow_model_download": True,
-            "auto_resume_count": 0,
-            "output_dir": str(artifact_dir),
-        },
-        "output_dir": str(persisted_dir),
-        "updated_at": 20.0,
-    }
-    (persisted_dir / "job.json").write_text(json.dumps(persisted_payload))
-    live_failed = api.QwenCaptionDatasetJob(job_id="qcap_live_failed", output_dir=str(artifact_dir))
-    live_failed.status = "failed"
-    live_failed.error = "caption_runner_exit_1"
-    live_failed.request = dict(persisted_payload["request"])
-    captured = {}
-
-    def fake_start(payload, *, force_default_output_dir=False):
-        captured["payload"] = payload
-        captured["force_default_output_dir"] = force_default_output_dir
-        return api.QwenCaptionDatasetJob(job_id="qcap_auto_retry", output_dir=str(jobs_root / "qcap_auto_retry"))
-
-    monkeypatch.setattr(api, "QWEN_CAPTION_DATASET_JOB_ROOT", jobs_root)
-    monkeypatch.setattr(api, "QWEN_CAPTION_DATASET_JOBS", {live_failed.job_id: live_failed})
-    monkeypatch.setattr(api, "QWEN_CAPTION_SET_AND_FORGET_AUTO_RESUME", True)
-    monkeypatch.setattr(api, "QWEN_CAPTION_SET_AND_FORGET_MAX_AUTO_RESUMES", 25)
-    monkeypatch.setattr(api, "_start_qwen_caption_dataset_job", fake_start)
-
-    resumed = api._auto_resume_qwen_caption_dataset_jobs()
-
-    payload = captured["payload"]
-    assert [job["job_id"] for job in resumed] == ["qcap_auto_retry"]
-    assert payload.dataset_id == "ds"
-    assert payload.resume is True
-    assert payload.set_and_forget is True
-    assert payload.allow_model_download is True
-    assert payload.auto_resume_count == 1
-    assert payload.output_dir == str(artifact_dir)
-    assert captured["force_default_output_dir"] is True
+    assert api._recover_qwen_caption_dataset_jobs() == []
 
 
 def test_caption_dataset_set_and_forget_auto_resume_adopts_live_disk_runner_lock(
@@ -10340,7 +10286,7 @@ def test_caption_dataset_set_and_forget_auto_resume_adopts_live_disk_runner_lock
         lambda *_args, **_kwargs: pytest.fail("auto-resume should not overtake an adopted live disk runner"),
     )
 
-    adopted = api._auto_resume_qwen_caption_dataset_jobs()
+    adopted = api._recover_qwen_caption_dataset_jobs()
 
     assert [job["job_id"] for job in adopted] == ["qcap_interrupted"]
     assert adopted[0]["status"] == "queued"
@@ -10472,11 +10418,9 @@ def test_caption_dataset_set_and_forget_startup_hook_runs_once(monkeypatch) -> N
         return []
 
     assert api.startup_qwen_caption_set_and_forget_jobs in api.app.router.on_startup
-    monkeypatch.setattr(api, "_auto_resume_qwen_caption_dataset_jobs", fake_auto_resume)
+    monkeypatch.setattr(api, "_recover_qwen_caption_dataset_jobs", fake_auto_resume)
     monkeypatch.setattr(api, "QWEN_CAPTION_SET_AND_FORGET_AUTO_RESUME", True)
-    monkeypatch.setattr(api, "QWEN_CAPTION_SET_AND_FORGET_SWEEP_INTERVAL_SECONDS", 0.0)
     monkeypatch.setattr(api, "_QWEN_CAPTION_SET_AND_FORGET_STARTUP_DONE", False)
-    monkeypatch.setattr(api, "_QWEN_CAPTION_SET_AND_FORGET_SWEEPER_STOP", threading.Event())
 
     api.startup_qwen_caption_set_and_forget_jobs()
 
@@ -10484,32 +10428,6 @@ def test_caption_dataset_set_and_forget_startup_hook_runs_once(monkeypatch) -> N
     api.startup_qwen_caption_set_and_forget_jobs()
     time.sleep(0.05)
     assert calls == ["called"]
-
-
-def test_caption_dataset_set_and_forget_startup_hook_runs_periodic_sweeper(monkeypatch) -> None:
-    import localinferenceapi as api
-
-    calls = []
-    second_call = threading.Event()
-    stop_event = threading.Event()
-
-    def fake_auto_resume():
-        calls.append("called")
-        if len(calls) >= 2:
-            second_call.set()
-            stop_event.set()
-        return []
-
-    monkeypatch.setattr(api, "_auto_resume_qwen_caption_dataset_jobs", fake_auto_resume)
-    monkeypatch.setattr(api, "QWEN_CAPTION_SET_AND_FORGET_AUTO_RESUME", True)
-    monkeypatch.setattr(api, "QWEN_CAPTION_SET_AND_FORGET_SWEEP_INTERVAL_SECONDS", 0.01)
-    monkeypatch.setattr(api, "_QWEN_CAPTION_SET_AND_FORGET_STARTUP_DONE", False)
-    monkeypatch.setattr(api, "_QWEN_CAPTION_SET_AND_FORGET_SWEEPER_STOP", stop_event)
-
-    api.startup_qwen_caption_set_and_forget_jobs()
-
-    assert second_call.wait(timeout=2.0)
-    assert len(calls) >= 2
 
 
 def test_caption_dataset_job_preview_subprocess_smoke(monkeypatch, tmp_path: Path) -> None:

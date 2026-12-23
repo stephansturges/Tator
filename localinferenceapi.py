@@ -16249,10 +16249,6 @@ QWEN_CAPTION_SET_AND_FORGET_MAX_AUTO_RESUMES = max(
     0,
     _env_int("QWEN_CAPTION_SET_AND_FORGET_MAX_AUTO_RESUMES", 2),
 )
-QWEN_CAPTION_SET_AND_FORGET_SWEEP_INTERVAL_SECONDS = max(
-    0.0,
-    _env_float("QWEN_CAPTION_SET_AND_FORGET_SWEEP_INTERVAL_SECONDS", 300.0),
-)
 QWEN_CAPTION_SET_AND_FORGET_ADOPTION_POLL_SECONDS = max(
     0.5,
     _env_float("QWEN_CAPTION_SET_AND_FORGET_ADOPTION_POLL_SECONDS", 5.0),
@@ -16276,10 +16272,9 @@ QWEN_CAPTION_DEFAULT_PILOT_DETERMINISTIC_RECOVERY_CONFIDENCE = max(
         0.999999,
     ),
 )
-_QWEN_CAPTION_SET_AND_FORGET_AUTO_RESUME_LOCK = threading.Lock()
+QWEN_CAPTION_DATASET_JOB_RESTARTED_MESSAGE = "The server restarted. Finished captions are kept; resume the job to continue."
 _QWEN_CAPTION_SET_AND_FORGET_STARTUP_LOCK = threading.Lock()
 _QWEN_CAPTION_SET_AND_FORGET_STARTUP_DONE = False
-_QWEN_CAPTION_SET_AND_FORGET_SWEEPER_STOP = threading.Event()
 LOG_ROOT = Path("logs")
 _init_storage_root(LOG_ROOT)
 QWEN_PREPASS_READABLE_TRACE_ROOT = LOG_ROOT / "prepass_readable"
@@ -34785,7 +34780,7 @@ def _load_qwen_caption_dataset_job_payload(job_id: str) -> Optional[Dict[str, An
         return None
     if str(payload.get("status") or "") in {"queued", "running"}:
         payload["status"] = "interrupted"
-        payload["message"] = "Interrupted while backend was not tracking the job"
+        payload["message"] = QWEN_CAPTION_DATASET_JOB_RESTARTED_MESSAGE
     return payload
 
 
@@ -37179,6 +37174,11 @@ def _run_qwen_caption_dataset_job(job: QwenCaptionDatasetJob, payload: QwenCapti
                 if failed_count
                 else "Caption dataset job complete"
             )
+        elif return_code == -signal.SIGTERM:
+            # Nothing in this branch sent it: the service manager stops the
+            # runner together with the server. That is a restart, not a crash.
+            job.status = "interrupted"
+            job.message = QWEN_CAPTION_DATASET_JOB_RESTARTED_MESSAGE
         else:
             job.status = "failed"
             job.error = f"caption_runner_exit_{return_code}"
@@ -38282,7 +38282,7 @@ def _qwen_caption_dataset_load_discovery_summary(
         _qwen_caption_dataset_write_discovery_summary(child, full_payload, stat_result=job_stat)
     if str(payload.get("status") or "") in {"queued", "running"}:
         payload["status"] = "interrupted"
-        payload["message"] = "Interrupted while backend was not tracking the job"
+        payload["message"] = QWEN_CAPTION_DATASET_JOB_RESTARTED_MESSAGE
     return payload
 
 
@@ -38305,100 +38305,75 @@ def _iter_persisted_qwen_caption_dataset_job_summaries() -> Iterator[Dict[str, A
             yield payload
 
 
-def _auto_resume_qwen_caption_dataset_jobs() -> List[Dict[str, Any]]:
-    if not _QWEN_CAPTION_SET_AND_FORGET_AUTO_RESUME_LOCK.acquire(blocking=False):
-        return []
-    try:
-        with QWEN_CAPTION_DATASET_JOBS_LOCK:
-            live_jobs = [_serialize_qwen_caption_dataset_job(job) for job in QWEN_CAPTION_DATASET_JOBS.values()]
-        live_artifacts = {
-            _qwen_caption_dataset_job_artifact_key(job)
-            for job in live_jobs
-            if _qwen_caption_dataset_job_is_active_artifact_owner(job)
-        }
-        live_artifacts.discard("")
-        latest_by_artifact: Dict[str, Dict[str, Any]] = {}
-        cancelled_artifacts: Set[str] = set()
-        for payload in _iter_persisted_qwen_caption_dataset_job_summaries():
-            if _qwen_caption_dataset_job_hidden_reason(payload):
-                continue
-            if _qwen_caption_dataset_job_cancelled_by_user(payload):
-                cancelled_key = _qwen_caption_dataset_job_artifact_key(payload)
-                if cancelled_key:
-                    cancelled_artifacts.add(cancelled_key)
-                continue
-            artifact_key = _qwen_caption_dataset_job_artifact_key(payload)
-            if not artifact_key or artifact_key in live_artifacts:
-                continue
-            current = latest_by_artifact.get(artifact_key)
-            if current is None or _qwen_caption_dataset_job_sort_value(payload) > _qwen_caption_dataset_job_sort_value(current):
-                latest_by_artifact[artifact_key] = payload
+def _recover_qwen_caption_dataset_jobs() -> List[Dict[str, Any]]:
+    """After a restart: follow runners that are still alive, record finished ones.
 
-        resumed: List[Dict[str, Any]] = []
-        for summary_payload in sorted(
-            latest_by_artifact.values(),
-            key=_qwen_caption_dataset_job_sort_value,
-            reverse=True,
-        ):
-            artifact_key = _qwen_caption_dataset_job_artifact_key(
-                summary_payload
-            )
-            if artifact_key in cancelled_artifacts:
-                continue
-            runner_lock = _qwen_caption_dataset_artifact_runner_lock(artifact_key)
-            should_adopt = bool(runner_lock.get("pid_alive"))
-            should_resume = _qwen_caption_dataset_job_should_auto_resume(
-                summary_payload
-            )
-            if not should_adopt and not should_resume:
-                continue
-            job_id = str(summary_payload.get("job_id") or "").strip()
-            if not job_id:
-                continue
-            payload = _load_qwen_caption_dataset_job_payload(job_id)
-            if not isinstance(payload, dict):
-                continue
-            if _qwen_caption_dataset_job_hidden_reason(payload):
-                continue
-            if _qwen_caption_dataset_job_cancelled_by_user(payload):
-                continue
-            if runner_lock.get("pid_alive"):
-                adopted = _adopt_live_qwen_caption_dataset_job(
-                    payload,
-                    artifact_key=artifact_key,
-                    runner_lock=runner_lock,
-                )
-                if adopted is not None:
-                    resumed.append(_serialize_qwen_caption_dataset_job(adopted))
-                continue
-            reconciled = _qwen_caption_dataset_reconcile_completed_artifact(payload, artifact_key=artifact_key)
-            if reconciled is not None:
-                continue
-            if not _qwen_caption_dataset_job_should_auto_resume(payload):
-                continue
-            try:
-                job = _resume_qwen_caption_dataset_job(job_id, auto_resume=True)
-            except Exception:
-                logger.exception("Failed to auto-resume Qwen caption dataset job %s", job_id)
-                continue
-            resumed.append(_serialize_qwen_caption_dataset_job(job))
-        return resumed
-    finally:
-        _QWEN_CAPTION_SET_AND_FORGET_AUTO_RESUME_LOCK.release()
+    A job whose runner is gone stays interrupted until a person resumes it.
+    """
+    with QWEN_CAPTION_DATASET_JOBS_LOCK:
+        live_jobs = [_serialize_qwen_caption_dataset_job(job) for job in QWEN_CAPTION_DATASET_JOBS.values()]
+    live_artifacts = {
+        _qwen_caption_dataset_job_artifact_key(job)
+        for job in live_jobs
+        if _qwen_caption_dataset_job_is_active_artifact_owner(job)
+    }
+    live_artifacts.discard("")
+    latest_by_artifact: Dict[str, Dict[str, Any]] = {}
+    cancelled_artifacts: Set[str] = set()
+    for payload in _iter_persisted_qwen_caption_dataset_job_summaries():
+        if _qwen_caption_dataset_job_hidden_reason(payload):
+            continue
+        if _qwen_caption_dataset_job_cancelled_by_user(payload):
+            cancelled_key = _qwen_caption_dataset_job_artifact_key(payload)
+            if cancelled_key:
+                cancelled_artifacts.add(cancelled_key)
+            continue
+        artifact_key = _qwen_caption_dataset_job_artifact_key(payload)
+        if not artifact_key or artifact_key in live_artifacts:
+            continue
+        current = latest_by_artifact.get(artifact_key)
+        if current is None or _qwen_caption_dataset_job_sort_value(payload) > _qwen_caption_dataset_job_sort_value(current):
+            latest_by_artifact[artifact_key] = payload
 
-
-def _qwen_caption_set_and_forget_auto_resume_sweep_once(reason: str) -> List[Dict[str, Any]]:
-    resumed = _auto_resume_qwen_caption_dataset_jobs()
-    if resumed:
-        logger.info(
-            "Auto-resumed %d set-and-forget Qwen caption dataset job(s) during %s sweep",
-            len(resumed),
-            reason,
+    adopted_jobs: List[Dict[str, Any]] = []
+    for summary_payload in sorted(
+        latest_by_artifact.values(),
+        key=_qwen_caption_dataset_job_sort_value,
+        reverse=True,
+    ):
+        artifact_key = _qwen_caption_dataset_job_artifact_key(
+            summary_payload
         )
-    return resumed
+        if artifact_key in cancelled_artifacts:
+            continue
+        runner_lock = _qwen_caption_dataset_artifact_runner_lock(artifact_key)
+        should_adopt = bool(runner_lock.get("pid_alive"))
+        if not should_adopt and not _qwen_caption_dataset_job_should_auto_resume(summary_payload):
+            continue
+        job_id = str(summary_payload.get("job_id") or "").strip()
+        if not job_id:
+            continue
+        payload = _load_qwen_caption_dataset_job_payload(job_id)
+        if not isinstance(payload, dict):
+            continue
+        if _qwen_caption_dataset_job_hidden_reason(payload):
+            continue
+        if _qwen_caption_dataset_job_cancelled_by_user(payload):
+            continue
+        if runner_lock.get("pid_alive"):
+            adopted = _adopt_live_qwen_caption_dataset_job(
+                payload,
+                artifact_key=artifact_key,
+                runner_lock=runner_lock,
+            )
+            if adopted is not None:
+                adopted_jobs.append(_serialize_qwen_caption_dataset_job(adopted))
+            continue
+        _qwen_caption_dataset_reconcile_completed_artifact(payload, artifact_key=artifact_key)
+    return adopted_jobs
 
 
-def _startup_auto_resume_qwen_caption_dataset_jobs() -> None:
+def startup_qwen_caption_set_and_forget_jobs() -> None:
     global _QWEN_CAPTION_SET_AND_FORGET_STARTUP_DONE
     if not bool(QWEN_CAPTION_SET_AND_FORGET_AUTO_RESUME):
         return
@@ -38407,21 +38382,11 @@ def _startup_auto_resume_qwen_caption_dataset_jobs() -> None:
             return
         _QWEN_CAPTION_SET_AND_FORGET_STARTUP_DONE = True
 
-    def _run() -> None:
-        _qwen_caption_set_and_forget_auto_resume_sweep_once("startup")
-        interval = max(0.0, float(QWEN_CAPTION_SET_AND_FORGET_SWEEP_INTERVAL_SECONDS or 0.0))
-        while interval > 0 and not _QWEN_CAPTION_SET_AND_FORGET_SWEEPER_STOP.wait(interval):
-            _qwen_caption_set_and_forget_auto_resume_sweep_once("periodic")
-
     threading.Thread(
-        target=_run,
-        name="qwen-caption-set-and-forget-auto-resume",
+        target=_recover_qwen_caption_dataset_jobs,
+        name="qwen-caption-set-and-forget-recovery",
         daemon=True,
     ).start()
-
-
-def startup_qwen_caption_set_and_forget_jobs() -> None:
-    _startup_auto_resume_qwen_caption_dataset_jobs()
 
 
 app.router.on_startup.append(startup_qwen_caption_set_and_forget_jobs)

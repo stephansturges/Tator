@@ -219,7 +219,9 @@ def test_encoded_media_export_native_map_and_recovery_retain_original_identity(w
         assert raw.read() == original
 
 
-def test_historical_media_audit_reports_ambiguity_and_corruption_without_mutation(workspace):
+def test_historical_media_audit_reports_ambiguity_and_corruption_without_mutation(workspace, monkeypatch):
+    from PIL import ImageFile
+    monkeypatch.setattr(ImageFile, "LOAD_TRUNCATED_IMAGES", False)  # the trainer module turns this on for the whole process
     from services.hosted.media import HostedMedia
     store, _, artifacts, _, admin, _, ds, _ = workspace
     stream = io.BytesIO(); exif = Image.Exif(); exif[274] = 6

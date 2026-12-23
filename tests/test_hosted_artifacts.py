@@ -34,7 +34,8 @@ def test_encoded_working_media_preserves_all_orientations_and_native_pixels(tmp_
 
 
 def test_full_media_decode_rejects_truncation_and_shared_limits_before_retention(tmp_path, monkeypatch):
-    from PIL import Image
+    from PIL import Image, ImageFile
+    monkeypatch.setattr(ImageFile, "LOAD_TRUNCATED_IMAGES", False)  # the trainer module turns this on for the whole process
     from services.hosted import media
     from services.hosted.errors import DomainError
     from services.hosted.store import HostedStore

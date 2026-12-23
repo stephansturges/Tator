@@ -88,7 +88,9 @@ def test_caption_aliases_preserve_effective_native_caption_and_overlay_clear(tmp
     assert inventory(root, mapping={"overlay_root": str(external)})["images"][0]["effective_caption"] == "Only current source wording"
 
 
-def test_migration_requires_oriented_label_frame_and_rejects_full_decode_failure(tmp_path):
+def test_migration_requires_oriented_label_frame_and_rejects_full_decode_failure(tmp_path, monkeypatch):
+    from PIL import ImageFile
+    monkeypatch.setattr(ImageFile, "LOAD_TRUNCATED_IMAGES", False)  # the trainer module turns this on for the whole process
     from services.hosted.media import HostedMedia
     root = tmp_path / "source"
     (root / "images").mkdir(parents=True); (root / "labels").mkdir()

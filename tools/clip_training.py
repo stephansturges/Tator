@@ -32,10 +32,6 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, TensorDataset, WeightedRandomSampler
 from PIL import Image, ImageFile
-try:
-    import albumentations as A
-except Exception:  # noqa: BLE001
-    A = None
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import classification_report, confusion_matrix, log_loss
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
@@ -1020,8 +1016,11 @@ def _clip_aug_signature(enabled: bool) -> str:
     )
 
 
-def _build_clip_augmenter() -> Optional["A.Compose"]:
-    if A is None:
+def _build_clip_augmenter() -> Optional[Any]:
+    # Imported here because it is slow to load and only augmented training needs it.
+    try:
+        import albumentations as A
+    except Exception:  # noqa: BLE001
         logger.warning("Albumentations is unavailable; CLIP training will run without augmentation.")
         return None
     return A.Compose(
@@ -1063,7 +1062,7 @@ def _build_clip_augmenter() -> Optional["A.Compose"]:
     )
 
 
-def _apply_augmenter(augmenter: Optional["A.Compose"], crop: Image.Image) -> Image.Image:
+def _apply_augmenter(augmenter: Optional[Any], crop: Image.Image) -> Image.Image:
     if augmenter is None:
         return crop.copy()
     arr = np.asarray(crop)
@@ -1085,7 +1084,7 @@ def _apply_augmenter(augmenter: Optional["A.Compose"], crop: Image.Image) -> Ima
     return Image.fromarray(out)
 
 
-def _apply_augmenter_to_item(augmenter: Optional["A.Compose"], item: Any) -> Any:
+def _apply_augmenter_to_item(augmenter: Optional[Any], item: Any) -> Any:
     views = _crop_item_views(item)
     if not views:
         raise TrainingError("Invalid crop item for augmentation.")

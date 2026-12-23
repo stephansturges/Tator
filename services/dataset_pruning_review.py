@@ -119,6 +119,25 @@ def empty_state():
             'rejected': {}, 'batches': {}, 'operations': {}, 'previews': {}, 'history': [], 'comparisons': {}, 'plans': {}}
 
 
+def store_preview(state, identifier, preview, *, keep_same_families=2):
+    """Add a keeper preview and drop those that can no longer be committed.
+
+    The ledger is parsed and rewritten whole on every review action. A commit
+    refuses a preview of another revision. For one set of families the browser
+    commits only its latest preview; a few earlier ones stay because overlapping
+    preview requests can finish out of order.
+    """
+    current = {key: value for key, value in state['previews'].items()
+               if value.get('review_revision') == state['review_revision']
+               and value.get('plan_revision') == state['plan_revision']}
+    same = sorted((key for key, value in current.items()
+                   if key != identifier and value.get('family_ids') == preview['family_ids']),
+                  key=lambda key: current[key].get('stored_at') or 0)
+    for key in same[:max(0, len(same) - keep_same_families)]: del current[key]
+    current[identifier] = {**preview, 'stored_at': time.time_ns()}
+    state['previews'] = current
+
+
 class ReviewLedger:
     def __init__(self, path: Path):
         self.path = path

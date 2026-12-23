@@ -26,7 +26,7 @@ from utils.capture_metadata import CAPTURE_GROUP_FIELDS, portable_capture_metada
 from services.dataset_pruning import (PruningConfig, build_order, coverage_for_retained,
     digest, reevaluate_pair_evidence, removal_evidence, selection, _assignment_image_input, _config, UnionFind)
 from services.dataset_pruning_review import (FilteredEvidence, ReviewLedger, compute_plan,
-    family_inventory, SupplementaryEvidence, directed_digest)
+    family_inventory, SupplementaryEvidence, directed_digest, store_preview)
 from services.dataset_pruning_serving import ServingContext, states, verify, thaw
 
 
@@ -1227,7 +1227,7 @@ class PlanningMixin:
             self._check_capture(context, capture)
             with context[4].transaction() as committed:
                 if committed['review_revision'] != capture['review_revision'] or committed['plan_revision'] != capture['plan_revision']: raise HTTPException(409, 'Review changed')
-                committed['previews'][identifier] = preview
+                store_preview(committed, identifier, preview)
         return {'preview_digest': identifier, **{key: value for key, value in preview.items() if key not in {'constraints', 'proposals', 'plan_record'}}}
 
     def prepare_active_export(self, job_id, payload):

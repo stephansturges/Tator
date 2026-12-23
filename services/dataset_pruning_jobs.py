@@ -23,7 +23,7 @@ from starlette.responses import FileResponse
 from services.dataset_pruning import PruningConfig, VERSION, SIMILARITY_RECIPE, build_evidence, build_order, digest, grouped_splits, parse_objects, removal_evidence, selection, coverage_for_retained, reevaluate_pair_evidence, pair_evidence
 from services.dataset_pruning_cache import DescriptorCache, file_state
 from services.dataset_pruning_evidence import PairStore
-from services.dataset_pruning_review import ReviewLedger, FilteredEvidence, compute_plan, family_inventory, choose_family_keepers, directed_digest, family_edges, SupplementaryEvidence
+from services.dataset_pruning_review import ReviewLedger, FilteredEvidence, compute_plan, family_inventory, choose_family_keepers, directed_digest, family_edges, SupplementaryEvidence, store_preview
 from services.dataset_pruning_mask_evidence import collect_run_evidence, copy_sidecar, sam_recipe_digest, read_sidecar, object_mask_evidence
 from services.dataset_pruning_serving import CompletedSnapshots, BoundedViews, ServingContext, states as artifact_states, verify as verify_artifacts, thaw
 from services.dataset_pruning_planning import PlanningMixin, settings_for
@@ -826,7 +826,7 @@ class PruningService(PlanningMixin):
                            'constraints': changed, 'proposals': proposals, 'plan_digest': plan['plan_digest'],
                            'plan': {key: {field: value for field, value in plan['families'][key].items() if field != 'member_indices'} for key in family_ids}}
                 preview_digest = digest(preview)
-                state['previews'][preview_digest] = preview
+                store_preview(state, preview_digest, preview)
                 return {'preview_digest': preview_digest, **{key: value for key, value in preview.items() if key not in {'constraints', 'proposals'}}}
 
     def measure_direct(self, job_id, payload):

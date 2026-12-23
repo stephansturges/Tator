@@ -85903,9 +85903,22 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         if (!currentBboxes) {
             return;
         }
+        const fontPx = Math.max(8, zoom(fontBaseSize));
+        context.font = context.font.replace(/\d+px/, `${fontPx}px`);
+        // Room around a box for its outline and centre cross (10 image pixels each way).
+        const pad = 10 * scale + 6;
         for (let className in currentBboxes) {
             const classBoxes = Array.isArray(currentBboxes[className]) ? currentBboxes[className] : [];
+            // The class name starts at the box's left edge, above it.
+            const labelWidth = className.length * fontPx;
             classBoxes.forEach((bbox) => {
+                if (bbox !== currentBbox?.bbox && (
+                    zoomX(bbox.x) - pad > canvas.width || zoomY(bbox.y) - fontPx - pad > canvas.height
+                    || zoomY(bbox.y + bbox.height) + pad < 0
+                    || (zoomX(bbox.x + bbox.width) + pad < 0 && zoomX(bbox.x) + labelWidth < 0)
+                )) {
+                    return;  // Nothing of it is on the canvas.
+                }
                 context.save();
                 const colorTokens = getClassColorTokens(className);
                 const strokeColor = colorTokens.stroke;
@@ -85925,7 +85938,6 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 const highlightColor = `rgba(34, 197, 94, ${Math.min(0.9, 0.55 + pulseAlpha)})`;
                 const highlightDash = [6 * scale, 4 * scale];
 
-                context.font = context.font.replace(/\d+px/, `${Math.max(8, zoom(fontBaseSize))}px`);
                 context.fillStyle = strokeColor;
                 context.fillText(className, zoomX(renderedBbox.x), zoomY(renderedBbox.y - 2));
 
@@ -86547,7 +86559,11 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         if (bboxInfo) {
             // Whole pixels: boxes move in sub-pixel steps when the view is zoomed.
             const px = (value) => Math.round(Number(value) || 0);
-            bboxInfo.textContent = `${px(width)} × ${px(height)} px, from (${px(x)}, ${px(y)}) to (${px(x2)}, ${px(y2)})`;
+            const text = `${px(width)} × ${px(height)} px, from (${px(x)}, ${px(y)}) to (${px(x2)}, ${px(y2)})`;
+            // Called on every frame for the selected box; an unchanged write still costs a layout.
+            if (bboxInfo.textContent !== text) {
+                bboxInfo.textContent = text;
+            }
         }
     };
 

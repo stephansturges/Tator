@@ -84323,8 +84323,14 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         }
         const bucket = bboxes[currentImage.name]?.[className] || [];
         const idx = bucket.indexOf(created);
+        if (mouse.buttonL || (currentBbox && currentBbox.bbox !== targetBbox)) {
+            // The user is already on another object: leave it selected.
+            captureAnnotationDirtyStateForImage(currentImage.name);
+            return true;
+        }
         currentBbox = {
             bbox: created,
+            promptBox: targetBbox,
             index: idx >= 0 ? idx : bucket.length - 1,
             originalX: created.x,
             originalY: created.y,
@@ -84452,16 +84458,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 }
                 return applied;
             }
-            currentBbox = {
-                bbox: targetBbox,
-                index: -1,
-                originalX: targetBbox.x,
-                originalY: targetBbox.y,
-                originalWidth: targetBbox.width,
-                originalHeight: targetBbox.height,
-                moving: false,
-                resizing: null
-            };
+            adoptToolBox(targetBbox);
 
             const nextGeometry = resolveSamBboxGeometry(result.bbox, requestImageWidth, requestImageHeight);
             if (nextGeometry) {
@@ -84470,11 +84467,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                     setSamStatus("Magic Tweak kept the original bbox because SAM returned a nonlocal result.", { variant: "warn", duration: 4500 });
                     return false;
                 }
-                targetBbox.x = nextGeometry.x;
-                targetBbox.y = nextGeometry.y;
-                targetBbox.width = nextGeometry.width;
-                targetBbox.height = nextGeometry.height;
-                updateBboxAfterTransform();
+                settleToolBox(targetBbox, nextGeometry);
                 console.debug("Updated SAM bounding box:", nextGeometry);
             } else {
                 console.warn("Invalid 'bbox' field returned from sam_bbox. Full response:", result);
@@ -84572,16 +84565,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 }
                 return;
             }
-            currentBbox = {
-                bbox: targetBbox,
-                index: -1,
-                originalX: targetBbox.x,
-                originalY: targetBbox.y,
-                originalWidth: targetBbox.width,
-                originalHeight: targetBbox.height,
-                moving: false,
-                resizing: null
-            };
+            adoptToolBox(targetBbox);
 
             if (!result.bbox) {
                 console.warn("No 'bbox' field in sam_point response:", result);
@@ -84595,11 +84579,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             const absH = hNorm * requestImageHeight;
             const absX = cx * requestImageWidth - absW / 2;
             const absY = cy * requestImageHeight - absH / 2;
-            targetBbox.x = absX;
-            targetBbox.y = absY;
-            targetBbox.width = absW;
-            targetBbox.height = absH;
-            updateBboxAfterTransform();
+            settleToolBox(targetBbox, { x: absX, y: absY, width: absW, height: absH });
             console.debug("Updated existing bbox from point mode:", absX, absY, absW, absH);
             delete pendingApiBboxes[returnedUUID];
         } catch (err) {
@@ -84746,16 +84726,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 return;
             }
             if (currentImage && currentImage.name === requestImageName) {
-                currentBbox = {
-                    bbox: targetBbox,
-                    index: -1,
-                    originalX: targetBbox.x,
-                    originalY: targetBbox.y,
-                    originalWidth: targetBbox.width,
-                    originalHeight: targetBbox.height,
-                    moving: false,
-                    resizing: null
-                };
+                adoptToolBox(targetBbox);
             }
             const oldClass = targetBbox.class;
             const oldArr = Array.isArray(targetBuckets[oldClass]) ? targetBuckets[oldClass] : [];
@@ -84875,16 +84846,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 );
                 return false;
             }
-            currentBbox = {
-                bbox: targetBbox,
-                index: -1,
-                originalX: targetBbox.x,
-                originalY: targetBbox.y,
-                originalWidth: targetBbox.width,
-                originalHeight: targetBbox.height,
-                moving: false,
-                resizing: null
-            };
+            adoptToolBox(targetBbox);
             const nextGeometry = resolveSamBboxGeometry(result.bbox, requestImageWidth, requestImageHeight);
             if (!nextGeometry || (localRefine && !isPlausibleSamLocalRefinement(sourceGeometry, nextGeometry))) {
                 delete pendingApiBboxes[returnedUUID];
@@ -84930,11 +84892,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 targetBbox.class = oldClass;
                 imageBuckets[oldClass].push(targetBbox);
             }
-            targetBbox.x = nextGeometry.x;
-            targetBbox.y = nextGeometry.y;
-            targetBbox.width = nextGeometry.width;
-            targetBbox.height = nextGeometry.height;
-            updateBboxAfterTransform();
+            settleToolBox(targetBbox, nextGeometry);
             delete pendingApiBboxes[returnedUUID];
             return true;
         } catch (err) {
@@ -85028,16 +84986,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 );
                 return;
             }
-            currentBbox = {
-                bbox: targetBbox,
-                index: -1,
-                originalX: targetBbox.x,
-                originalY: targetBbox.y,
-                originalWidth: targetBbox.width,
-                originalHeight: targetBbox.height,
-                moving: false,
-                resizing: null
-            };
+            adoptToolBox(targetBbox);
         const [cx, cy, wNorm, hNorm] = result.bbox;
         const absW = wNorm * requestImageWidth;
         const absH = hNorm * requestImageHeight;
@@ -85074,11 +85023,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             }
             imageBuckets[oldClass].push(targetBbox);
         }
-        targetBbox.x = absX;
-        targetBbox.y = absY;
-        targetBbox.width = absW;
-        targetBbox.height = absH;
-        updateBboxAfterTransform();
+        settleToolBox(targetBbox, { x: absX, y: absY, width: absW, height: absH });
         delete pendingApiBboxes[returnedUUID];
         } catch (err) {
             console.error("sam_point_auto error:", err);
@@ -85150,16 +85095,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 }
                 return;
             }
-            currentBbox = {
-                bbox: targetBbox,
-                index: -1,
-                originalX: targetBbox.x,
-                originalY: targetBbox.y,
-                originalWidth: targetBbox.width,
-                originalHeight: targetBbox.height,
-                moving: false,
-                resizing: null,
-            };
+            adoptToolBox(targetBbox);
             if (!result.bbox || result.bbox.length < 4) {
                 console.warn("No 'bbox' field in sam_point_multi response:", result);
                 removePendingBbox(placeholderContext);
@@ -85170,11 +85106,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             const absH = hNorm * requestImageHeight;
             const absX = cx * requestImageWidth - absW / 2;
             const absY = cy * requestImageHeight - absH / 2;
-            targetBbox.x = absX;
-            targetBbox.y = absY;
-            targetBbox.width = absW;
-            targetBbox.height = absH;
-            updateBboxAfterTransform();
+            settleToolBox(targetBbox, { x: absX, y: absY, width: absW, height: absH });
             delete pendingApiBboxes[returnedUUID];
             success = true;
             if (multiPointPendingBboxInfo && returnedUUID === multiPointPendingBboxInfo.uuid) {
@@ -85259,16 +85191,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 );
                 return;
             }
-            currentBbox = {
-                bbox: targetBbox,
-                index: -1,
-                originalX: targetBbox.x,
-                originalY: targetBbox.y,
-                originalWidth: targetBbox.width,
-                originalHeight: targetBbox.height,
-                moving: false,
-                resizing: null,
-            };
+            adoptToolBox(targetBbox);
             const [cx, cy, wNorm, hNorm] = result.bbox;
             const absW = wNorm * requestImageWidth;
             const absH = hNorm * requestImageHeight;
@@ -85305,11 +85228,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 }
                 imageBuckets[oldClass].push(targetBbox);
             }
-            targetBbox.x = absX;
-            targetBbox.y = absY;
-            targetBbox.width = absW;
-            targetBbox.height = absH;
-            updateBboxAfterTransform();
+            settleToolBox(targetBbox, { x: absX, y: absY, width: absW, height: absH });
             delete pendingApiBboxes[returnedUUID];
             success = true;
             if (multiPointPendingBboxInfo && returnedUUID === multiPointPendingBboxInfo.uuid) {
@@ -86533,6 +86452,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         polygonDraft = null;
         polygonDrag = null;
         mouse.buttonL = true;
+        pointerGesture += 1;
         keyBoxTrace = { imageName: currentImage.name, startedAt: performance.now(), keyDown: true };
         setGlobalCursor("crosshair");
         return "";
@@ -86717,7 +86637,76 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         event.preventDefault();
     };
 
+    // Counts presses on the canvas and key traces, so a tool reply can tell
+    // whether the user has started something else since it was requested.
+    let pointerGesture = 0;
+
+    // Select the box a tool worked on, unless the pointer is busy or the user
+    // has gone on to another box.
+    function adoptToolBox(box) {
+        if (mouse.buttonL || (currentBbox && currentBbox.bbox !== box)) {
+            return;
+        }
+        currentBbox = {
+            bbox: box,
+            index: -1,
+            originalX: box.x,
+            originalY: box.y,
+            originalWidth: box.width,
+            originalHeight: box.height,
+            moving: false,
+            resizing: null,
+        };
+    }
+
+    // Give a box the geometry a tool returned without disturbing another box
+    // being drawn, moved or resized.
+    function settleToolBox(box, { x, y, width, height }) {
+        Object.assign(box, { x, y, width, height });
+        if (currentBbox?.bbox === box && !mouse.buttonL) {
+            updateBboxAfterTransform();
+            return;
+        }
+        if (settleRecordGeometry(currentImage.name, box, currentImage.width, currentImage.height) !== "kept") {
+            announceRemovedGeometry(1, 0);
+        } else if (currentBbox?.bbox === box) {
+            // This very box is being moved or resized: go on from its new geometry.
+            markCurrentBboxDirectly();
+            currentBbox.originalX = box.x;
+            currentBbox.originalY = box.y;
+            currentBbox.originalWidth = box.width;
+            currentBbox.originalHeight = box.height;
+            if (currentBbox.previewGeometry) {
+                currentBbox.previewGeometry = null;
+                moveBbox();
+                resizeBbox();
+            }
+        }
+        captureAnnotationDirtyStateForImage(currentImage.name);
+        scheduleAnnotationDiversityMetricRefresh();
+    }
+
+    // After a tool reply: true when the user pressed the pointer or started a
+    // trace meanwhile, so the caller must leave the pointer state alone.
+    function pointerMovedOn(gesture, imageName, box) {
+        if (gesture === pointerGesture) {
+            return false;
+        }
+        if (currentImage?.name === imageName) {
+            if (!mouse.buttonL && currentBbox && (currentBbox.bbox === box || currentBbox.promptBox === box)) {
+                markCurrentBboxDirectly();
+                updateBboxAfterTransform();
+            } else {
+                captureAnnotationDirtyStateForImage(imageName);
+            }
+        }
+        return true;
+    }
+
     async function trackPointer(event) {
+        if (event.type === "mousedown") {
+            pointerGesture += 1;
+        }
         mouse.bounds = canvas.element.getBoundingClientRect();
         mouse.clientX = event.clientX;
         mouse.clientY = event.clientY;
@@ -86891,10 +86880,14 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                     storeNewBbox(dotSize, dotSize);
                     mouse.buttonL = false;
                     mouse.buttonR = false;
+                    const gesture = pointerGesture, gestureImage = currentImage.name, gestureBox = currentBbox?.bbox;
                     if (samPointAutoMode) {
                         await samPointAutoPrompt(mouse.realX, mouse.realY);
                     } else {
                         await samPointPrompt(mouse.realX, mouse.realY);
+                    }
+                    if (pointerMovedOn(gesture, gestureImage, gestureBox)) {
+                        return;
                     }
                     markCurrentBboxDirectly();
                     if (currentBbox) {
@@ -86912,6 +86905,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                             mouse.buttonR = false;
                             // No box is created when editing is blocked or it lies outside the image.
                             if (currentBbox) {
+                                const gesture = pointerGesture, gestureImage = currentImage.name, gestureBox = currentBbox.bbox;
                                 if (samMode && autoMode) {
                                     await samBboxAutoPrompt(currentBbox.bbox);
                                 }
@@ -86920,6 +86914,9 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                                 }
                                 else if (samMode) {
                                     await samBboxPrompt(currentBbox.bbox);
+                                }
+                                if (pointerMovedOn(gesture, gestureImage, gestureBox)) {
+                                    return;
                                 }
                                 markCurrentBboxDirectly();
                                 if (currentBbox) {
@@ -87600,6 +87597,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         if (!targetBbox.uuid) {
             stampBboxCreation(targetBbox);
         }
+        const gesture = pointerGesture;
         pendingApiBboxes[targetBbox.uuid] = targetBbox;
         if (hostedMode) targetBbox._hostedPending = true;
         tweakPreserveSet.add(targetBbox.uuid);
@@ -87610,7 +87608,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             } else {
                 applied = await samBboxPrompt(targetBbox, { localRefine: true });
             }
-            if (applied && updateSelection) {
+            if (applied && updateSelection && !mouse.buttonL && gesture === pointerGesture) {
                 setBboxMarkedState();
                 if (currentBbox) {
                     updateBboxAfterTransform();
@@ -87703,7 +87701,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 `Tweaked ${successCount}/${bucket.length} ${scopeText}${targetClass} bbox${bucket.length === 1 ? "" : "es"}.`,
                 { variant: allTweaked ? "success" : "warn", duration: allTweaked ? 3500 : 5000 },
             );
-            if (currentBbox) {
+            if (currentBbox && !mouse.buttonL) {
                 markCurrentBboxDirectly();
                 updateBboxAfterTransform();
             }

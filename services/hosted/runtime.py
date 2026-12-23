@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 import fcntl
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -27,6 +28,7 @@ import uuid
 
 from services.hosted.worker import MAX_MESSAGE_BYTES, encode_message
 
+logger = logging.getLogger(__name__)
 TERMINAL = frozenset({"completed", "failed", "cancelled", "stale", "interrupted"})
 _MISSING = object()
 
@@ -144,6 +146,15 @@ class _ProcessWorker:
                 self.stderr.append(chunk)
         except (OSError, ValueError):
             pass
+
+    def diagnostics(self, limit=8000):
+        """Take what the worker last printed. For the server log only: it can
+        name files and inputs, so it never belongs in a response or event."""
+        self._reader.join(timeout=0.1)  # Let the reader collect a fresh traceback.
+        chunks = []
+        while self.stderr:
+            chunks.append(self.stderr.popleft())
+        return b"".join(chunks)[-limit:].decode("utf-8", "replace")
 
     def _exchange(self, message, timeout):
         frame = encode_message(message)
@@ -673,6 +684,7 @@ class RuntimeSupervisor:
                                 and not owner.worker.doomed and not self._closed and owner.worker.process.poll() is None
                                 and (code in {"runtime_authority_changed", "runtime_cancelled"} or isinstance(exc, _OperationFailed)))
                     worker = None if preserve else owner.worker
+                    failed = owner.worker or dispose
                     if not preserve:
                         owner.worker = None
                     if dispose:
@@ -684,6 +696,7 @@ class RuntimeSupervisor:
                         with self._condition:
                             self._phase = "failed"
                             owner.worker = worker
+                self._log_failure(failed, owner.key, record, exc)
                 with self._condition:
                     if worker and not (record is not None and record["cancel_requested"]) and code not in {"runtime_authority_changed", "runtime_configuration_changed", "runtime_cancelled"}:
                         # A crashed or failed worker restarts on the next
@@ -704,6 +717,19 @@ class RuntimeSupervisor:
                         owner.last_used = time.monotonic()
                         owner.state = "ready" if owner.worker else "unloaded"
                         self._condition.notify_all()
+
+    @staticmethod
+    def _log_failure(worker, owner, record, exc):
+        """Record a model failure with the worker's own output. Refused inputs,
+        cancellations and changed authority or settings are not failures."""
+        code = exc.code if isinstance(exc, RuntimeRejected) else "worker_failed"
+        if (worker is None or worker.doomed or record is not None and record["cancel_requested"]
+                or code in {"runtime_authority_changed", "runtime_configuration_changed", "runtime_cancelled"}
+                or isinstance(exc, _OperationFailed) and code != "worker_operation_failed"):
+            return
+        logger.error("%s: %s during %s (request %s). Worker output:\n%s", owner, code,
+                     record["operation"] if record else "loading or unloading", record["id"] if record else "-", worker.diagnostics(),
+                     exc_info=None if isinstance(exc, RuntimeRejected) else exc)
 
     def _capacity_locked(self, owner):
         """Reserve room to load ``owner``'s worker, evicting an idle one if needed."""
@@ -844,6 +870,7 @@ class RuntimeSupervisor:
         worker = None
         unloaded = False
         recovery_failed = False
+        failure = None
         try:
             with self._condition:
                 self._phase_locked("draining")
@@ -901,6 +928,7 @@ class RuntimeSupervisor:
             with self._condition:
                 self._finish_locked(record, "cancelled" if record["cancel_requested"] else "completed", result=None if record["cancel_requested"] else result)
         except Exception as exc:
+            failure = exc
             with self._condition:
                 if record["state"] not in TERMINAL:
                     try:
@@ -913,6 +941,8 @@ class RuntimeSupervisor:
                     worker.close()
                 except Exception:
                     recovery_failed = True
+                if failure is not None:
+                    self._log_failure(worker, "heavy", record, failure)
             with self._condition:
                 self._heavy_worker = None
                 try:
@@ -943,6 +973,8 @@ class RuntimeSupervisor:
                             instance.close()
                         except Exception:
                             recovery_failed = True
+                    if not self._closed:
+                        self._log_failure(instance, owner.key, None, exc)
                     with self._condition:
                         owner.worker = None
                         owner.state, owner.error = "failed", exc.code if isinstance(exc, RuntimeRejected) else "worker_failed"

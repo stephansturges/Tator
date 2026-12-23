@@ -174,7 +174,9 @@ and Qwen adapters must use the same captured context and process boundary.
 
 Workers communicate through size-bounded binary JSON frames over private pipes.
 Python and native stdout logs are redirected to a bounded private stderr buffer;
-they cannot corrupt the protocol or become another user's result. The worker
+they cannot corrupt the protocol or become another user's result. When a model
+fails, the last part of that output (including the Python traceback) is written
+to the server log with the request ID; the user only sees the error code. The worker
 actively rejects imports of ``localinferenceapi`` and ``app``. Existing model
 logic runs in dependency-light adapters. The native analysis adapter is a
 deliberate compatibility exception: it launches a fresh, isolated child that

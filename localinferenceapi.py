@@ -1697,6 +1697,17 @@ def _qwen_mlx_post_generation_cleanup() -> None:
     _clear_mlx_cache()
 
 
+def _release_cuda_cache() -> None:
+    """Hand freed GPU memory back. Call it once nothing refers to the model any more."""
+
+    try:
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _reset_qwen_runtime() -> None:
     global qwen_model, qwen_processor, qwen_last_error, loaded_qwen_model_id, qwen_device
     global qwen_runtime_platform, qwen_loaded_effective_model_id, qwen_runtime_config
@@ -1717,6 +1728,7 @@ def _reset_qwen_runtime() -> None:
     qwen_loaded_effective_model_id = None
     qwen_runtime_config = None
     _clear_mlx_cache()
+    _release_cuda_cache()
 
 
 def _unload_sam3_text_runtime() -> None:
@@ -1734,7 +1746,10 @@ def _unload_sam3_text_runtime() -> None:
 
 
 def _unload_dinov3_backbone() -> None:
-    """Release DINOv3 encoder + per-device caches."""
+    """Release the DINOv3 encoder, its per-device caches and the C-RADIO encoder.
+
+    Every path that frees the GPU calls this one, so C-RADIO goes with it.
+    """
     global dinov3_model, dinov3_processor, dinov3_model_name, dinov3_initialized, dinov3_model_device
     state = {
         "dinov3_model": dinov3_model,
@@ -1758,6 +1773,7 @@ def _unload_dinov3_backbone() -> None:
         stop_mlx_dinov3_workers()
     except Exception as exc:  # noqa: BLE001
         logger.debug("Failed to stop MLX-DINOv3 workers during unload: %s", exc)
+    _unload_cradio_backbone()
 
 
 def _unload_cradio_backbone() -> None:
@@ -4523,6 +4539,7 @@ def _reset_sam3_runtime() -> None:
     sam3_text_processor = state["sam3_text_processor"]
     sam3_text_device = state["sam3_text_device"]
     clear_shared_mlx_sam3_models()
+    _release_cuda_cache()
 
 
 def _set_active_sam3_model_default() -> None:
@@ -8043,6 +8060,7 @@ def _unload_qwen_runtime() -> None:
     qwen_caption_order = state["qwen_caption_order"]
     qwen_caption_pinned_cache_key = None
     _clear_mlx_cache()
+    _release_cuda_cache()
 
 
 def _ensure_qwen_ready_for_caption(

@@ -74041,11 +74041,13 @@ def _class_analysis_close_overlap_candidates(
                 if not right_id:
                     continue
                 iou = _class_analysis_bbox_iou(left.get("bbox_xyxy") or [], right.get("bbox_xyxy") or [])
+                if iou < iou_threshold:
+                    continue
                 corner_similarity = _class_analysis_bbox_corner_similarity(
                     left.get("bbox_xyxy") or [],
                     right.get("bbox_xyxy") or [],
                 )
-                if iou < iou_threshold or corner_similarity < corner_threshold:
+                if corner_similarity < corner_threshold:
                     continue
                 left_class = str(left.get("class_name") or "")
                 right_class = str(right.get("class_name") or "")

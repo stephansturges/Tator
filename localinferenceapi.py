@@ -1210,7 +1210,10 @@ else:
     build_local_agent_tools = None  # type: ignore[assignment]
 
 BASE64_IMAGE_MAX_BYTES = int(os.environ.get("IMAGE_MAX_BYTES", str(100 * 1024 * 1024)))
-BASE64_IMAGE_MAX_DIM = int(os.environ.get("IMAGE_MAX_DIM", "4096"))
+# 0 keeps the full size. Clicks, boxes, masks and detections are all exchanged in
+# the pixels of the original picture and are not rescaled, so a positive
+# IMAGE_MAX_DIM gives wrong coordinates for every picture larger than it.
+BASE64_IMAGE_MAX_DIM = int(os.environ.get("IMAGE_MAX_DIM", "0"))
 
 _SAM3_MACOS_IMPORT_TOKEN = _sam3_prepare_macos_import_impl()
 try:
@@ -6340,7 +6343,9 @@ def _run_sam3_text_windowed_inference(
     )
     per_window_limit, final_limit = _sam3_window_limit_pair(limit)
     _, processor, _ = _ensure_sam3_text_runtime()
-    pairs: List[Tuple[QwenDetection, Optional[np.ndarray]]] = []
+    # Keep each mask at tile size until duplicates are gone; a full-frame copy per
+    # raw detection costs many GB on a large picture.
+    pairs: List[Tuple[QwenDetection, Any]] = []
     for tile, start in zip(slices, starts, strict=False):
         offset_x, offset_y = int(start[0]), int(start[1])
         crop = Image.fromarray(tile).convert("RGB")
@@ -6365,28 +6370,34 @@ def _run_sam3_text_windowed_inference(
             if full_x2 <= full_x1 or full_y2 <= full_y1:
                 continue
             crop_mask = crop_masks[idx] if crop_masks is not None and idx < len(crop_masks) else None
-            full_mask = _sam3_window_mask_to_full(
-                crop_mask,
-                full_w=img_w,
-                full_h=img_h,
-                crop_w=crop_w,
-                crop_h=crop_h,
-                offset_x=offset_x,
-                offset_y=offset_y,
-            )
             full_bbox = _xyxy_to_yolo_norm_list(img_w, img_h, full_x1, full_y1, full_x2, full_y2)
             det.bbox = full_bbox
             det.source = "sam3_text"
-            if full_mask is not None:
-                det.mask = _encode_binary_mask_impl(full_mask, max_bytes=MASK_ENCODE_MAX_BYTES)
-            pairs.append((det, full_mask))
-    detections, fused_masks = _fuse_sam3_windowed_detections(
+            det.mask = None
+            pairs.append((det, (crop_mask, crop_w, crop_h, offset_x, offset_y)))
+    detections, fused_crops = _fuse_sam3_windowed_detections(
         pairs,
         img_w=img_w,
         img_h=img_h,
         merge_iou=resolved_merge_iou,
         limit=final_limit,
     )
+    fused_masks: List[Optional[np.ndarray]] = []
+    for det, (crop_mask, crop_w, crop_h, offset_x, offset_y) in zip(
+        detections, fused_crops, strict=True
+    ):
+        full_mask = _sam3_window_mask_to_full(
+            crop_mask,
+            full_w=img_w,
+            full_h=img_h,
+            crop_w=crop_w,
+            crop_h=crop_h,
+            offset_x=offset_x,
+            offset_y=offset_y,
+        )
+        if full_mask is not None:
+            det.mask = _encode_binary_mask_impl(full_mask, max_bytes=MASK_ENCODE_MAX_BYTES)
+        fused_masks.append(full_mask)
     raw_detection_count = len(pairs)
     final_detection_count = len(detections)
     warnings.append(f"windowed_tiles:{len(slices)}")
@@ -107656,7 +107667,7 @@ def agent_mining_cache_purge():
 
 def agent_mining_apply_image(payload: AgentApplyImageRequest):
     variant = _default_variant(payload.sam_variant or "sam3")
-    if variant != "sam3":
+    if _base_sam_variant(variant) != "sam3":
         raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="agent_apply_requires_sam3")
     pil_img, _, token = resolve_image_payload(payload.image_base64, payload.image_token, variant)
     warnings: List[str] = []
@@ -107712,7 +107723,7 @@ def agent_mining_apply_image(payload: AgentApplyImageRequest):
 
 def agent_mining_apply_image_chain(payload: AgentApplyImageChainRequest):
     variant = _default_variant(payload.sam_variant or "sam3")
-    if variant != "sam3":
+    if _base_sam_variant(variant) != "sam3":
         raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="agent_apply_requires_sam3")
     pil_img, _, token = resolve_image_payload(payload.image_base64, payload.image_token, variant)
     warnings: List[str] = []
@@ -123690,7 +123701,7 @@ app.include_router(
 
 def sam3_text_prompt(payload: Sam3TextPrompt):
     variant = _default_variant(payload.sam_variant or "sam3")
-    if variant != "sam3":
+    if _base_sam_variant(variant) != "sam3":
         raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="sam3_text_requires_sam3")
     pil_img, np_img, token = resolve_image_payload(
         payload.image_base64, payload.image_token, variant
@@ -123754,7 +123765,7 @@ def sam3_text_prompt(payload: Sam3TextPrompt):
 
 def sam3_text_prompt_auto(payload: Sam3TextPrompt):
     variant = _default_variant(payload.sam_variant or "sam3")
-    if variant != "sam3":
+    if _base_sam_variant(variant) != "sam3":
         raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="sam3_text_requires_sam3")
     if not _active_encoder_ready():
         return Sam3TextPromptAutoResponse(
@@ -123867,7 +123878,7 @@ def sam3_text_prompt_auto(payload: Sam3TextPrompt):
 
 def sam3_visual_prompt(payload: Sam3VisualPrompt):
     variant = _default_variant(payload.sam_variant or "sam3")
-    if variant != "sam3":
+    if _base_sam_variant(variant) != "sam3":
         raise HTTPException(status_code=HTTP_400_BAD_REQUEST, detail="sam3_visual_requires_sam3")
     pil_img, np_img, token = resolve_image_payload(
         payload.image_base64, payload.image_token, variant

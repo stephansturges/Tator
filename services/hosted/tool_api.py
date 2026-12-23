@@ -959,6 +959,16 @@ class ToolController:
                                 status['state'] if status['state'] in {'cancelled', 'interrupted'} else 'failed',
                                 status.get('error') or 'heavy_job_interrupted')
             self._cleanup(request_id)
+        elif self._runtime:
+            # The job itself failed or was cancelled: there is no output whose
+            # evidence must stay. A failed publication of a completed job keeps
+            # its inputs.
+            try:
+                state = self._runtime.request_status(request_id, actor_id=json.loads(binding["actor_json"])["user_id"])["state"]
+            except RuntimeRejected:
+                return
+            if state in TERMINAL and state != "completed":
+                self._cleanup(request_id)
 
     def _start_publication(self, request_id):
         with self._lock:

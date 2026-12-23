@@ -15,7 +15,6 @@ def test_all_tab_buttons_open_expected_panels(playwright_page):
         ("#tabPrepassBuilderButton", "#tabPrepassBuilder", "#qwenAgentRecipeSave"),
         ("#tabTrainingButton", "#tabTraining", "#startTrainingBtn"),
         ("#tabQwenTrainButton", "#tabQwenTrain", "#qwenTrainStartBtn"),
-        ("#tabSam3TrainButton", "#tabSam3Train", "#sam3StartBtn"),
         ("#tabYoloTrainButton", "#tabYoloTrain", "#yoloTrainStartBtn"),
         ("#tabRfDetrTrainButton", "#tabRfDetrTrain", "#rfdetrTrainStartBtn"),
         ("#tabAgentMiningButton", "#tabAgentMining", "#agentRunBtn"),

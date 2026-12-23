@@ -735,7 +735,6 @@
     const TAB_PREPASS_BUILDER = "prepass-builder";
     const TAB_TRAINING = "training";
     const TAB_QWEN_TRAIN = "qwen-train";
-    const TAB_SAM3_TRAIN = "sam3-train";
     const TAB_YOLO_TRAIN = "yolo-train";
     const TAB_RFDETR_TRAIN = "rfdetr-train";
     const TAB_AGENT_MINING = "agent-mining";
@@ -854,7 +853,6 @@
         TAB_PREPASS_BUILDER,
         TAB_TRAINING,
         TAB_QWEN_TRAIN,
-        TAB_SAM3_TRAIN,
         TAB_YOLO_TRAIN,
         TAB_RFDETR_TRAIN,
         TAB_AGENT_MINING,
@@ -2992,15 +2990,6 @@
         qwenTrainCancelBtn: "Cancel the active Qwen training job.",
         qwenSampleBtn: "Generate a sample from the selected Qwen training run for inspection.",
         qwenTrainChartSmoothing: "Smooth the displayed Qwen training curves without changing training data.",
-        sam3DatasetSelect: "Choose the dataset used for SAM3 training.",
-        sam3DatasetRefresh: "Refresh datasets available for SAM3 training.",
-        sam3DatasetConvert: "Convert the selected dataset into SAM3 training format.",
-        sam3CachePurge: "Clear generated SAM3 cache artifacts for the selected dataset/run.",
-        sam3StartBtn: "Start SAM3 training with the current dataset and schedule settings.",
-        sam3CancelBtn: "Cancel the active SAM3 training job.",
-        sam3ActivateBtn: "Activate the selected SAM3 trained model for annotation workflows.",
-        sam3StorageRefresh: "Refresh SAM3 training runs and storage state.",
-        sam3TrendSmooth: "Smooth the displayed SAM3 training trend chart without changing training data.",
         yoloDatasetSelect: "Choose the dataset used for YOLO training.",
         yoloDatasetRefresh: "Refresh datasets available for YOLO training.",
         yoloTrainStartBtn: "Start YOLO training with the current dataset, model, and augmentation settings.",
@@ -3430,52 +3419,6 @@
         }
     }
 
-    async function refreshSam3SplitCache() {
-        if (!sam3TrainElements.cacheInfo) return;
-        try {
-            const resp = await fetch(`${API_ROOT}/sam3/train/cache_size`);
-            if (!resp.ok) throw new Error(await resp.text());
-            const data = await resp.json();
-            const bytes = Number(data?.bytes) || 0;
-            sam3TrainElements.cacheInfo.textContent = `Split cache: ${formatBytesLabel(bytes)}`;
-        } catch (err) {
-            console.warn("SAM3 cache size check failed", err);
-            sam3TrainElements.cacheInfo.textContent = "Split cache: n/a";
-        }
-    }
-
-    async function purgeSam3SplitCache() {
-        if (sam3CachePurgeInProgress) {
-            return;
-        }
-        if (!confirm("Purge cached train/val splits for SAM3 training?")) return;
-        sam3CachePurgeInProgress = true;
-        const purgeBtn = sam3TrainElements.cachePurge;
-        const restoreDisabled = purgeBtn ? purgeBtn.disabled : null;
-        if (purgeBtn) {
-            // Lock purge button during in-flight request to prevent duplicate purge calls.
-            purgeBtn.disabled = true;
-        }
-        try {
-            const resp = await fetch(`${API_ROOT}/sam3/train/cache/purge`, { method: "POST" });
-            if (!resp.ok) throw new Error(await resp.text());
-            const data = await resp.json();
-            const freed = formatBytesLabel(Number(data?.deleted_bytes) || 0);
-            setSam3Message(`Split cache purged (${freed}).`, "success");
-            refreshSam3SplitCache().catch((error) => {
-                console.warn("SAM3 split-cache refresh failed after purge", error);
-            });
-        } catch (err) {
-            console.error("SAM3 cache purge failed", err);
-            setSam3Message(`Split cache purge failed: ${err.message || err}`, "error");
-        } finally {
-            sam3CachePurgeInProgress = false;
-            if (purgeBtn) {
-                purgeBtn.disabled = !!restoreDisabled;
-            }
-        }
-    }
-
     function normalizeApiRoot(value) {
         if (!value) {
             return null;
@@ -3496,7 +3439,6 @@
     // already named it active (otherwise e.g. a restored YOLO tab has no datasets).
     let tabActivatedOnce = false;
     let trainingUiInitialized = false;
-    let sam3TrainUiInitialized = false;
     let segBuilderUiInitialized = false;
     let activeUiInitialized = false;
     let loadedClassList = [];
@@ -4218,7 +4160,6 @@
     let bboxImportInProgress = false;
     let bboxExportInProgress = false;
     let agentCachePurgeInProgress = false;
-    let sam3CachePurgeInProgress = false;
     const DOUBLE_TAP_WINDOW_MS = 260;
     let magicTweakHotkeyTimeoutId = null;
     let magicTweakTapCount = 0;
@@ -4288,7 +4229,6 @@
         prepassBuilderButton: null,
         trainingButton: null,
         qwenTrainButton: null,
-        sam3TrainButton: null,
         yoloTrainButton: null,
         rfdetrTrainButton: null,
         agentMiningButton: null,
@@ -4306,7 +4246,6 @@
         prepassBuilderPanel: null,
         trainingPanel: null,
         qwenTrainPanel: null,
-        sam3TrainPanel: null,
         yoloTrainPanel: null,
         rfdetrTrainPanel: null,
         agentMiningPanel: null,
@@ -4368,7 +4307,6 @@ const AUTOMATION_LOCKED_TABS = new Set([
     "prepass-builder",
     "training",
     "qwen-train",
-    "sam3-train",
     "yolo-train",
     "rfdetr-train",
     "agent-mining",
@@ -6663,97 +6601,6 @@ const RFDETR_TOS_STORAGE_KEY = "rfdetrTrainingTosAccepted";
         actionInFlight: new Set(),
     };
 
-const sam3TrainElements = {
-    datasetSelect: null,
-    datasetSummary: null,
-    datasetRefresh: null,
-    datasetConvert: null,
-    datasetWarning: null,
-        runName: null,
-        trainBatch: null,
-        valBatch: null,
-        trainWorkers: null,
-        valWorkers: null,
-        epochs: null,
-        resolution: null,
-        lrScale: null,
-        gradAccum: null,
-        numGpus: null,
-        valFreq: null,
-        targetEpochSize: null,
-        warmupSteps: null,
-        schedulerTimescale: null,
-        balanceStrategy: null,
-        balancePower: null,
-        balanceClip: null,
-        balanceBeta: null,
-        balanceGamma: null,
-        freezeLanguage: null,
-        languageLr: null,
-        promptVariants: null,
-        promptRandomize: null,
-        logAll: null,
-        valScoreThresh: null,
-        valMaxDets: null,
-        segHead: null,
-        segTrain: null,
-        startButton: null,
-        cancelButton: null,
-        statusText: null,
-        progressFill: null,
-        message: null,
-        summary: null,
-        balanceDescription: null,
-        log: null,
-        history: null,
-        activateButton: null,
-        randomSplit: null,
-        valPercent: null,
-        splitSeed: null,
-        capEpoch: null,
-        capVal: null,
-        valCapSize: null,
-        bboxOnly: null,
-        etaText: null,
-        trendSmooth: null,
-        trendSmoothValue: null,
-        balanceSummary: null,
-        lossCanvas: null,
-        valMetrics: null,
-        cacheInfo: null,
-        cachePurge: null,
-    };
-
-const sam3TrainState = {
-    datasets: [],
-    selectedId: null,
-    datasetRefreshRequestId: 0,
-    historyRefreshRequestId: 0,
-    lastSeenJob: {},
-    activeJobId: null,
-    startInFlight: false,
-    convertInFlight: false,
-    cancelInFlight: false,
-    pollHandle: null,
-    pollRequestId: 0,
-    lastJobSnapshot: null,
-    latestCheckpoint: null,
-    trendAlpha: 0.05,
-    valMetrics: [],
-    gpuCount: null,
-};
-
-    const sam3StorageElements = {
-        list: null,
-        refresh: null,
-    };
-
-    const sam3StorageState = {
-        items: [],
-        refreshRequestId: 0,
-        deleteInFlight: new Set(),
-    };
-
     const promptHelperElements = {
         datasetSelect: null,
         datasetRefresh: null,
@@ -6777,7 +6624,6 @@ const sam3TrainState = {
         results: null,
         logs: null,
         message: null,
-        applyButton: null,
     };
 
     const promptHelperState = {
@@ -6793,7 +6639,6 @@ const sam3TrainState = {
         pollHandle: null,
         pollRequestId: 0,
         pollInFlight: false,
-        lastJob: null,
         suggestions: [],
         promptsByClass: {},
         presets: [],
@@ -9453,7 +9298,6 @@ const sam3TrainState = {
             tabPrepassBuilderButton: "tab.prepass_builder.open",
             tabTrainingButton: "tab.training.open",
             tabQwenTrainButton: "tab.qwen_train.open",
-            tabSam3TrainButton: "tab.sam3_train.open",
             tabYoloTrainButton: "tab.yolo_train.open",
             tabRfDetrTrainButton: "tab.rfdetr_train.open",
             tabAgentMiningButton: "tab.agent_mining.open",
@@ -9469,7 +9313,6 @@ const sam3TrainState = {
             qwenAgentRecipeSave: "action.prepass.recipe_save",
             startTrainingBtn: "action.classifier_train.start",
             qwenTrainStartBtn: "action.qwen_train.start",
-            sam3StartBtn: "action.sam3_train.start",
             yoloTrainStartBtn: "action.yolo_train.start",
             rfdetrTrainStartBtn: "action.rfdetr_train.start",
             agentRunBtn: "action.agent_mining.run",
@@ -9486,7 +9329,6 @@ const sam3TrainState = {
             yoloDatasetRefresh: "action.yolo_train.dataset_refresh",
             yoloDatasetSelect: "input.yolo_train.dataset_select",
             yoloAcceptTos: "input.yolo_train.accept_tos",
-            sam3CachePurge: "action.sam3_train.purge_cache",
         };
         Object.entries(selectorMap).forEach(([id, testid]) => {
             const el = document.getElementById(id);
@@ -9583,7 +9425,7 @@ const sam3TrainState = {
 	                        const cocoBadge = document.createElement("span");
 	                        cocoBadge.className = "badge";
 	                        cocoBadge.textContent = "COCO";
-	                        cocoBadge.title = "COCO annotations present (used by SAM3 training + recipe mining).";
+	                        cocoBadge.title = "COCO annotations present (used by recipe mining).";
 	                        badgeWrap.appendChild(cocoBadge);
 	                    }
                     if (entry.qwen_ready) {
@@ -9682,7 +9524,7 @@ const sam3TrainState = {
                         ? "COCO annotations are already present."
                         : linkedUnavailable
                             ? linkedUnavailableTitle
-                            : "Generate COCO annotations for SAM3 training, prompt helper, and recipe mining.";
+                            : "Generate COCO annotations for prompt helper and recipe mining.";
 	                    convertBtn.addEventListener("click", () => {
                             handleDatasetConvert(entry).catch((error) => {
                                 console.error("Dataset convert action failed", error);
@@ -11721,7 +11563,7 @@ const sam3TrainState = {
         const requestId = sam3PromptState.refreshRequestId + 1;
         sam3PromptState.refreshRequestId = requestId;
         try {
-            const resp = await fetch(`${API_ROOT}/sam3/models/available?variant=all&promoted_only=true`);
+            const resp = await fetch(`${API_ROOT}/sam3/models/available`);
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
             const data = await resp.json();
             // Ignore stale responses when a newer prompt-model refresh exists.
@@ -12340,40 +12182,6 @@ const sam3TrainState = {
             return "—";
         }
         return Number(value).toFixed(digits);
-    }
-
-    function updateBalanceParamVisibility(strategy) {
-        const chosen = strategy || (sam3TrainElements.balanceStrategy && sam3TrainElements.balanceStrategy.value) || "none";
-        const rows = document.querySelectorAll(".sam3-balance-param");
-        rows.forEach((row) => {
-            const param = row.dataset ? row.dataset.param : null;
-            let show = false;
-            if (param === "power") {
-                show = ["inv_sqrt", "clipped_inv"].includes(chosen);
-            } else if (param === "clip") {
-                show = chosen === "clipped_inv";
-            } else if (param === "beta") {
-                show = chosen === "effective_num";
-            } else if (param === "gamma") {
-                show = chosen === "focal";
-            }
-            row.style.display = show ? "" : "none";
-        });
-        if (sam3TrainElements.balanceDescription) {
-            let desc = "";
-            if (chosen === "inv_sqrt") {
-                desc = "Weights = sum(1 / freq^power). Power < 1 gives mild up-weighting of rare classes (default power 0.5).";
-            } else if (chosen === "clipped_inv") {
-                desc = "Inverse-frequency with a cap: weight ∝ 1/freq^power, then clipped so max/min ≤ clip ratio.";
-            } else if (chosen === "effective_num") {
-                desc = "Effective number of samples: weight ∝ (1-β)/(1-β^n). Higher β (e.g., 0.99–0.999) boosts rare classes smoothly.";
-            } else if (chosen === "focal") {
-                desc = "Focal-style sampling: weight ∝ (freq / max_freq)^(-γ). Higher γ boosts rare/low-freq classes.";
-            } else {
-                desc = "Uniform sampling (no class rebalance).";
-            }
-            sam3TrainElements.balanceDescription.textContent = desc;
-        }
     }
 
 	    function getSelectedQwenDataset() {
@@ -14056,10 +13864,9 @@ async function refreshAutomationLockStatus() {
     automationLockState.refreshInFlight = true;
     automationLockState.refreshNeedsRefresh = false;
     try {
-        const [clipJobs, qwenJobs, sam3Jobs, yoloJobs, rfdetrJobs, calibrationJobs, autoLabelJobs] = await Promise.all([
+        const [clipJobs, qwenJobs, yoloJobs, rfdetrJobs, calibrationJobs, autoLabelJobs] = await Promise.all([
             fetchAutomationJobs(`${API_ROOT}/clip/train`),
             fetchAutomationJobs(`${API_ROOT}/qwen/train/jobs`),
-            fetchAutomationJobs(`${API_ROOT}/sam3/train/jobs`),
             fetchAutomationJobs(`${API_ROOT}/yolo/train/jobs`),
             fetchAutomationJobs(`${API_ROOT}/rfdetr/train/jobs`),
             fetchAutomationJobs(`${API_ROOT}/calibration/jobs`),
@@ -14088,7 +13895,6 @@ async function refreshAutomationLockStatus() {
         };
         pushActive(clipJobs, "CLIP training");
         pushActive(qwenJobs, "Qwen training");
-        pushActive(sam3Jobs, "SAM3 training");
         pushActive(yoloJobs, "YOLO training");
         pushActive(rfdetrJobs, "RF-DETR training");
         pushActive(calibrationJobs, "Calibration");
@@ -15363,415 +15169,6 @@ function setQwenTrainMessage(text, variant = null) {
     }
 }
 
-const sam3LossState = {
-    jobId: null,
-    avgPoints: [],
-    instPoints: [],
-    trendPoints: [],
-    rawPoints: [],
-    lastMetricCount: 0,
-    chart: null, // { ctx }
-};
-
-function renderSam3ValMetrics() {
-    const container = sam3TrainElements.valMetrics;
-    if (!container) return;
-    const vals = sam3TrainState.valMetrics || [];
-    if (!vals.length) {
-        container.textContent = "No validation metrics yet.";
-        return;
-    }
-    const valsSorted = [...vals].sort((a, b) => {
-        const ea = Number.isFinite(a.epoch) ? a.epoch : 0;
-        const eb = Number.isFinite(b.epoch) ? b.epoch : 0;
-        return eb - ea; // latest first
-    });
-    const latest = valsSorted[0];
-    const best = valsSorted.reduce((bestSoFar, entry) => {
-        if (Number.isFinite(entry.ap) && (!bestSoFar || entry.ap > bestSoFar.ap)) {
-            return entry;
-        }
-        return bestSoFar;
-    }, null);
-    const rows = valsSorted
-        .map((entry, idx) => {
-            const ep = Number.isFinite(entry.epoch) ? entry.epoch : `#${idx + 1}`;
-            const ap = Number.isFinite(entry.ap) ? entry.ap.toFixed(3) : "–";
-            const ap50 = Number.isFinite(entry.ap50) ? entry.ap50.toFixed(3) : "–";
-            const ap75 = Number.isFinite(entry.ap75) ? entry.ap75.toFixed(3) : "–";
-            const ar10 = Number.isFinite(entry.ar10) ? entry.ar10.toFixed(3) : "–";
-            const ar100 = Number.isFinite(entry.ar100) ? entry.ar100.toFixed(3) : "–";
-            const cls = idx === 0 ? "highlight" : "";
-            return `<tr class="${cls}"><td>${ep}</td><td>${ap}</td><td>${ap50}</td><td>${ap75}</td><td>${ar10}</td><td>${ar100}</td></tr>`;
-        })
-        .join("");
-    const latestLabel = Number.isFinite(latest.epoch) ? `epoch ${latest.epoch}` : `validation #${vals.length}`;
-    const bestLabel =
-        best && Number.isFinite(best.epoch)
-            ? `epoch ${best.epoch} (best AP)`
-            : best
-              ? "best AP"
-              : "n/a";
-    const safeLatestLabel = escapeHtml(latestLabel);
-    const safeBestLabel = escapeHtml(bestLabel);
-    const bestAp = best && Number.isFinite(best.ap) ? best.ap.toFixed(3) : "–";
-    const bestAp50 = best && Number.isFinite(best.ap50) ? best.ap50.toFixed(3) : "–";
-    const bestAp75 = best && Number.isFinite(best.ap75) ? best.ap75.toFixed(3) : "–";
-    container.innerHTML = `
-        <div class="training-help">
-            COCO bbox metrics on the validation set (higher is better).
-            AP is averaged over IoU 0.50–0.95; AP50/AP75 are stricter IoU thresholds; AR10/AR100 are recall with 10/100 detections per image.
-        </div>
-        <div class="training-help">
-            Latest ${safeLatestLabel}: AP ${Number.isFinite(latest.ap) ? latest.ap.toFixed(3) : "–"} • AP50 ${
-        Number.isFinite(latest.ap50) ? latest.ap50.toFixed(3) : "–"
-    } • AP75 ${Number.isFinite(latest.ap75) ? latest.ap75.toFixed(3) : "–"}
-            ${best ? `<br/>Best ${safeBestLabel}: AP ${bestAp} • AP50 ${bestAp50} • AP75 ${bestAp75}` : ""}
-        </div>
-        <table class="metrics-table">
-            <thead><tr><th>Epoch</th><th>AP (0.50–0.95)</th><th>AP50</th><th>AP75</th><th>AR10</th><th>AR100</th></tr></thead>
-            <tbody>${rows}</tbody>
-        </table>
-    `;
-}
-
-const sam3EtaState = {
-    startTime: null,
-};
-
-function initSam3LossChart() {
-    if (!sam3TrainElements.lossCanvas || sam3LossState.chart) return;
-    const ctx = sam3TrainElements.lossCanvas.getContext("2d");
-    if (!ctx) {
-        return;
-    }
-    sam3LossState.chart = { ctx };
-}
-
-function resetSam3LossChart(jobId = null) {
-    sam3LossState.jobId = jobId;
-    sam3LossState.avgPoints = [];
-    sam3LossState.instPoints = [];
-    sam3LossState.trendPoints = [];
-    sam3LossState.rawPoints = [];
-    sam3LossState.lastMetricCount = 0;
-    const canvas = sam3TrainElements.lossCanvas;
-    if (canvas) {
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-            const width = canvas.width || canvas.clientWidth || 0;
-            const height = canvas.height || canvas.clientHeight || 0;
-            ctx.clearRect(0, 0, width, height);
-        }
-    }
-}
-
-function formatEta(seconds) {
-    if (!Number.isFinite(seconds) || seconds < 0) return "";
-    const mins = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
-    if (mins <= 0) return `${secs}s remaining`;
-    if (mins < 60) return `${mins}m ${secs.toString().padStart(2, "0")}s remaining`;
-    const hours = Math.floor(mins / 60);
-    const remMins = mins % 60;
-    return `${hours}h ${remMins.toString().padStart(2, "0")}m remaining`;
-}
-
-function resetSam3Eta() {
-    sam3EtaState.startTime = null;
-}
-
-function computeSam3Progress(job) {
-    const fallback = Number.isFinite(job?.progress) ? job.progress : 0;
-    const metrics = Array.isArray(job?.metrics) ? job.metrics : [];
-    if (!metrics.length) return Math.max(0, Math.min(1, fallback));
-    const last = metrics[metrics.length - 1] || {};
-    // Validation progress (if present) overrides train-derived progress
-    const lastVal = [...metrics].reverse().find(
-        (m) => m && m.phase === "val" && Number.isFinite(m.val_step) && Number.isFinite(m.val_total),
-    );
-    if (lastVal) {
-        const valStep = Number(lastVal.val_step);
-        const valTotal = Math.max(1, Number(lastVal.val_total));
-        const valFrac = Math.max(0, Math.min(1, valStep / valTotal));
-        const base = Math.max(0.9, fallback);
-        return Math.max(base, Math.min(1, base + 0.1 * valFrac));
-    }
-    const epoch = Number.isFinite(last.epoch) ? Number(last.epoch) : null;
-    const totalEpochs = Number.isFinite(last.total_epochs) ? Number(last.total_epochs) : null;
-    const batch = Number.isFinite(last.batch) ? Number(last.batch) : null;
-    // Prefer explicit batches_per_epoch from metrics; otherwise fall back to target_epoch_size if present on job
-    const batchesPerEpochMetric = Number.isFinite(last.batches_per_epoch) ? Number(last.batches_per_epoch) : null;
-    const batchesPerEpoch =
-        batchesPerEpochMetric ||
-        (Number.isFinite(job?.config?.scratch?.target_epoch_size) ? Number(job.config.scratch.target_epoch_size) : null);
-    if (!epoch || !batch || !batchesPerEpoch || !totalEpochs) {
-        return Math.max(0, Math.min(1, fallback));
-    }
-    const epochIdx0 = Math.max(0, epoch - 1);
-    const fracEpoch = Math.max(0, Math.min(1, batch / Math.max(1, batchesPerEpoch)));
-    const overall = (epochIdx0 + fracEpoch) / Math.max(1, totalEpochs);
-    return Math.max(0, Math.min(1, overall));
-}
-
-function computeMetricProgress(job) {
-    const metrics = Array.isArray(job?.metrics) ? job.metrics : [];
-    if (!metrics.length) return null;
-    const last = metrics[metrics.length - 1] || {};
-    const batchesPerEpoch = Number.isFinite(last.batches_per_epoch) ? Number(last.batches_per_epoch) : null;
-    const totalEpochs = Number.isFinite(last.total_epochs) ? Number(last.total_epochs) : null;
-    const batch = Number.isFinite(last.batch) ? Number(last.batch) : null;
-    const epoch = Number.isFinite(last.epoch) ? Number(last.epoch) : null;
-    if (!batchesPerEpoch || !totalEpochs || !batch || !epoch) return null;
-    const done = Math.max(0, (epoch - 1) * batchesPerEpoch + batch);
-    const total = Math.max(1, batchesPerEpoch * totalEpochs);
-    return Math.max(0, Math.min(1, done / total));
-}
-
-function computeMetricEta(job, progressOverride = null) {
-    const created = Number.isFinite(job?.created_at) ? Number(job.created_at) : null;
-    const startTs = created;
-    const endTs = Date.now() / 1000;
-    if (!Number.isFinite(startTs) || endTs <= startTs) return null;
-    const progress = progressOverride !== null ? progressOverride : computeMetricProgress(job);
-    if (!Number.isFinite(progress) || progress <= 0) return null;
-    const elapsed = endTs - startTs;
-    const remaining = elapsed * (1 - progress) / progress;
-    return remaining > 0 ? remaining : null;
-}
-
-function getMinMax(arr, accessor) {
-    let min = Infinity;
-    let max = -Infinity;
-    arr.forEach((item) => {
-        const val = accessor ? accessor(item) : item;
-        if (Number.isFinite(val)) {
-            if (val < min) min = val;
-            if (val > max) max = val;
-        }
-    });
-    if (min === Infinity || max === -Infinity) {
-        return [0, 0];
-    }
-    return [min, max];
-}
-
-function drawSam3LossChart() {
-    const canvas = sam3TrainElements.lossCanvas;
-    const hasAvg = sam3LossState.avgPoints && sam3LossState.avgPoints.length;
-    const hasInst = sam3LossState.instPoints && sam3LossState.instPoints.length;
-    const hasTrend = sam3LossState.trendPoints && sam3LossState.trendPoints.length;
-    if (!canvas || (!hasAvg && !hasInst && !hasTrend)) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const width = Math.max(canvas.clientWidth || 400, 320);
-    const height = Math.max(canvas.clientHeight || 200, 160);
-    const dpr = window.devicePixelRatio || 1;
-    if (canvas.width !== width * dpr || canvas.height !== height * dpr) {
-        canvas.width = width * dpr;
-        canvas.height = height * dpr;
-    }
-    ctx.save();
-    ctx.scale(dpr, dpr);
-    ctx.clearRect(0, 0, width, height);
-
-    const padding = { top: 14, right: 14, bottom: 18, left: 48 };
-    const chartWidth = Math.max(1, width - padding.left - padding.right);
-    const chartHeight = Math.max(1, height - padding.top - padding.bottom);
-
-    const seriesX = [];
-    if (hasAvg) {
-        seriesX.push(sam3LossState.avgPoints[0].x, sam3LossState.avgPoints[sam3LossState.avgPoints.length - 1].x);
-    }
-    if (hasInst) {
-        seriesX.push(sam3LossState.instPoints[0].x, sam3LossState.instPoints[sam3LossState.instPoints.length - 1].x);
-    }
-    if (hasTrend) {
-        seriesX.push(sam3LossState.trendPoints[0].x, sam3LossState.trendPoints[sam3LossState.trendPoints.length - 1].x);
-    }
-    const minX = Math.min(...seriesX);
-    const maxX = Math.max(...seriesX);
-    const xRange = Math.max(1, maxX - minX);
-
-    // Shared axis across both series to keep scales comparable
-    const allPoints = [];
-    if (hasAvg) allPoints.push(...sam3LossState.avgPoints);
-    if (hasInst) allPoints.push(...sam3LossState.instPoints);
-    if (hasTrend) allPoints.push(...sam3LossState.trendPoints);
-    const [yMinRaw, yMaxRaw] = allPoints.length ? getMinMax(allPoints, (p) => p.y) : [0, 1];
-    const yMin = Math.max(0, Math.min(yMinRaw, yMaxRaw - 1e-6));
-    const yMax = Math.max(yMin + 1e-6, yMaxRaw);
-    const yRange = yMax - yMin;
-
-    const tickCount = 4;
-    const avgTickStep = yRange / tickCount;
-    const avgTicks = [];
-    for (let i = 0; i <= tickCount; i += 1) {
-        avgTicks.push(yMin + avgTickStep * i);
-    }
-
-    // Grid + labels
-    ctx.strokeStyle = "#e2e8f0";
-    ctx.lineWidth = 1;
-    ctx.textAlign = "right";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = "#94a3b8";
-    ctx.font = "12px sans-serif";
-    avgTicks.forEach((tick) => {
-        const norm = (tick - yMin) / yRange;
-        const y = padding.top + (1 - norm) * chartHeight;
-        ctx.beginPath();
-        ctx.moveTo(padding.left, y);
-        ctx.lineTo(width - padding.right, y);
-        ctx.stroke();
-        ctx.fillText(tick.toExponential(1), padding.left - 6, y);
-    });
-
-    // Axes
-    ctx.strokeStyle = "#94a3b8";
-    ctx.beginPath();
-    ctx.moveTo(padding.left, padding.top);
-    ctx.lineTo(padding.left, padding.top + chartHeight);
-    ctx.stroke();
-
-    // Average loss line (blue)
-    if (hasAvg) {
-        ctx.strokeStyle = "#2563eb";
-        ctx.lineWidth = 2;
-        ctx.lineJoin = "round";
-        ctx.lineCap = "round";
-        ctx.beginPath();
-        sam3LossState.avgPoints.forEach((point, idx) => {
-            const normX = (point.x - minX) / xRange;
-            const normY = (point.y - yMin) / yRange;
-            const xPos = padding.left + normX * chartWidth;
-            const yPos = padding.top + (1 - normY) * chartHeight;
-            if (idx === 0) {
-                ctx.moveTo(xPos, yPos);
-            } else {
-                ctx.lineTo(xPos, yPos);
-            }
-        });
-        ctx.stroke();
-    }
-
-    // Instant loss line (orange) on shared axis
-    if (hasInst) {
-        ctx.strokeStyle = "#f97316";
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        sam3LossState.instPoints.forEach((point, idx) => {
-            const normX = (point.x - minX) / xRange;
-            const normY = (point.y - yMin) / yRange;
-            const xPos = padding.left + normX * chartWidth;
-            const yPos = padding.top + (1 - normY) * chartHeight;
-            if (idx === 0) {
-                ctx.moveTo(xPos, yPos);
-            } else {
-                ctx.lineTo(xPos, yPos);
-            }
-        });
-        ctx.stroke();
-    }
-    // Trend line (green, dashed)
-    if (hasTrend) {
-        ctx.strokeStyle = "#22c55e";
-        ctx.lineWidth = 2;
-        ctx.setLineDash([6, 4]);
-        ctx.beginPath();
-        sam3LossState.trendPoints.forEach((point, idx) => {
-            const normX = (point.x - minX) / xRange;
-            const normY = (point.y - yMin) / yRange;
-            const xPos = padding.left + normX * chartWidth;
-            const yPos = padding.top + (1 - normY) * chartHeight;
-            if (idx === 0) {
-                ctx.moveTo(xPos, yPos);
-            } else {
-                ctx.lineTo(xPos, yPos);
-            }
-        });
-        ctx.stroke();
-        ctx.setLineDash([]);
-    }
-    ctx.restore();
-}
-
-function updateSam3LossChartFromMetrics(metrics, jobId) {
-    if (!sam3TrainElements.lossCanvas) return;
-    if (jobId && sam3LossState.jobId !== jobId) {
-        resetSam3LossChart(jobId);
-        sam3TrainState.valMetrics = [];
-    }
-    const entries = Array.isArray(metrics) ? metrics : [];
-    if (!entries.length) return;
-    if (entries.length < sam3LossState.lastMetricCount) {
-        resetSam3LossChart(jobId || sam3LossState.jobId);
-    }
-    const newEntries = entries.slice(sam3LossState.lastMetricCount);
-    sam3LossState.lastMetricCount = entries.length;
-    if (!newEntries.length) return;
-    initSam3LossChart();
-    newEntries.forEach((entry) => {
-        if (!entry || typeof entry !== "object") return;
-        const inst = entry.train_loss_batch !== undefined ? Number(entry.train_loss_batch) : Number(entry.train_loss);
-        const avg =
-            entry.train_loss_avg10 !== undefined
-                ? Number(entry.train_loss_avg10)
-                : entry.train_loss_avg !== undefined
-                  ? Number(entry.train_loss_avg)
-                  : null;
-        const stepVal = Number.isFinite(entry.step) ? entry.step : Math.max(sam3LossState.avgPoints.length, sam3LossState.instPoints.length);
-        if (Number.isFinite(avg)) {
-            sam3LossState.avgPoints.push({ x: stepVal, y: avg });
-        }
-        if (Number.isFinite(inst)) {
-            sam3LossState.instPoints.push({ x: stepVal, y: inst });
-        }
-        const trendBase = Number.isFinite(avg) ? avg : Number.isFinite(inst) ? inst : null;
-        if (trendBase !== null) {
-            sam3LossState.rawPoints.push({ x: stepVal, y: trendBase });
-            const alpha = sam3TrainState.trendAlpha || 0.05;
-            if (!sam3LossState.trendPoints.length) {
-                sam3LossState.trendPoints.push({ x: stepVal, y: trendBase });
-            } else {
-                const prev = sam3LossState.trendPoints[sam3LossState.trendPoints.length - 1].y;
-                const smoothed = alpha * trendBase + (1 - alpha) * prev;
-                sam3LossState.trendPoints.push({ x: stepVal, y: smoothed });
-            }
-        }
-        if (entry.phase === "val" && (entry.coco_ap !== undefined || entry.coco_ap50 !== undefined)) {
-            sam3TrainState.valMetrics.push({
-                epoch: Number.isFinite(entry.epoch) ? Number(entry.epoch) : null,
-                ap: entry.coco_ap !== undefined ? Number(entry.coco_ap) : null,
-                ap50: entry.coco_ap50 !== undefined ? Number(entry.coco_ap50) : null,
-                ap75: entry.coco_ap75 !== undefined ? Number(entry.coco_ap75) : null,
-                ar10: entry.coco_ar10 !== undefined ? Number(entry.coco_ar10) : null,
-                ar100: entry.coco_ar100 !== undefined ? Number(entry.coco_ar100) : null,
-            });
-        }
-    });
-    if (sam3LossState.avgPoints.length || sam3LossState.instPoints.length) {
-        drawSam3LossChart();
-    }
-    renderSam3ValMetrics();
-}
-
-function recomputeSam3Trend() {
-    sam3LossState.trendPoints = [];
-    if (!sam3LossState.rawPoints.length) return;
-    const alpha = sam3TrainState.trendAlpha || 0.05;
-    sam3LossState.rawPoints.forEach((pt, idx) => {
-        if (idx === 0) {
-            sam3LossState.trendPoints.push({ x: pt.x, y: pt.y });
-        } else {
-            const prev = sam3LossState.trendPoints[sam3LossState.trendPoints.length - 1].y;
-            const smoothed = alpha * pt.y + (1 - alpha) * prev;
-            sam3LossState.trendPoints.push({ x: pt.x, y: smoothed });
-        }
-    });
-}
-
 function readNumberInput(input, { integer = false } = {}) {
     if (!input) {
         return undefined;
@@ -16227,16 +15624,8 @@ async function refreshTrainingGpuInfo() {
         const data = await resp.json();
         const count = readPredictorSettingsNumber(data, "gpu_device_count", "gpuDeviceCount");
         trainingGpuInfo.deviceCount = count && count > 0 ? count : null;
-        sam3TrainState.gpuCount = trainingGpuInfo.deviceCount;
-        if (sam3TrainElements.numGpus) {
-            const current = Number(sam3TrainElements.numGpus.value || 1);
-            if (!Number.isFinite(current) || current <= 0) {
-                sam3TrainElements.numGpus.value = trainingGpuInfo.deviceCount ? String(trainingGpuInfo.deviceCount) : "1";
-            }
-        }
     } catch {
         trainingGpuInfo.deviceCount = null;
-        sam3TrainState.gpuCount = null;
     }
 }
 
@@ -16461,120 +15850,6 @@ function buildQwenSampleUserPrompt(context, labels, mode, type) {
         parts.push("Return a JSON object named \"detections\". Each detection must include \"label\" and \"point\" as [x,y] pixel coordinates near the object center. If nothing is present, respond with {\"detections\": []}. Respond with JSON only.");
     }
     return parts.filter(Boolean).join(" ").trim();
-}
-
-function setSam3Message(text, tone = "info") {
-    if (!sam3TrainElements.message) return;
-    sam3TrainElements.message.textContent = text || "";
-    sam3TrainElements.message.className = `training-message ${tone}`;
-}
-
-function updateSam3DatasetSummary(entry) {
-    if (!sam3TrainElements.datasetSummary) return;
-    if (!entry) {
-        sam3TrainElements.datasetSummary.textContent = "Pick a dataset to train.";
-        return;
-    }
-    const coco = entry.coco_ready ? "COCO ready" : "Convert required";
-    const src = entry.source || "unknown";
-    const type = entry.type || "bbox";
-    const segReady = entry.coco_seg_ready || entry.yolo_seg_ready || type === "seg";
-    const counts = [];
-    if (entry.image_count) counts.push(`${entry.image_count} images`);
-    if (entry.train_count) counts.push(`train ${entry.train_count}`);
-    if (entry.val_count) counts.push(`val ${entry.val_count}`);
-    const countText = counts.length ? ` • ${counts.join(" / ")}` : "";
-    const segText = segReady ? "seg masks available" : "bbox-only";
-    sam3TrainElements.datasetSummary.textContent = `${entry.label || entry.id} (${src}, ${coco}, ${segText})${countText}`;
-}
-
-function updateSam3TrainStartAvailability(entry) {
-    const ready = Boolean(entry && entry.id);
-    const busy = isCancellableTrainingStatus(sam3TrainState.lastJobSnapshot?.status);
-    if (sam3TrainElements.startButton) {
-        // Hold start disabled while a training job is active or a start request is being submitted.
-        sam3TrainElements.startButton.disabled = !ready || busy || sam3TrainState.startInFlight;
-    }
-    if (sam3TrainElements.datasetWarning) {
-        sam3TrainElements.datasetWarning.style.display = ready ? "none" : "block";
-    }
-}
-
-async function loadSam3Datasets() {
-    const requestId = sam3TrainState.datasetRefreshRequestId + 1;
-    sam3TrainState.datasetRefreshRequestId = requestId;
-    try {
-        const resp = await fetch(`${API_ROOT}/sam3/datasets`);
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const data = await resp.json();
-        // Ignore stale responses when a newer dataset refresh was requested.
-        if (requestId !== sam3TrainState.datasetRefreshRequestId) {
-            return;
-        }
-        sam3TrainState.datasets = Array.isArray(data) ? data : [];
-        if (!sam3TrainState.selectedId && sam3TrainState.datasets.length) {
-            sam3TrainState.selectedId = sam3TrainState.datasets[0].id;
-        }
-        if (sam3TrainElements.datasetSelect) {
-            sam3TrainElements.datasetSelect.innerHTML = "";
-            sam3TrainState.datasets.forEach((entry) => {
-                const opt = document.createElement("option");
-                opt.value = entry.id;
-                opt.textContent = `${entry.label || entry.id}${entry.coco_ready ? "" : " (needs convert)"}`;
-                if (entry.id === sam3TrainState.selectedId) {
-                    opt.selected = true;
-                }
-                sam3TrainElements.datasetSelect.appendChild(opt);
-            });
-        }
-        const selected = sam3TrainState.datasets.find((d) => d.id === sam3TrainState.selectedId) || sam3TrainState.datasets[0];
-        sam3TrainState.selectedId = selected ? selected.id : null;
-        updateSam3DatasetSummary(selected);
-        updateSam3TrainStartAvailability(selected);
-        resetSam3Eta();
-    } catch (err) {
-        if (requestId !== sam3TrainState.datasetRefreshRequestId) {
-            return;
-        }
-        console.error("Failed to load SAM3 datasets", err);
-        setSam3Message(`Failed to load datasets: ${err.message || err}`, "error");
-    }
-}
-
-async function convertSam3Dataset() {
-    if (sam3TrainState.convertInFlight) {
-        return null;
-    }
-    const datasetId = sam3TrainState.selectedId;
-    if (!datasetId) {
-        setSam3Message("Select a dataset first.", "warn");
-        return null;
-    }
-    sam3TrainState.convertInFlight = true;
-    const convertBtn = sam3TrainElements.datasetConvert;
-    const restoreDisabled = convertBtn ? convertBtn.disabled : null;
-    if (convertBtn) {
-        // Prevent duplicate conversion submissions while request is active.
-        convertBtn.disabled = true;
-    }
-    setSam3Message("Converting dataset to COCO…", "info");
-    try {
-        const resp = await fetch(`${API_ROOT}/sam3/datasets/${encodeURIComponent(datasetId)}/convert`, { method: "POST" });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const meta = await resp.json();
-        setSam3Message("Dataset converted.", "success");
-        await loadSam3Datasets();
-        return meta;
-    } catch (err) {
-        console.error("SAM3 convert failed", err);
-        setSam3Message(`Convert failed: ${err.message || err}`, "error");
-        throw err;
-    } finally {
-        sam3TrainState.convertInFlight = false;
-        if (convertBtn) {
-            convertBtn.disabled = !!restoreDisabled;
-        }
-    }
 }
 
 // Prompt helper (SAM3) - suggest and score text prompts per class
@@ -16987,9 +16262,6 @@ function renderPromptHelperResults(job) {
         frag.appendChild(card);
     });
     promptHelperElements.results.appendChild(frag);
-    if (promptHelperElements.applyButton) {
-        promptHelperElements.applyButton.disabled = false;
-    }
 }
 
 function renderPromptSearchResults(job) {
@@ -17872,7 +17144,6 @@ async function pollPromptHelperJob(force = false) {
         if (requestId !== promptHelperState.pollRequestId || promptHelperState.activeJobId !== jobId) {
             return;
         }
-        promptHelperState.lastJob = job;
         console.info("[prompt-helper] poll", job);
         if (promptHelperElements.logs && Array.isArray(job.logs)) {
             const logFrag = document.createDocumentFragment();
@@ -17974,7 +17245,6 @@ async function generatePromptHelperPrompts() {
             }
         });
         populatePromptSearchClassSelect();
-        promptHelperState.lastJob = null;
         promptHelperState.activeJobId = null;
         renderPromptHelperPrompts();
         if (promptHelperElements.results) promptHelperElements.results.innerHTML = "";
@@ -18020,16 +17290,10 @@ async function startPromptHelperJob() {
     promptHelperState.startRequestId = requestId;
     promptHelperState.startInFlight = true;
     let jobBound = false;
-    const previousApplyDisabled = promptHelperElements.applyButton
-        ? promptHelperElements.applyButton.disabled
-        : null;
     const previousEvaluateDisabled = promptHelperElements.evaluateButton
         ? promptHelperElements.evaluateButton.disabled
         : null;
     setPromptHelperMessage("Starting prompt helper evaluation…", "info");
-    if (promptHelperElements.applyButton) {
-        promptHelperElements.applyButton.disabled = true;
-    }
     if (promptHelperElements.evaluateButton) {
         promptHelperElements.evaluateButton.disabled = true;
     }
@@ -18074,7 +17338,6 @@ async function startPromptHelperJob() {
             return;
         }
         promptHelperState.activeJobId = job.job_id;
-        promptHelperState.lastJob = job;
         jobBound = true;
         promptHelperState.pollRequestId += 1;
         promptHelperState.pollInFlight = false;
@@ -18099,37 +17362,11 @@ async function startPromptHelperJob() {
         promptHelperState.startInFlight = false;
         if (!jobBound) {
             // Restore prior button states when evaluation job submission did not succeed.
-            if (promptHelperElements.applyButton && previousApplyDisabled !== null) {
-                promptHelperElements.applyButton.disabled = previousApplyDisabled;
-            }
             if (promptHelperElements.evaluateButton && previousEvaluateDisabled !== null) {
                 promptHelperElements.evaluateButton.disabled = previousEvaluateDisabled;
             }
         }
     }
-}
-
-function applyPromptHelperMapping() {
-    const job = promptHelperState.lastJob;
-    if (!job || !job.result || !Array.isArray(job.result.classes)) {
-        setPromptHelperMessage("No completed results to apply.", "warn");
-        return;
-    }
-    const lines = [];
-    job.result.classes.forEach((cls) => {
-        const prompts = (cls.candidates || []).slice(0, 3).map((c) => c.prompt).filter(Boolean);
-        if (prompts.length) {
-            lines.push(`${cls.class_name || cls.class_id}: ${prompts.join(", ")}`);
-        }
-    });
-    if (!lines.length) {
-        setPromptHelperMessage("No prompts to apply.", "warn");
-        return;
-    }
-    if (sam3TrainElements.promptVariants) {
-        sam3TrainElements.promptVariants.value = lines.join("\n");
-    }
-    setPromptHelperMessage("Applied top prompts to SAM3 training form.", "success");
 }
 
 async function initPromptHelperUi() {
@@ -18159,7 +17396,6 @@ async function initPromptHelperUi() {
     promptHelperElements.results = document.getElementById("promptHelperResults");
     promptHelperElements.logs = document.getElementById("promptHelperLogs");
     promptHelperElements.message = document.getElementById("promptHelperMessage");
-    promptHelperElements.applyButton = document.getElementById("promptHelperApplyBtn");
     populatePromptSearchClassSelect();
     promptSearchElements.sampleSize = document.getElementById("promptSearchSampleSize");
     promptSearchElements.negatives = document.getElementById("promptSearchNegatives");
@@ -18217,7 +17453,6 @@ async function initPromptHelperUi() {
             promptHelperState.suggestions = [];
             promptHelperState.promptsByClass = {};
             promptHelperState.activeJobId = null;
-            promptHelperState.lastJob = null;
             promptHelperState.pollRequestId += 1;
             promptHelperState.pollInFlight = false;
             promptSearchState.activeJobId = null;
@@ -18230,7 +17465,6 @@ async function initPromptHelperUi() {
             promptRecipeState.pollInFlight = false;
             renderPromptHelperPrompts();
             if (promptHelperElements.evaluateButton) promptHelperElements.evaluateButton.disabled = true;
-            if (promptHelperElements.applyButton) promptHelperElements.applyButton.disabled = true;
             if (promptHelperElements.results) promptHelperElements.results.innerHTML = "";
             if (promptHelperElements.summary) promptHelperElements.summary.textContent = "";
             if (promptHelperElements.logs) promptHelperElements.logs.innerHTML = "";
@@ -18293,9 +17527,6 @@ async function initPromptHelperUi() {
         promptHelperElements.presetLoadBtn.addEventListener("click", () => {
             loadPromptHelperPresetIntoUi().catch((err) => console.error("Prompt helper preset load failed", err));
         });
-    }
-    if (promptHelperElements.applyButton) {
-        promptHelperElements.applyButton.addEventListener("click", applyPromptHelperMapping);
     }
     if (promptSearchElements.runButton) {
         promptSearchElements.runButton.addEventListener("click", () => {
@@ -18364,660 +17595,6 @@ function populatePromptSearchClassSelect() {
             select.value = "";
             select.disabled = true;
         }
-    }
-}
-
-function renderSam3History(list) {
-    if (!sam3TrainElements.history) return;
-    sam3TrainElements.history.innerHTML = "";
-    if (!Array.isArray(list) || !list.length) {
-        const empty = document.createElement("div");
-        empty.className = "training-history-item";
-        empty.textContent = "No SAM3 training jobs yet.";
-        sam3TrainElements.history.appendChild(empty);
-        return;
-    }
-    list.forEach((job) => {
-        const item = document.createElement("div");
-        item.className = "training-history-item";
-        const left = document.createElement("div");
-        const created = formatTimestamp(job.created_at || 0);
-        left.innerHTML = `<strong>${escapeHtml(job.job_id.slice(0, 8))}</strong><div class="training-help">${escapeHtml(job.status)} • ${escapeHtml(created)}</div>`;
-        item.appendChild(left);
-        item.addEventListener("click", () => {
-            if (job.job_id) {
-                pollSam3TrainingJob(job.job_id, { force: true }).catch((err) => console.error("SAM3 poll history failed", err));
-            }
-        });
-        sam3TrainElements.history.appendChild(item);
-    });
-}
-
-function renderRunStorage(entries, elements) {
-    if (!elements.list) return;
-    elements.list.innerHTML = "";
-    if (!Array.isArray(entries) || !entries.length) {
-        const empty = document.createElement("div");
-        empty.className = "training-history-item";
-        empty.textContent = "No runs found.";
-        elements.list.appendChild(empty);
-        return;
-    }
-    entries.forEach((entry) => {
-        const item = document.createElement("div");
-        item.className = "storage-item";
-        const main = document.createElement("div");
-        main.className = "storage-main";
-        const heading = document.createElement("div");
-        heading.innerHTML = `<strong>${escapeHtml(entry.id)}</strong>`;
-        if (entry.active) {
-            const badge = document.createElement("span");
-            badge.className = "storage-badge warn";
-            badge.textContent = "Active";
-            heading.appendChild(document.createTextNode(" "));
-            heading.appendChild(badge);
-        }
-        if (entry.promoted) {
-            const badge = document.createElement("span");
-            badge.className = "storage-badge success";
-            badge.textContent = "Promoted";
-            heading.appendChild(document.createTextNode(" "));
-            heading.appendChild(badge);
-        }
-        main.appendChild(heading);
-        const parts = [];
-        if (Number.isFinite(entry.size_bytes)) parts.push(`total ${formatBytes(entry.size_bytes)}`);
-        if (Number.isFinite(entry.checkpoints_size_bytes) && entry.checkpoints_size_bytes > 0)
-            parts.push(`ckpts ${formatBytes(entry.checkpoints_size_bytes)}`);
-        if (Number.isFinite(entry.logs_size_bytes) && entry.logs_size_bytes > 0)
-            parts.push(`logs ${formatBytes(entry.logs_size_bytes)}`);
-        if (Number.isFinite(entry.tensorboard_size_bytes) && entry.tensorboard_size_bytes > 0)
-            parts.push(`tensorboard ${formatBytes(entry.tensorboard_size_bytes)}`);
-        if (Number.isFinite(entry.dumps_size_bytes) && entry.dumps_size_bytes > 0)
-            parts.push(`dumps ${formatBytes(entry.dumps_size_bytes)}`);
-        const meta = document.createElement("div");
-        meta.className = "storage-meta";
-        meta.textContent = parts.length ? parts.join(" • ") : "Empty run folder.";
-        main.appendChild(meta);
-        const actions = document.createElement("div");
-        actions.className = "storage-actions";
-        const scopes = [
-            { label: "Delete ckpts", scope: "checkpoints" },
-            { label: "Delete logs", scope: "logs" },
-            { label: "Delete dumps", scope: "dumps" },
-            { label: "Delete TB", scope: "tensorboard" },
-            { label: "Delete run", scope: "all", danger: true },
-        ];
-        if (!entry.promoted) {
-            scopes.push({ label: "Promote (keep last, strip optimizer)", scope: "promote", danger: false });
-        }
-        scopes.forEach(({ label, scope, danger }) => {
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.textContent = label;
-            btn.className = `training-button${danger ? " training-button-danger" : ""}`;
-            const actionKey = `${entry.id}::${scope}`;
-            // Prevent duplicate destructive requests while an action is in flight.
-            btn.disabled = !!entry.active || sam3StorageState.deleteInFlight.has(actionKey);
-            btn.addEventListener("click", () => {
-                deleteRunStorage(entry.id, scope).catch((error) => {
-                    console.error("Run storage delete action failed", error);
-                });
-            });
-            actions.appendChild(btn);
-        });
-        item.appendChild(main);
-        item.appendChild(actions);
-        elements.list.appendChild(item);
-    });
-}
-
-async function refreshRunStorage() {
-    if (!sam3StorageElements.list) return;
-    const requestId = sam3StorageState.refreshRequestId + 1;
-    sam3StorageState.refreshRequestId = requestId;
-    try {
-        const resp = await fetch(`${API_ROOT}/sam3/storage/runs?variant=sam3`);
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const data = await resp.json();
-        // Ignore stale refreshes when a newer storage request exists.
-        if (requestId !== sam3StorageState.refreshRequestId) {
-            return;
-        }
-        sam3StorageState.items = Array.isArray(data) ? data : [];
-        renderRunStorage(sam3StorageState.items, sam3StorageElements);
-    } catch (err) {
-        if (requestId !== sam3StorageState.refreshRequestId) {
-            return;
-        }
-        console.error("Failed to load run storage", err);
-    }
-}
-
-async function deleteRunStorage(runId, scope) {
-    const actionKey = `${runId}::${scope}`;
-    if (sam3StorageState.deleteInFlight.has(actionKey)) {
-        return;
-    }
-    const label = scope === "all" ? "entire run folder" : scope;
-    if (scope !== "promote") {
-        let confirmText = `Delete ${label} for ${runId}?`;
-        const entry = sam3StorageState.items.find((r) => r.id === runId) || null;
-        if (entry && entry.promoted) {
-            confirmText = `This run is promoted.\n${confirmText}\nClick OK to delete anyway.`;
-            const second = typeof window !== "undefined" ? window.confirm(confirmText) : true;
-            if (!second) return;
-        } else if (typeof window !== "undefined" && !window.confirm(confirmText)) {
-            return;
-        }
-    }
-    sam3StorageState.deleteInFlight.add(actionKey);
-    // Re-render immediately so clicked action is disabled while request runs.
-    renderRunStorage(sam3StorageState.items, sam3StorageElements);
-    try {
-        if (scope === "promote") {
-            const qs = new URLSearchParams({ variant: "sam3" });
-            try {
-                const resp = await fetch(`${API_ROOT}/sam3/storage/runs/${encodeURIComponent(runId)}/promote?${qs.toString()}`, {
-                    method: "POST",
-                });
-                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-                const data = await resp.json();
-                const msg = `Promoted ${runId}: kept ${data.kept || "checkpoint"}, freed ${formatBytes(data.freed_bytes || 0)}.`;
-                setSam3Message(msg, "success");
-            } catch (err) {
-                console.error("Promote run failed", err);
-                setSam3Message(`Promote failed: ${err.message || err}`, "error");
-            }
-        } else {
-            const qs = new URLSearchParams({ variant: "sam3", scope });
-            try {
-                const resp = await fetch(`${API_ROOT}/sam3/storage/runs/${encodeURIComponent(runId)}?${qs.toString()}`, {
-                    method: "DELETE",
-                });
-                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-                setSam3Message(`Deleted ${label} for ${runId}.`, "success");
-            } catch (err) {
-                console.error("Delete run failed", err);
-                setSam3Message(`Delete failed: ${err.message || err}`, "error");
-            }
-        }
-        await refreshRunStorage();
-    } finally {
-        sam3StorageState.deleteInFlight.delete(actionKey);
-        // Ensure buttons are re-enabled even if refresh fails.
-        renderRunStorage(sam3StorageState.items, sam3StorageElements);
-    }
-}
-
-async function refreshSam3History() {
-    const requestId = sam3TrainState.historyRefreshRequestId + 1;
-    sam3TrainState.historyRefreshRequestId = requestId;
-    try {
-        const resp = await fetch(`${API_ROOT}/sam3/train/jobs`);
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const data = await resp.json();
-        // Ignore stale history responses when a newer refresh exists.
-        if (requestId !== sam3TrainState.historyRefreshRequestId) {
-            return;
-        }
-        renderSam3History(data);
-        const latestRunning = Array.isArray(data)
-            ? data.find((j) => ["running", "queued", "cancelling"].includes(j.status))
-            : null;
-        if (latestRunning && latestRunning.job_id) {
-            pollSam3TrainingJob(latestRunning.job_id, { force: true, silent: true }).catch((err) =>
-                console.error("SAM3 poll history failed", err),
-            );
-        }
-    } catch (err) {
-        if (requestId !== sam3TrainState.historyRefreshRequestId) {
-            return;
-        }
-        console.error("Failed to load SAM3 training history", err);
-    }
-}
-
-function updateSam3Ui(job) {
-    if (!job || !sam3TrainElements.statusText) return;
-    sam3TrainState.lastJobSnapshot = job;
-    const metricProgress = computeMetricProgress(job);
-    const progressVal = metricProgress !== null ? metricProgress : computeSam3Progress(job);
-    const pctVal = Math.max(0, Math.min(100, progressVal * 100));
-    const pct = Number.isFinite(pctVal) ? pctVal : 0;
-    const pctText = pct.toFixed(1).replace(/\.0$/, "");
-    const lastMetric = job.metrics && job.metrics.length ? job.metrics[job.metrics.length - 1] : null;
-    const batch = lastMetric && Number.isFinite(lastMetric.batch) ? lastMetric.batch : null;
-    const batchesPerEpoch =
-        lastMetric && Number.isFinite(lastMetric.batches_per_epoch) ? lastMetric.batches_per_epoch : null;
-    const epoch = lastMetric && Number.isFinite(lastMetric.epoch) ? lastMetric.epoch : null;
-    const totalEpochs = lastMetric && Number.isFinite(lastMetric.total_epochs) ? lastMetric.total_epochs : null;
-    const lastPhase = lastMetric && lastMetric.phase ? String(lastMetric.phase) : null;
-    const valStep = lastPhase === "val" && Number.isFinite(lastMetric?.val_step) ? Number(lastMetric.val_step) : null;
-    const valTotal = lastPhase === "val" && Number.isFinite(lastMetric?.val_total) ? Number(lastMetric.val_total) : null;
-    let statusText = job.status === "running" || job.status === "queued" ? `Training running, ${pctText}% done` : job.status;
-    if (lastPhase === "val" && Number.isFinite(valStep) && Number.isFinite(valTotal)) {
-        statusText = `Validation running, ${pctText}% done (batch ${valStep}/${valTotal})`;
-    } else if (Number.isFinite(epoch) && Number.isFinite(batch) && Number.isFinite(batchesPerEpoch)) {
-        const epochPart = Number.isFinite(totalEpochs) ? `epoch ${epoch}/${totalEpochs}` : `epoch ${epoch}`;
-        statusText = job.status === "running" || job.status === "queued" ? `Training running, ${pctText}% done` : job.status;
-        statusText += ` (${epochPart}, batch ${batch}/${batchesPerEpoch})`;
-    }
-    if (job.status === "succeeded") {
-        statusText = "Training + validation complete";
-    }
-    sam3TrainElements.statusText.textContent = statusText;
-    if (sam3TrainElements.progressFill) {
-        sam3TrainElements.progressFill.style.width = `${pct}%`;
-        sam3TrainElements.progressFill.setAttribute("aria-valuenow", pctText);
-    }
-    if (sam3TrainElements.etaText) {
-        const remaining = computeMetricEta(job, metricProgress !== null ? metricProgress : progressVal);
-        if (job.status === "succeeded") {
-            sam3TrainElements.etaText.textContent = "ETA: complete";
-        } else if (remaining !== null && remaining > 0) {
-            sam3TrainElements.etaText.textContent = `ETA: ${formatEta(remaining)}`;
-        } else {
-            sam3TrainElements.etaText.textContent = "ETA: estimating…";
-        }
-    }
-    if (sam3TrainElements.cancelButton) {
-        const cancellable = isCancellableTrainingStatus(job?.status);
-        sam3TrainElements.cancelButton.disabled = !cancellable || sam3TrainState.cancelInFlight;
-    }
-    // Keep start-button state in sync with live job status transitions.
-    const selected = sam3TrainState.datasets.find((d) => d.id === sam3TrainState.selectedId) || null;
-    updateSam3TrainStartAvailability(selected);
-    if (sam3TrainElements.log) {
-        const logs = Array.isArray(job.logs) ? job.logs : [];
-        const linesDisplay = logs.map((entry) => (entry.message ? entry.message : "")).filter(Boolean).slice(-200);
-        sam3TrainElements.log.textContent = linesDisplay.join("\n");
-        updateSam3LossChartFromMetrics(job.metrics, job.job_id);
-        renderSam3ValMetrics();
-    } else {
-        // If we lost references (e.g., DOM re-render), rebind and retry
-        sam3TrainElements.log = document.getElementById("sam3Log");
-        sam3TrainElements.lossCanvas = document.getElementById("sam3LossChart");
-        sam3TrainElements.valMetrics = document.getElementById("sam3ValMetrics");
-        if (sam3TrainElements.log && sam3TrainElements.lossCanvas && job && Array.isArray(job.logs)) {
-            const linesAll = job.logs.map((entry) => (entry.message ? entry.message : "")).filter(Boolean);
-            sam3TrainElements.log.textContent = linesAll.slice(-200).join("\n");
-            updateSam3LossChartFromMetrics(job.metrics, job.job_id);
-            renderSam3ValMetrics();
-        }
-    }
-    if (sam3TrainElements.summary) {
-        if (job.result && job.result.checkpoint) {
-            const safeCheckpoint = escapeHtml(job.result.checkpoint);
-            sam3TrainElements.summary.innerHTML = `Checkpoint: <code>${safeCheckpoint}</code>`;
-            sam3TrainState.latestCheckpoint = job.result.checkpoint;
-            sam3TrainElements.summary.style.display = "block";
-        } else {
-            sam3TrainElements.summary.textContent = "";
-            sam3TrainState.latestCheckpoint = null;
-            sam3TrainElements.summary.style.display = "none";
-        }
-    }
-    if (sam3TrainElements.balanceSummary) {
-        const info = job.result && job.result.balance_info ? String(job.result.balance_info) : "";
-        if (info) {
-            sam3TrainElements.balanceSummary.textContent = info;
-            sam3TrainElements.balanceSummary.style.display = "block";
-        } else {
-            sam3TrainElements.balanceSummary.textContent = "";
-            sam3TrainElements.balanceSummary.style.display = "none";
-        }
-    }
-    if (sam3TrainElements.activateButton) {
-        sam3TrainElements.activateButton.disabled = !sam3TrainState.latestCheckpoint;
-    }
-}
-
-async function pollSam3TrainingJob(jobId, options = {}) {
-    if (!jobId) return;
-    if (sam3TrainState.pollHandle) {
-        clearTimeout(sam3TrainState.pollHandle);
-        sam3TrainState.pollHandle = null;
-    }
-    const requestId = sam3TrainState.pollRequestId + 1;
-    sam3TrainState.pollRequestId = requestId;
-    sam3TrainState.activeJobId = jobId;
-    sam3TrainState.lastSeenJob = sam3TrainState.lastSeenJob || {};
-    try {
-        const encodedJobId = encodeURIComponent(jobId);
-        const resp = await fetch(`${API_ROOT}/sam3/train/jobs/${encodedJobId}`);
-        if (!resp.ok) throw jobPollHttpError(resp.status);
-        const job = await resp.json();
-        if (requestId !== sam3TrainState.pollRequestId) {
-            return;
-        }
-        updateSam3Ui(job);
-        clearJobPollRetryMessage(sam3TrainElements.message, setSam3Message);
-        const running = ["queued", "running", "cancelling"].includes(job.status);
-        if (running) {
-            if (sam3TrainState.pollHandle) {
-                clearTimeout(sam3TrainState.pollHandle);
-            }
-            sam3TrainState.pollHandle = window.setTimeout(() => {
-                pollSam3TrainingJob(jobId).catch((err) => console.error("SAM3 poll failed", err));
-            }, 1500);
-        } else {
-            if (sam3TrainState.pollHandle) {
-                clearTimeout(sam3TrainState.pollHandle);
-            }
-            sam3TrainState.pollHandle = null;
-            refreshSam3History().catch((error) => {
-                console.error("Failed to refresh SAM3 history after job update", error);
-            });
-        }
-        sam3TrainState.lastSeenJob[jobId] = job;
-    } catch (err) {
-        if (requestId !== sam3TrainState.pollRequestId) {
-            return;
-        }
-        console.error("SAM3 job poll failed", err);
-        if (err?.httpStatus === 404) {
-            sam3TrainState.activeJobId = null;
-            updateSam3Ui(missingJobSnapshot(jobId, sam3TrainState.lastJobSnapshot));
-            if (!options.silent) {
-                setSam3Message(JOB_POLL_MISSING_MESSAGE, "error");
-            }
-            return;
-        }
-        if (!options.silent) {
-            setSam3Message(JOB_POLL_RETRY_MESSAGE, "warn");
-        }
-        sam3TrainState.pollHandle = window.setTimeout(() => {
-            pollSam3TrainingJob(jobId, options).catch((error) => console.error("SAM3 poll failed", error));
-        }, JOB_POLL_RETRY_DELAY_MS);
-    }
-}
-
-async function startSam3Training() {
-    if (sam3TrainState.startInFlight) {
-        return;
-    }
-    if (isCancellableTrainingStatus(sam3TrainState.lastJobSnapshot?.status)) {
-        setSam3Message("A SAM3 training job is already active.", "warn");
-        return;
-    }
-    const datasetId = sam3TrainState.selectedId;
-    if (!datasetId) {
-        setSam3Message("Select a dataset first.", "warn");
-        return;
-    }
-    const entry = sam3TrainState.datasets.find((d) => d.id === datasetId);
-    const segReady = entry && (entry.coco_seg_ready || entry.yolo_seg_ready || entry.type === "seg");
-    try {
-        if (!entry || !entry.coco_ready) {
-            await convertSam3Dataset();
-        }
-    } catch {
-        return;
-    }
-    const payload = { dataset_id: datasetId };
-    if (sam3TrainElements.randomSplit) {
-        payload.random_split = !!sam3TrainElements.randomSplit.checked;
-    }
-    const sam3ValPct = readNumberInput(sam3TrainElements.valPercent, { integer: true });
-    if (sam3ValPct !== undefined && sam3ValPct !== null) {
-        payload.val_percent = Math.max(1, Math.min(sam3ValPct, 90)) / 100;
-    }
-    const sam3Seed = readNumberInput(sam3TrainElements.splitSeed, { integer: true });
-    if (sam3Seed !== undefined && sam3Seed !== null) {
-        payload.split_seed = sam3Seed;
-    }
-    const maybeNumber = (input) => {
-        if (!input || !input.value) return null;
-        const num = Number(input.value);
-        return Number.isFinite(num) ? num : null;
-    };
-    const parsePromptVariants = (text) => {
-        if (!text) return {};
-        const mapping = {};
-        text
-            .split(/\n+/)
-            .map((l) => l.trim())
-            .filter(Boolean)
-            .forEach((line) => {
-                const splitter = line.includes("=") && !line.includes(":") ? "=" : ":";
-                const [rawLabel, rest] = line.split(splitter);
-                const label = (rawLabel || "").trim();
-                if (!label) return;
-                const variants = (rest || "")
-                    .split(/[,;]/)
-                    .map((v) => v.trim())
-                    .filter(Boolean);
-                if (variants.length) {
-                    mapping[label] = variants;
-                }
-            });
-        return mapping;
-    };
-    if (sam3TrainElements.runName && sam3TrainElements.runName.value.trim()) {
-        payload.run_name = sam3TrainElements.runName.value.trim();
-    }
-    if (!payload.run_name) {
-        payload.run_name = `sam3_${datasetId}_${new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 12)}`;
-    }
-    const fields = [
-        ["train_batch_size", sam3TrainElements.trainBatch],
-        ["val_batch_size", sam3TrainElements.valBatch],
-        ["num_train_workers", sam3TrainElements.trainWorkers],
-        ["num_val_workers", sam3TrainElements.valWorkers],
-        ["max_epochs", sam3TrainElements.epochs],
-        ["resolution", sam3TrainElements.resolution],
-        ["lr_scale", sam3TrainElements.lrScale],
-        ["gradient_accumulation_steps", sam3TrainElements.gradAccum],
-        ["val_epoch_freq", sam3TrainElements.valFreq],
-        ["scheduler_warmup", sam3TrainElements.warmupSteps],
-        ["scheduler_timescale", sam3TrainElements.schedulerTimescale],
-    ];
-    const capEpoch = sam3TrainElements.capEpoch ? sam3TrainElements.capEpoch.checked : true;
-    if (capEpoch) {
-        fields.push(["target_epoch_size", sam3TrainElements.targetEpochSize]);
-    }
-    const capVal = sam3TrainElements.capVal ? sam3TrainElements.capVal.checked : false;
-    if (capVal) {
-        fields.push(["val_limit", sam3TrainElements.valCapSize]);
-    }
-    if (sam3TrainElements.numGpus) {
-        const gpus = maybeNumber(sam3TrainElements.numGpus);
-        if (gpus !== null && gpus >= 1) {
-            payload.num_gpus = Math.floor(gpus);
-        }
-    }
-    const strategy = sam3TrainElements.balanceStrategy ? sam3TrainElements.balanceStrategy.value : "none";
-    if (strategy && strategy !== "none") {
-        payload.balance_strategy = strategy;
-        payload.balance_classes = true;
-        const power = maybeNumber(sam3TrainElements.balancePower);
-        const clip = maybeNumber(sam3TrainElements.balanceClip);
-        const beta = maybeNumber(sam3TrainElements.balanceBeta);
-        const gamma = maybeNumber(sam3TrainElements.balanceGamma);
-        if (power !== null && ["inv_sqrt", "clipped_inv"].includes(strategy)) {
-            payload.balance_power = power;
-        }
-        if (clip !== null && strategy === "clipped_inv" && clip >= 1) {
-            payload.balance_clip = clip;
-        }
-        if (beta !== null && strategy === "effective_num") {
-            payload.balance_beta = beta;
-        }
-        if (gamma !== null && strategy === "focal") {
-            payload.balance_gamma = gamma;
-        }
-    } else {
-        payload.balance_classes = false;
-    }
-    fields.forEach(([key, el]) => {
-        const val = maybeNumber(el);
-        if (val !== null) payload[key] = val;
-    });
-    if (sam3TrainElements.freezeLanguage && sam3TrainElements.freezeLanguage.checked) {
-        payload.freeze_language_backbone = true;
-    }
-    const langLr = maybeNumber(sam3TrainElements.languageLr);
-    if (langLr !== null) {
-        payload.language_backbone_lr = langLr;
-    }
-    if (sam3TrainElements.promptVariants) {
-        const variants = parsePromptVariants(sam3TrainElements.promptVariants.value);
-        if (Object.keys(variants).length) {
-            payload.prompt_variants = variants;
-            if (sam3TrainElements.promptRandomize) {
-                payload.prompt_randomize = !!sam3TrainElements.promptRandomize.checked;
-            }
-        }
-    }
-    if (sam3TrainElements.logAll && sam3TrainElements.logAll.checked) {
-        payload.log_every_batch = true;
-    }
-    const valScore = maybeNumber(sam3TrainElements.valScoreThresh);
-    if (valScore !== null) {
-        payload.val_score_thresh = valScore;
-    }
-    const valMaxDets = maybeNumber(sam3TrainElements.valMaxDets);
-    if (valMaxDets !== null) {
-        payload.val_max_dets = valMaxDets;
-    }
-    const wantsSegTrain = sam3TrainElements.segTrain ? sam3TrainElements.segTrain.checked : false;
-    const bboxOnly = sam3TrainElements.bboxOnly ? sam3TrainElements.bboxOnly.checked : false;
-    if (wantsSegTrain && !segReady) {
-        setSam3Message("This dataset has no segmentation masks. Disable mask training or build a segmentation dataset first.", "warn");
-        return;
-    }
-    sam3TrainState.startInFlight = true;
-    if (sam3TrainElements.startButton) {
-        // Prevent duplicate start submissions while request is in flight.
-        sam3TrainElements.startButton.disabled = true;
-    }
-    if (bboxOnly) {
-        payload.enable_segmentation_head = false;
-        payload.train_segmentation = false;
-    } else {
-        const segHeadChecked = sam3TrainElements.segHead ? sam3TrainElements.segHead.checked : true;
-        payload.enable_segmentation_head = segHeadChecked || wantsSegTrain;
-        if (wantsSegTrain) {
-            payload.train_segmentation = true;
-        }
-    }
-    setSam3Message("Starting SAM3 training…", "info");
-    try {
-        const resp = await fetch(`${API_ROOT}/sam3/train/jobs`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-        });
-        if (!resp.ok) {
-            const text = await resp.text();
-            if (resp.status === 409 && (text || "").includes("run_name_exists")) {
-                const suffix = new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 12);
-                payload.run_name = `${payload.run_name}_${suffix}`;
-                setSam3Message(`Run name exists. Renaming to ${payload.run_name}.`, "warn");
-                const retry = await fetch(`${API_ROOT}/sam3/train/jobs`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(payload),
-                });
-                if (!retry.ok) {
-                    const retryText = await retry.text();
-                    throw new Error(retryText || `HTTP ${retry.status}`);
-                }
-                const retryData = await retry.json();
-                sam3TrainState.activeJobId = retryData.job_id;
-                refreshAutomationLockAfterStart();
-                resetSam3LossChart(retryData.job_id);
-                resetSam3Eta();
-                pollSam3TrainingJob(retryData.job_id, { force: true }).catch((err) => console.error("SAM3 poll start failed", err));
-                setSam3Message("Job queued.", "success");
-                refreshSam3History().catch((error) => {
-                    console.error("Failed to refresh SAM3 history after queueing retry job", error);
-                });
-                return;
-            }
-            throw new Error(text || `HTTP ${resp.status}`);
-        }
-        const data = await resp.json();
-        sam3TrainState.activeJobId = data.job_id;
-        refreshAutomationLockAfterStart();
-        resetSam3LossChart(data.job_id);
-        resetSam3Eta();
-        pollSam3TrainingJob(data.job_id, { force: true }).catch((err) => console.error("SAM3 poll start failed", err));
-        setSam3Message("Job queued.", "success");
-        refreshSam3History().catch((error) => {
-            console.error("Failed to refresh SAM3 history after queueing job", error);
-        });
-    } catch (err) {
-        console.error("SAM3 training start failed", err);
-        setSam3Message(err.message || "Failed to start training", "error");
-    } finally {
-        sam3TrainState.startInFlight = false;
-        const selected = sam3TrainState.datasets.find((d) => d.id === sam3TrainState.selectedId) || null;
-        updateSam3TrainStartAvailability(selected);
-    }
-}
-
-async function cancelSam3Training() {
-    if (!sam3TrainState.activeJobId) {
-        setSam3Message("No active job.", "warn");
-        return;
-    }
-    if (sam3TrainState.cancelInFlight) {
-        return;
-    }
-    sam3TrainState.cancelInFlight = true;
-    let cancelRequested = false;
-    if (sam3TrainElements.cancelButton) {
-        // Avoid duplicate cancel requests while the current cancel POST is in flight.
-        sam3TrainElements.cancelButton.disabled = true;
-    }
-    try {
-        const encodedJobId = encodeURIComponent(sam3TrainState.activeJobId);
-        const resp = await fetch(`${API_ROOT}/sam3/train/jobs/${encodedJobId}/cancel`, { method: "POST" });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        cancelRequested = true;
-        setSam3Message("Cancellation requested…", "info");
-    } catch (err) {
-        console.error("SAM3 cancel failed", err);
-        setSam3Message(`Cancel failed: ${err.message || err}`, "error");
-    } finally {
-        sam3TrainState.cancelInFlight = false;
-        if (sam3TrainElements.cancelButton) {
-            if (cancelRequested) {
-                // Keep disabled until the next status poll reflects cancelling/terminal state.
-                sam3TrainElements.cancelButton.disabled = true;
-            } else {
-                const cancellable = isCancellableTrainingStatus(sam3TrainState.lastJobSnapshot?.status);
-                sam3TrainElements.cancelButton.disabled = !cancellable;
-            }
-        }
-    }
-}
-
-async function activateSam3Checkpoint() {
-    const ckpt = sam3TrainState.latestCheckpoint || (sam3TrainState.lastJobSnapshot && sam3TrainState.lastJobSnapshot.result && sam3TrainState.lastJobSnapshot.result.checkpoint);
-    if (!ckpt) {
-        setSam3Message("No checkpoint to activate.", "warn");
-        return;
-    }
-    const enableSeg = sam3TrainState.lastJobSnapshot && sam3TrainState.lastJobSnapshot.result ? sam3TrainState.lastJobSnapshot.result.enable_segmentation : false;
-    const payload = {
-        checkpoint_path: ckpt,
-        enable_segmentation: enableSeg,
-        label: sam3TrainElements.runName && sam3TrainElements.runName.value.trim() ? sam3TrainElements.runName.value.trim() : undefined,
-    };
-    try {
-        const resp = await fetch(`${API_ROOT}/sam3/models/activate`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-        });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        setSam3Message("Activated SAM3 checkpoint.", "success");
-    } catch (err) {
-        console.error("SAM3 activate failed", err);
-        setSam3Message(`Activate failed: ${err.message || err}`, "error");
     }
 }
 
@@ -19406,210 +17983,6 @@ async function initSegBuilderTab() {
             console.error("Segmentation builder running-job poll attach failed", pollError);
         });
     }
-}
-
-async function initSam3TrainUi() {
-    if (sam3TrainUiInitialized) return;
-    sam3TrainUiInitialized = true;
-    sam3TrainState.lastSeenJob = {};
-    sam3TrainElements.datasetSelect = document.getElementById("sam3DatasetSelect");
-    sam3TrainElements.datasetSummary = document.getElementById("sam3DatasetSummary");
-    sam3TrainElements.datasetRefresh = document.getElementById("sam3DatasetRefresh");
-    sam3TrainElements.datasetConvert = document.getElementById("sam3DatasetConvert");
-    sam3TrainElements.datasetWarning = document.getElementById("sam3DatasetWarning");
-    sam3TrainElements.randomSplit = document.getElementById("sam3RandomSplit");
-    sam3TrainElements.valPercent = document.getElementById("sam3ValPercent");
-    sam3TrainElements.splitSeed = document.getElementById("sam3SplitSeed");
-    sam3TrainElements.cacheInfo = document.getElementById("sam3CacheInfo");
-    sam3TrainElements.cachePurge = document.getElementById("sam3CachePurge");
-    sam3TrainElements.runName = document.getElementById("sam3RunName");
-    sam3TrainElements.trainBatch = document.getElementById("sam3TrainBatch");
-    sam3TrainElements.valBatch = document.getElementById("sam3ValBatch");
-    sam3TrainElements.trainWorkers = document.getElementById("sam3TrainWorkers");
-    sam3TrainElements.valWorkers = document.getElementById("sam3ValWorkers");
-    sam3TrainElements.epochs = document.getElementById("sam3Epochs");
-    sam3TrainElements.resolution = document.getElementById("sam3Resolution");
-    sam3TrainElements.lrScale = document.getElementById("sam3LrScale");
-    sam3TrainElements.gradAccum = document.getElementById("sam3GradAccum");
-    sam3TrainElements.numGpus = document.getElementById("sam3NumGpus");
-    sam3TrainElements.valFreq = document.getElementById("sam3ValFreq");
-    sam3TrainElements.capEpoch = document.getElementById("sam3CapEpoch");
-    sam3TrainElements.targetEpochSize = document.getElementById("sam3TargetEpochSize");
-    sam3TrainElements.capVal = document.getElementById("sam3CapVal");
-    sam3TrainElements.valCapSize = document.getElementById("sam3ValCapSize");
-    sam3TrainElements.balanceStrategy = document.getElementById("sam3BalanceStrategy");
-    sam3TrainElements.balancePower = document.getElementById("sam3BalancePower");
-    sam3TrainElements.balanceClip = document.getElementById("sam3BalanceClip");
-    sam3TrainElements.balanceBeta = document.getElementById("sam3BalanceBeta");
-    sam3TrainElements.balanceGamma = document.getElementById("sam3BalanceGamma");
-    sam3TrainElements.balanceDescription = document.getElementById("sam3BalanceDescription");
-    sam3TrainElements.warmupSteps = document.getElementById("sam3Warmup");
-    sam3TrainElements.schedulerTimescale = document.getElementById("sam3Timescale");
-    sam3TrainElements.freezeLanguage = document.getElementById("sam3FreezeLanguage");
-    sam3TrainElements.languageLr = document.getElementById("sam3LanguageLr");
-    sam3TrainElements.promptVariants = document.getElementById("sam3PromptVariants");
-    sam3TrainElements.promptRandomize = document.getElementById("sam3PromptRandomize");
-    sam3TrainElements.logAll = document.getElementById("sam3LogAll");
-    sam3TrainElements.valScoreThresh = document.getElementById("sam3ValScoreThresh");
-    sam3TrainElements.valMaxDets = document.getElementById("sam3ValMaxDets");
-    sam3TrainElements.trendSmooth = document.getElementById("sam3TrendSmooth");
-    sam3TrainElements.trendSmoothValue = document.getElementById("sam3TrendSmoothValue");
-    sam3TrainElements.segHead = document.getElementById("sam3SegHead");
-    sam3TrainElements.segTrain = document.getElementById("sam3SegTrain");
-    sam3TrainElements.bboxOnly = document.getElementById("sam3BBoxOnly");
-    sam3TrainElements.startButton = document.getElementById("sam3StartBtn");
-    sam3TrainElements.cancelButton = document.getElementById("sam3CancelBtn");
-    sam3TrainElements.statusText = document.getElementById("sam3StatusText");
-    sam3TrainElements.etaText = document.getElementById("sam3EtaText");
-    sam3TrainElements.progressFill = document.getElementById("sam3ProgressFill");
-    sam3TrainElements.message = document.getElementById("sam3Message");
-    sam3TrainElements.summary = document.getElementById("sam3Summary");
-    sam3TrainElements.balanceSummary = document.getElementById("sam3BalanceSummary");
-    sam3TrainElements.log = document.getElementById("sam3Log");
-    sam3TrainElements.history = document.getElementById("sam3TrainingHistory");
-    sam3TrainElements.lossCanvas = document.getElementById("sam3LossChart");
-    sam3TrainElements.valMetrics = document.getElementById("sam3ValMetrics");
-    sam3TrainElements.activateButton = document.getElementById("sam3ActivateBtn");
-    sam3StorageElements.list = document.getElementById("sam3StorageList");
-    sam3StorageElements.refresh = document.getElementById("sam3StorageRefresh");
-
-    if (sam3TrainElements.balanceStrategy) {
-        sam3TrainElements.balanceStrategy.addEventListener("change", () => updateBalanceParamVisibility());
-        updateBalanceParamVisibility();
-    }
-    if (sam3TrainElements.trendSmooth && sam3TrainElements.trendSmoothValue) {
-        const setTrendLabel = (val) => {
-            sam3TrainElements.trendSmoothValue.textContent = Number(val).toFixed(2);
-        };
-        sam3TrainElements.trendSmooth.addEventListener("input", (e) => {
-            const val = parseFloat(e.target.value);
-            if (!Number.isFinite(val)) return;
-            sam3TrainState.trendAlpha = Math.max(0.001, Math.min(0.9, val));
-            setTrendLabel(sam3TrainState.trendAlpha);
-            recomputeSam3Trend();
-            drawSam3LossChart();
-        });
-        setTrendLabel(sam3TrainState.trendAlpha || sam3TrainElements.trendSmooth.value || 0.05);
-    }
-    if (sam3TrainElements.freezeLanguage && sam3TrainElements.languageLr) {
-        sam3TrainElements.freezeLanguage.addEventListener("change", () => {
-            const frozen = sam3TrainElements.freezeLanguage.checked;
-            sam3TrainElements.languageLr.disabled = frozen;
-            if (frozen) {
-                sam3TrainElements.languageLr.value = "";
-            }
-        });
-    }
-    if (sam3TrainElements.segTrain && sam3TrainElements.segHead) {
-        sam3TrainElements.segTrain.addEventListener("change", () => {
-            if (sam3TrainElements.segTrain.checked) {
-                sam3TrainElements.segHead.checked = true;
-            }
-        });
-    }
-    if (sam3TrainElements.bboxOnly && sam3TrainElements.segHead && sam3TrainElements.segTrain) {
-        sam3TrainElements.bboxOnly.addEventListener("change", () => {
-            const bboxMode = sam3TrainElements.bboxOnly.checked;
-            if (bboxMode) {
-                sam3TrainElements.segHead.checked = false;
-                sam3TrainElements.segTrain.checked = false;
-            }
-        });
-    }
-    if (sam3TrainElements.datasetSelect) {
-        sam3TrainElements.datasetSelect.addEventListener("change", () => {
-            sam3TrainState.selectedId = sam3TrainElements.datasetSelect.value;
-            const entry = sam3TrainState.datasets.find((d) => d.id === sam3TrainState.selectedId);
-            updateSam3DatasetSummary(entry);
-            updateSam3TrainStartAvailability(entry);
-            resetSam3Eta();
-        });
-    }
-    if (sam3TrainElements.datasetRefresh) {
-        sam3TrainElements.datasetRefresh.addEventListener("click", () => {
-            loadSam3Datasets().catch((error) => {
-                console.error("Failed to refresh SAM3 datasets", error);
-            });
-        });
-    }
-    if (sam3TrainElements.randomSplit && sam3TrainElements.valPercent && sam3TrainElements.splitSeed) {
-        const syncSam3SplitControls = () => {
-            const enabled = !!sam3TrainElements.randomSplit.checked;
-            sam3TrainElements.valPercent.disabled = !enabled;
-            sam3TrainElements.splitSeed.disabled = !enabled;
-        };
-        sam3TrainElements.randomSplit.addEventListener("change", syncSam3SplitControls);
-        syncSam3SplitControls();
-    }
-    if (sam3TrainElements.cachePurge) {
-        sam3TrainElements.cachePurge.addEventListener("click", () => {
-            purgeSam3SplitCache().catch((error) => {
-                console.error("Failed to purge SAM3 split cache", error);
-            });
-        });
-    }
-    refreshSam3SplitCache().catch((error) => {
-        console.warn("Failed to refresh SAM3 split cache", error);
-    });
-    if (sam3TrainElements.capEpoch && sam3TrainElements.targetEpochSize) {
-        sam3TrainElements.capEpoch.addEventListener("change", () => {
-            sam3TrainElements.targetEpochSize.disabled = !sam3TrainElements.capEpoch.checked;
-        });
-        sam3TrainElements.targetEpochSize.disabled = !sam3TrainElements.capEpoch.checked;
-    }
-    if (sam3TrainElements.capVal && sam3TrainElements.valCapSize) {
-        sam3TrainElements.capVal.addEventListener("change", () => {
-            sam3TrainElements.valCapSize.disabled = !sam3TrainElements.capVal.checked;
-        });
-        sam3TrainElements.valCapSize.disabled = !sam3TrainElements.capVal.checked;
-    }
-    if (sam3TrainElements.numGpus) {
-        const gpuCount = sam3TrainState.gpuCount;
-        if (gpuCount) {
-            sam3TrainElements.numGpus.max = String(gpuCount);
-            sam3TrainElements.numGpus.value = String(gpuCount);
-        } else if (!sam3TrainElements.numGpus.value) {
-            sam3TrainElements.numGpus.value = "1";
-        }
-    }
-    if (sam3TrainElements.datasetConvert) {
-        sam3TrainElements.datasetConvert.addEventListener("click", () => {
-            convertSam3Dataset().catch((error) => {
-                console.error("SAM3 dataset convert action failed", error);
-            });
-        });
-    }
-    if (sam3TrainElements.startButton) {
-        sam3TrainElements.startButton.addEventListener("click", () => {
-            startSam3Training().catch((error) => {
-                console.error("SAM3 start action failed", error);
-            });
-        });
-    }
-    if (sam3TrainElements.cancelButton) {
-        sam3TrainElements.cancelButton.addEventListener("click", () => {
-            cancelSam3Training().catch((error) => {
-                console.error("SAM3 cancel action failed", error);
-            });
-        });
-    }
-    if (sam3TrainElements.activateButton) {
-        sam3TrainElements.activateButton.addEventListener("click", () => {
-            activateSam3Checkpoint().catch((error) => {
-                console.error("SAM3 checkpoint activation failed", error);
-            });
-        });
-    }
-    if (sam3StorageElements.refresh) {
-        sam3StorageElements.refresh.addEventListener("click", () => {
-            refreshRunStorage().catch((error) => {
-                console.error("SAM3 storage refresh failed", error);
-            });
-        });
-    }
-    await loadSam3Datasets();
-    await refreshSam3History();
-    await refreshRunStorage();
 }
 
 function buildQwenTrainingPayload(datasetId, datasetRunName) {
@@ -22575,7 +20948,6 @@ async function cancelRfDetrTrainingJobRequest() {
         tabElements.prepassBuilderButton = document.getElementById("tabPrepassBuilderButton");
         tabElements.trainingButton = document.getElementById("tabTrainingButton");
         tabElements.qwenTrainButton = document.getElementById("tabQwenTrainButton");
-        tabElements.sam3TrainButton = document.getElementById("tabSam3TrainButton");
         tabElements.yoloTrainButton = document.getElementById("tabYoloTrainButton");
         tabElements.rfdetrTrainButton = document.getElementById("tabRfDetrTrainButton");
         tabElements.agentMiningButton = document.getElementById("tabAgentMiningButton");
@@ -22594,7 +20966,6 @@ async function cancelRfDetrTrainingJobRequest() {
         tabElements.prepassBuilderPanel = document.getElementById("tabPrepassBuilder");
         tabElements.trainingPanel = document.getElementById("tabTraining");
         tabElements.qwenTrainPanel = document.getElementById("tabQwenTrain");
-        tabElements.sam3TrainPanel = document.getElementById("tabSam3Train");
         tabElements.yoloTrainPanel = document.getElementById("tabYoloTrain");
         tabElements.rfdetrTrainPanel = document.getElementById("tabRfDetrTrain");
         tabElements.agentMiningPanel = document.getElementById("tabAgentMining");
@@ -22660,9 +21031,6 @@ async function cancelRfDetrTrainingJobRequest() {
         if (tabElements.qwenTrainButton) {
             tabElements.qwenTrainButton.addEventListener("click", () => setActiveTab(TAB_QWEN_TRAIN));
         }
-        if (tabElements.sam3TrainButton) {
-            tabElements.sam3TrainButton.addEventListener("click", () => setActiveTab(TAB_SAM3_TRAIN));
-        }
         if (tabElements.yoloTrainButton) {
             tabElements.yoloTrainButton.addEventListener("click", () => setActiveTab(TAB_YOLO_TRAIN));
         }
@@ -22727,9 +21095,6 @@ async function cancelRfDetrTrainingJobRequest() {
         if (tabElements.qwenTrainButton) {
             tabElements.qwenTrainButton.classList.toggle("active", tabName === TAB_QWEN_TRAIN);
         }
-        if (tabElements.sam3TrainButton) {
-            tabElements.sam3TrainButton.classList.toggle("active", tabName === TAB_SAM3_TRAIN);
-        }
         if (tabElements.yoloTrainButton) {
             tabElements.yoloTrainButton.classList.toggle("active", tabName === TAB_YOLO_TRAIN);
         }
@@ -22780,9 +21145,6 @@ async function cancelRfDetrTrainingJobRequest() {
         }
         if (tabElements.qwenTrainPanel) {
             tabElements.qwenTrainPanel.classList.toggle("active", tabName === TAB_QWEN_TRAIN);
-        }
-        if (tabElements.sam3TrainPanel) {
-            tabElements.sam3TrainPanel.classList.toggle("active", tabName === TAB_SAM3_TRAIN);
         }
         if (tabElements.yoloTrainPanel) {
             tabElements.yoloTrainPanel.classList.toggle("active", tabName === TAB_YOLO_TRAIN);
@@ -22857,9 +21219,6 @@ async function cancelRfDetrTrainingJobRequest() {
             if (qwenTrainState.activeJobId) {
                 pollQwenTrainingJob(qwenTrainState.activeJobId, { force: true }).catch((error) => console.error("Qwen job poll failed", error));
             }
-        }
-        if (tabName === TAB_SAM3_TRAIN && previous !== TAB_SAM3_TRAIN) {
-            initSam3TrainUi().catch((err) => console.error("SAM3 UI init failed", err));
         }
         if (tabName === TAB_YOLO_TRAIN && previous !== TAB_YOLO_TRAIN) {
             initYoloTrainingTab();
@@ -25852,10 +24211,6 @@ async function cancelRfDetrTrainingJobRequest() {
         });
         addTest("SAM3 prompt helper presets", async () => {
             const resp = await fetch(`${API_ROOT}/sam3/prompt_helper/presets`);
-            if (!resp.ok) throw new Error(await resp.text());
-        });
-        addTest("SAM3 train jobs", async () => {
-            const resp = await fetch(`${API_ROOT}/sam3/train/jobs`);
             if (!resp.ok) throw new Error(await resp.text());
         });
         addTest("CLIP backbones list", async () => {

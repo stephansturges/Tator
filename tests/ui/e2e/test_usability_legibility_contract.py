@@ -21,7 +21,6 @@ def test_visible_tab_panels_do_not_overflow_horizontally(playwright_page):
         ("#tabPrepassBuilderButton", "#tabPrepassBuilder", "#qwenAgentRecipeSave"),
         ("#tabTrainingButton", "#tabTraining", "#startTrainingBtn"),
         ("#tabQwenTrainButton", "#tabQwenTrain", "#qwenTrainStartBtn"),
-        ("#tabSam3TrainButton", "#tabSam3Train", "#sam3StartBtn"),
         ("#tabYoloTrainButton", "#tabYoloTrain", "#yoloTrainStartBtn"),
         ("#tabRfDetrTrainButton", "#tabRfDetrTrain", "#rfdetrTrainStartBtn"),
         ("#tabAgentMiningButton", "#tabAgentMining", "#agentRunBtn"),

@@ -30,13 +30,6 @@
       ]
     },
     {
-      "id": "tabSam3TrainButton",
-      "tab": "sam3-train",
-      "claimed_by": [
-        "NAV_ALL_TABS_RENDER"
-      ]
-    },
-    {
       "id": "tabYoloTrainButton",
       "tab": "yolo-train",
       "claimed_by": [
@@ -293,13 +286,6 @@
     {
       "id": "qwenTrainStartBtn",
       "tab": "qwen-train",
-      "claimed_by": [
-        "NAV_ALL_TABS_RENDER"
-      ]
-    },
-    {
-      "id": "sam3StartBtn",
-      "tab": "sam3-train",
       "claimed_by": [
         "NAV_ALL_TABS_RENDER"
       ]

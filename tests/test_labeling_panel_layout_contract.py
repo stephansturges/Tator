@@ -4357,8 +4357,6 @@ def test_runtime_control_tooltips_cover_core_workflows():
         "trainDatasetRefresh",
         "startTrainingBtn",
         "qwenTrainStartBtn",
-        "sam3StartBtn",
-        "sam3TrendSmooth",
         "yoloTrainStartBtn",
         "rfdetrTrainStartBtn",
         "detectorYoloRunActivate",

@@ -6055,35 +6055,6 @@ details.training-card > summary::marker {
     margin: 14px 0;
 }
 
-.metrics-table {
-    width: 100%;
-    border-collapse: collapse;
-    margin-top: 8px;
-    font-size: 13px;
-    color: var(--t-hi);
-}
-
-.metrics-table th,
-.metrics-table td {
-    border: 1px solid var(--t-line);
-    padding: 6px 8px;
-    text-align: center;
-}
-
-.metrics-table th {
-    background: var(--t-bg1);
-    font-weight: 700;
-}
-
-.metrics-table tr:nth-child(even) {
-    background: var(--t-bg1);
-}
-
-.metrics-table tr.highlight {
-    background: #ecfeff;
-    font-weight: 600;
-}
-
 .metric-table {
     width: 100%;
     border-collapse: collapse;
@@ -6770,23 +6741,6 @@ html.theme-pipboy .class-split-refinement-quality-banner__technical > summary {
     background: linear-gradient(180deg, var(--t-bg1) 0%, var(--t-info-bg) 100%);
 }
 
-.training-chart-legend {
-    display: flex;
-    gap: 12px;
-    flex-wrap: wrap;
-    font-size: 12px;
-    color: #475569;
-    margin-top: 4px;
-}
-
-.legend-item.legend-blue {
-    color: #2563eb;
-}
-
-.legend-item.legend-orange {
-    color: #f97316;
-}
-
 .training-actions {
     display: flex;
     justify-content: flex-start;
@@ -7400,7 +7354,7 @@ html.theme-pipboy .class-split-refinement-quality-banner__technical > summary {
     flex: 1;
 }
 
-/* SAM3 training */
+/* Dataset pickers and saved runs */
 .sam3-dataset-row {
     display: flex;
     gap: 10px;
@@ -7416,60 +7370,6 @@ html.theme-pipboy .class-split-refinement-quality-banner__technical > summary {
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-}
-
-.storage-list {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    margin-top: 8px;
-}
-
-.storage-item {
-    border: 1px solid var(--t-line);
-    border-radius: 2px;
-    padding: 10px;
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 12px;
-}
-
-.storage-main {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-}
-
-.storage-meta {
-    font-size: 12px;
-    color: var(--t-muted);
-}
-
-.storage-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: center;
-}
-
-.storage-badge {
-    display: inline-block;
-    background: var(--t-bg3);
-    color: var(--t-hi);
-    padding: 2px 6px;
-    border-radius: 2px;
-    font-size: 12px;
-}
-
-.storage-badge.warn {
-    background: var(--t-warn-bg);
-    color: var(--t-amber);
-}
-
-.storage-badge.success {
-    background: var(--t-ok-bg);
-    color: var(--t-ok);
 }
 
 html.theme-dark {
@@ -7609,8 +7509,7 @@ html.theme-dark .training-convergence,
 html.theme-dark .per-class-metrics,
 html.theme-dark .metric-chart,
 html.theme-dark .metric-glossary,
-html.theme-dark .active-controls,
-html.theme-dark .storage-item {
+html.theme-dark .active-controls {
     background: var(--t-bg2);
     border-color: var(--t-line);
     box-shadow: 0 10px 22px rgba(0, 0, 0, 0.18);
@@ -8393,7 +8292,6 @@ html.theme-dark .training-advanced-grid label,
 html.theme-dark .training-grid label,
 html.theme-dark .training-epoch-detail,
 html.theme-dark .chart-smoothing,
-html.theme-dark .training-chart-legend,
 html.theme-dark .qwen-sample-status,
 html.theme-dark .qwen-sample-details label,
 html.theme-dark .qwen-sample-meta,
@@ -8402,8 +8300,7 @@ html.theme-dark .training-convergence-note,
 html.theme-dark .metric-support,
 html.theme-dark .metric-chart-class,
 html.theme-dark .metric-chart-legend,
-html.theme-dark .active-help,
-html.theme-dark .storage-meta {
+html.theme-dark .active-help {
     color: #aeb8b2;
 }
 
@@ -8426,15 +8323,12 @@ html.theme-dark .ui-tooltip[data-placement="top"]::before {
     border-top-color: #0f172a;
 }
 
-html.theme-dark .metrics-table,
 html.theme-dark .metric-table,
 html.theme-dark .training-table,
 html.theme-dark .training-convergence table {
     color: var(--t-text);
 }
 
-html.theme-dark .metrics-table th,
-html.theme-dark .metrics-table td,
 html.theme-dark .metric-table th,
 html.theme-dark .metric-table td,
 html.theme-dark .training-table th,
@@ -8444,8 +8338,6 @@ html.theme-dark .training-convergence td {
     border-color: var(--t-line);
 }
 
-html.theme-dark .metrics-table th,
-html.theme-dark .metrics-table tr:nth-child(even),
 html.theme-dark .metric-table th,
 html.theme-dark .metric-table tr:nth-child(even),
 html.theme-dark .training-table th,
@@ -8454,7 +8346,6 @@ html.theme-dark .training-convergence th {
     background: var(--t-bg2);
 }
 
-html.theme-dark .metrics-table tr.highlight,
 html.theme-dark .metric-table__highlight {
     background: var(--t-info-bg);
 }
@@ -8515,20 +8406,9 @@ html.theme-dark #applyActiveModelBtn:disabled {
 }
 
 html.theme-dark .badge,
-html.theme-dark .storage-badge,
 html.theme-dark .metric-tag {
     background: var(--t-bg3);
     color: var(--t-text);
-}
-
-html.theme-dark .storage-badge.warn {
-    background: var(--t-bg3);
-    color: var(--t-amber);
-}
-
-html.theme-dark .storage-badge.success {
-    background: var(--t-bg3);
-    color: var(--t-ok);
 }
 
 html.theme-dark .settings-status.info,
@@ -8843,8 +8723,7 @@ html.theme-pipboy .per-class-metrics,
 html.theme-pipboy .metric-chart,
 html.theme-pipboy .metric-glossary,
 html.theme-pipboy .active-controls,
-html.theme-pipboy .shortcut-settings-panel,
-html.theme-pipboy .storage-item {
+html.theme-pipboy .shortcut-settings-panel {
     background: var(--pip-surface-bg);
     border-color: var(--pip-border);
     box-shadow: inset 0 0 18px color-mix(in srgb, var(--pip-green) 9%, transparent), 0 0 18px color-mix(in srgb, var(--pip-green) 8%, transparent);
@@ -8926,7 +8805,6 @@ html.theme-pipboy .shortcut-key {
 }
 
 html.theme-pipboy .qwen-model-card.active,
-html.theme-pipboy .metrics-table tr.highlight,
 html.theme-pipboy .metric-table__highlight {
     background: color-mix(in srgb, var(--pip-green) 14%, transparent);
     border-color: var(--pip-border-strong);
@@ -9427,7 +9305,6 @@ html.theme-pipboy .shortcut-settings-row__label span,
 html.theme-pipboy .shortcut-key--empty,
 html.theme-pipboy .training-epoch-detail,
 html.theme-pipboy .chart-smoothing,
-html.theme-pipboy .training-chart-legend,
 html.theme-pipboy .qwen-sample-status,
 html.theme-pipboy .qwen-sample-details label,
 html.theme-pipboy .qwen-sample-meta,
@@ -9436,8 +9313,7 @@ html.theme-pipboy .training-convergence-note,
 html.theme-pipboy .metric-support,
 html.theme-pipboy .metric-chart-class,
 html.theme-pipboy .metric-chart-legend,
-html.theme-pipboy .active-help,
-html.theme-pipboy .storage-meta {
+html.theme-pipboy .active-help {
     color: color-mix(in srgb, var(--pip-green) 76%, transparent);
 }
 
@@ -9456,15 +9332,12 @@ html.theme-pipboy .ui-tooltip[data-placement="top"]::before {
     border-top-color: color-mix(in srgb, var(--pip-green) 48%, transparent);
 }
 
-html.theme-pipboy .metrics-table,
 html.theme-pipboy .metric-table,
 html.theme-pipboy .training-table,
 html.theme-pipboy .training-convergence table {
     color: var(--pip-green);
 }
 
-html.theme-pipboy .metrics-table th,
-html.theme-pipboy .metrics-table td,
 html.theme-pipboy .metric-table th,
 html.theme-pipboy .metric-table td,
 html.theme-pipboy .training-table th,
@@ -9474,8 +9347,6 @@ html.theme-pipboy .training-convergence td {
     border-color: color-mix(in srgb, var(--pip-green) 32%, transparent);
 }
 
-html.theme-pipboy .metrics-table th,
-html.theme-pipboy .metrics-table tr:nth-child(even),
 html.theme-pipboy .metric-table th,
 html.theme-pipboy .metric-table tr:nth-child(even),
 html.theme-pipboy .training-table th,
@@ -9526,14 +9397,12 @@ html.theme-pipboy #applyActiveModelBtn:disabled {
 }
 
 html.theme-pipboy .badge,
-html.theme-pipboy .storage-badge,
 html.theme-pipboy .metric-tag {
     background: color-mix(in srgb, var(--pip-green) 14%, transparent);
     border: 1px solid color-mix(in srgb, var(--pip-green) 24%, transparent);
     color: var(--pip-green-strong);
 }
 
-html.theme-pipboy .storage-badge.warn,
 html.theme-pipboy .settings-status.info,
 html.theme-pipboy .training-message.warn,
 html.theme-pipboy .active-message.warn,
@@ -9567,8 +9436,7 @@ html.theme-pipboy .training-message.success,
 html.theme-pipboy .active-message.success,
 html.theme-pipboy .sam-status.success,
 html.theme-pipboy .sam3-text-status.success,
-html.theme-pipboy .qwen-status-label--ready,
-html.theme-pipboy .storage-badge.success {
+html.theme-pipboy .qwen-status-label--ready {
     color: var(--pip-green-strong);
 }
 

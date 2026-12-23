@@ -65,7 +65,6 @@
             <button class="tab-button" data-tab="prepass-builder" data-testid="tab.prepass_builder.open" id="tabPrepassBuilderButton" type="button" title="Build and test reusable Detection Recipes for detector, SAM3, classifier, and calibration workflows.">Detection Recipes</button>
             <button class="tab-button" data-tab="training" data-testid="tab.training.open" id="tabTrainingButton" type="button" title="Train and manage local class prediction heads from labeled datasets.">Train Class Predictor</button>
             <button class="tab-button" data-tab="qwen-train" data-testid="tab.qwen_train.open" id="tabQwenTrainButton" type="button" title="Prepare and run Qwen fine-tuning jobs from annotated image datasets.">Train Qwen 3</button>
-            <button class="tab-button" data-tab="sam3-train" data-testid="tab.sam3_train.open" id="tabSam3TrainButton" type="button" title="Prepare SAM3 training datasets and launch SAM3 training workflows.">Train SAM3</button>
             <button class="tab-button" data-tab="yolo-train" data-testid="tab.yolo_train.open" id="tabYoloTrainButton" type="button" title="Configure and launch YOLO detector training from managed datasets.">Train YOLO</button>
             <button class="tab-button" data-tab="rfdetr-train" data-testid="tab.rfdetr_train.open" id="tabRfDetrTrainButton" type="button" title="Configure and launch RF-DETR detector training from managed datasets.">Train RF-DETR</button>
             <button class="tab-button" data-tab="agent-mining" data-testid="tab.agent_mining.open" id="tabAgentMiningButton" type="button" title="Mine candidate SAM3 and Detection Recipe workflows from images and evaluate their detector behavior.">SAM3 Recipe Mining</button>
@@ -3230,254 +3229,6 @@
                     </section>
                 </div>
             </div>
-            <div class="tab-panel" id="tabSam3Train" data-tab-panel="sam3-train">
-                <div class="training-wrapper two-col">
-                    <section class="training-form-section">
-                        <h2>Train SAM3 (text-promptable by default)</h2>
-                        <p class="training-help">Pick a dataset from Dataset Manager. This fine-tunes the full SAM3 model (vision, transformer and, unless frozen, language parts, each with its own learning rate), not LoRA adapters. By default we keep the SAM3 segmentation head so the resulting checkpoint works with text prompting; masks are only required if you opt in below.</p>
-                        <div class="training-field">
-                            <label>Dataset</label>
-                            <div class="sam3-dataset-row">
-                                <select id="sam3DatasetSelect"></select>
-                                <button type="button" class="training-button" id="sam3DatasetRefresh">Refresh</button>
-                                <button type="button" class="training-button" id="sam3DatasetConvert">Convert</button>
-                            </div>
-                            <div class="training-help" id="sam3DatasetSummary">We’ll auto-convert to COCO when needed.</div>
-                            <div class="training-help" id="sam3DatasetWarning" style="color:#b45309; margin-top:4px; display:none;">
-                                Select a dataset to enable SAM3 training.
-                            </div>
-                        </div>
-                        <div class="training-grid">
-                            <div class="checkbox-row">
-                                <label><input type="checkbox" id="sam3RandomSplit" checked /> Random split (ignore existing train/val)</label>
-                            </div>
-                            <div>
-                                <label for="sam3ValPercent">Val %</label>
-                                <input type="number" id="sam3ValPercent" min="1" max="90" value="20" />
-                            </div>
-                            <div>
-                                <label for="sam3SplitSeed">Split seed</label>
-                                <input type="number" id="sam3SplitSeed" value="42" />
-                            </div>
-                        </div>
-                        <div class="training-help">With random split on, train and validation images are pooled and re-split for this job using the validation percent (capped at 90) and this seed. With it off, the dataset's own split is kept; if it has no validation images, about a tenth are held out for this run only, whole capture groups at a time. The dataset is never changed.</div>
-                        <div class="training-grid">
-                            <div class="training-help" id="sam3CacheInfo">Split cache: …</div>
-                            <div>
-                                <button type="button" id="sam3CachePurge" class="secondary">Purge split cache</button>
-                            </div>
-                        </div>
-                        <div class="training-field">
-                            <label for="sam3RunName">Run name / log dir</label>
-                            <input type="text" id="sam3RunName" placeholder="Optional; defaults to sam3_run_&lt;job id&gt;" />
-                            <div class="training-help">Logs + checkpoints land in <code>uploads/sam3_runs/&lt;run_name&gt;</code>.</div>
-                        </div>
-                        <div class="training-grid">
-                            <div>
-                                <label for="sam3TrainBatch">Train batch size</label>
-                                <input type="number" id="sam3TrainBatch" min="1" value="1" />
-                            </div>
-                            <div>
-                                <label for="sam3ValBatch">Val batch size</label>
-                                <input type="number" id="sam3ValBatch" min="1" value="1" />
-                            </div>
-                            <div>
-                                <label for="sam3TrainWorkers">Train workers</label>
-                                <input type="number" id="sam3TrainWorkers" min="0" value="4" />
-                            </div>
-                            <div>
-                                <label for="sam3ValWorkers">Val workers</label>
-                                <input type="number" id="sam3ValWorkers" min="0" value="2" />
-                            </div>
-                            <div>
-                                <label for="sam3Epochs">Max epochs</label>
-                                <input type="number" id="sam3Epochs" min="1" value="20" />
-                            </div>
-                            <div>
-                                <label for="sam3Resolution">Resolution</label>
-                                <input type="number" id="sam3Resolution" min="256" value="1008" step="16" />
-                            </div>
-                            <div>
-                                <label for="sam3LrScale">LR scale</label>
-                                <input type="number" id="sam3LrScale" step="0.01" value="0.1" />
-                            </div>
-                            <div>
-                                <label for="sam3GradAccum">Grad accumulation</label>
-                                <input type="number" id="sam3GradAccum" min="1" value="1" />
-                            </div>
-                            <div>
-                                <label for="sam3NumGpus">Num GPUs</label>
-                                <input type="number" id="sam3NumGpus" min="1" value="1" />
-                                <div class="training-help">Defaults to 1. Matches detected GPU count when available.</div>
-                            </div>
-                            <div>
-                                <label for="sam3ValFreq">Val every N epochs</label>
-                                <input type="number" id="sam3ValFreq" min="1" value="10" />
-                            </div>
-                            <div>
-                                <label for="sam3ValScoreThresh">Val score threshold</label>
-                                <input type="number" id="sam3ValScoreThresh" step="0.01" min="0" max="1" value="0.2" title="Drop detections below this score before COCO eval." />
-                            </div>
-                            <div>
-                                <label for="sam3ValMaxDets">Val max detections per image</label>
-                                <input type="number" id="sam3ValMaxDets" min="1" value="1000" title="Keep only the top N detections per image before COCO eval." />
-                            </div>
-                            <div class="checkbox-row">
-                                <label><input type="checkbox" id="sam3CapEpoch" checked /> Cap epoch size</label>
-                                <label for="sam3TargetEpochSize">Batches per epoch</label>
-                                <input type="number" id="sam3TargetEpochSize" min="1" value="1500" title="Number of batches to treat as one epoch. When capped, epochs stop after this many batches even if the dataset is larger." />
-                            </div>
-                            <div class="checkbox-row">
-                                <label><input type="checkbox" id="sam3CapVal" /> Cap validation size</label>
-                                <label for="sam3ValCapSize">Val images</label>
-                                <input type="number" id="sam3ValCapSize" min="1" value="200" disabled title="Optional cap on number of validation images for quick smoke tests." />
-                            </div>
-                            <div>
-                                <label for="sam3BalanceStrategy" title="Choose how to rebalance rare classes.">
-                                    Balance strategy
-                                </label>
-                                <select id="sam3BalanceStrategy">
-                                    <option value="none" selected>None (uniform sampling)</option>
-                                    <option value="inv_sqrt">Mild: 1/sqrt(freq)</option>
-                                    <option value="clipped_inv">Clipped inverse-freq</option>
-                                    <option value="effective_num">Effective number of samples</option>
-                                    <option value="focal">Focal sampling</option>
-                                </select>
-                                <div id="sam3BalanceDescription" class="training-help"></div>
-                            </div>
-                            <div class="balance-param-row sam3-balance-param" data-param="power">
-                                <label for="sam3BalancePower" title="Exponent for inverse-frequency weighting (1/freq^power). Lower = milder.">
-                                    Inverse power
-                                </label>
-                                <input type="number" id="sam3BalancePower" step="0.1" min="0" value="0.5" />
-                            </div>
-                            <div class="balance-param-row sam3-balance-param" data-param="clip">
-                                <label for="sam3BalanceClip" title="Clamp the ratio between highest and lowest weights. e.g., 10 means rare classes get at most 10x the weight of common classes.">
-                                    Clip ratio (max/min)
-                                </label>
-                                <input type="number" id="sam3BalanceClip" step="1" min="1" value="10" />
-                            </div>
-                            <div class="balance-param-row sam3-balance-param" data-param="beta">
-                                <label for="sam3BalanceBeta" title="Beta for effective number of samples weighting. Higher (0.99-0.999) = stronger emphasis on rare classes.">
-                                    Beta (effective num)
-                                </label>
-                                <input type="number" id="sam3BalanceBeta" step="0.001" min="0" max="0.9999" value="0.99" />
-                            </div>
-                            <div class="balance-param-row sam3-balance-param" data-param="gamma">
-                                <label for="sam3BalanceGamma" title="Gamma for focal-style sampling. Higher = more boost to rare/low-freq classes.">
-                                    Gamma (focal)
-                                </label>
-                                <input type="number" id="sam3BalanceGamma" step="0.1" min="0" value="0.5" />
-                            </div>
-                            <div>
-                                <label for="sam3Warmup">Warmup steps</label>
-                                <input type="number" id="sam3Warmup" min="0" value="20" title="Warmup steps: start the LR near zero and ramp up over this many steps. Higher = gentler/safer start, lower = hotter start. 0 disables warmup." />
-                            </div>
-                            <div>
-                                <label for="sam3Timescale">Scheduler timescale</label>
-                                <input type="number" id="sam3Timescale" min="1" value="20" title="Scheduler timescale: stretches the LR schedule. Higher = slower decay, steadier training. Lower = faster decay, spikier early changes." />
-                            </div>
-                        </div>
-                        <div class="training-toggle-row">
-                            <label title="For debugging only: prints a log line every minibatch (instead of every Nth). Creates very large logs."><input type="checkbox" id="sam3LogAll" /> Log every minibatch (very verbose)</label>
-                        </div>
-                        <div class="training-toggle-row">
-                            <label title="Stops updating the language/text encoder to preserve base vocabulary. Overrides the language LR override below."><input type="checkbox" id="sam3FreezeLanguage" /> Freeze language backbone (preserve base text prompts)</label>
-                        </div>
-                        <div class="training-field">
-                            <label for="sam3LanguageLr">Language backbone LR override</label>
-                            <input type="number" id="sam3LanguageLr" step="0.000001" min="0" placeholder="≈5e-5 × LR scale (default)" />
-                            <div class="training-help">Optional: set a specific LR for the text encoder. Set to 0 (or check “Freeze language”) to keep base vocabulary; leave blank to use the config default.</div>
-                        </div>
-                        <div class="training-field">
-                            <label for="sam3PromptVariants">Prompt variants per class (text grounding)</label>
-                            <textarea id="sam3PromptVariants" rows="3" placeholder="class_one: variant a, variant b&#10;hard_hat: helmet, safety helmet"></textarea>
-                            <div class="training-help">One class per line: <code>class_name: alt1, alt2</code>. We swap the class name for one of these phrases during training; leave blank to use the class names as-is.</div>
-                            <div class="training-toggle-row">
-                                <label title="When on, pick a random variant per datapoint during training; when off, always use the first variant. Validation always uses the first variant."><input type="checkbox" id="sam3PromptRandomize" checked /> Randomize variants per datapoint</label>
-                            </div>
-                        </div>
-                        <div class="training-toggle-row">
-                            <label title="Keep the SAM3 segmentation head loaded so text prompting works. Uses the base head weights if you don’t train masks."><input type="checkbox" id="sam3SegHead" checked /> Keep segmentation head for text prompts</label>
-                        </div>
-                        <div class="training-toggle-row">
-                            <label title="Only turn this on if your dataset includes segmentation masks. It will feed masks into training and update the segmentation head; leave off for bbox-only datasets (head stays frozen for prompting)."><input type="checkbox" id="sam3SegTrain" /> Train segmentation head with masks (requires masks)</label>
-                            <div class="training-help">Default OFF for bbox-only runs. Turn ON only when you have mask annotations and want the segmentation head to learn them; otherwise the head stays frozen but still serves text prompts.</div>
-                        </div>
-                        <div class="training-toggle-row">
-                            <label title="Disables the segmentation head entirely. Smaller checkpoints, faster training, BUT no text prompting and only bbox refinement works."><input type="checkbox" id="sam3BBoxOnly" /> Bbox-refiner only mode (no text prompts, no masks)</label>
-                            <div class="training-help">Use only if you explicitly want a bbox-only refiner. Default OFF so text prompting remains available.</div>
-                        </div>
-                        <button type="button" id="sam3StartBtn" class="training-button">Start SAM3 Training</button>
-                            <div class="training-note">
-                                <strong>Tuning tips:</strong><br />
-                                • Lower LR scale (e.g., 0.05 or 0.02) to reduce early loss spikes.<br />
-                                • Meta’s default LR scale is 0.1; that makes transformer LR 8e-5, vision 2.5e-5, language 5e-6. Halving/dropping LR scale makes starts gentler.<br />
-                                • Warmup steps: start near-zero LR and ramp up over these steps; higher is gentler/safer, lower is hotter/risks spikes (try 20–100).<br />
-                                • Timescale: stretches the LR schedule; higher keeps LR steady longer, lower decays faster (try 20–40 for short runs).<br />
-                                • To simulate larger batches without extra VRAM, keep batch size at 1 and raise grad accumulation (e.g., 2–4).<br />
-                                • Typical recipe: resolution 1008, LR scale 0.05, grad accumulation 2, batch sizes 1/1, epochs 20.
-                            </div>
-                        <div class="training-note">
-                            <strong>Text prompt alignment (read this):</strong><br />
-                            • SAM3 class scores come from text embeddings. If you leave variants blank, we use your raw class names as prompts.<br />
-                            • Dataset-specific class names with underscores or abbreviations often don’t match the base model. Add synonyms per class or unfreeze the language backbone (set a small LR, or uncheck “Freeze language”).<br />
-                            • Freezing the language encoder is only sensible if you stick to the base vocabulary and just fine-tune boxes/masks.<br />
-                            • COCO eval is class-ID based; bad prompt alignment ⇒ wrong class IDs ⇒ low AP even if boxes look reasonable.
-                        </div>
-                        <div class="training-message" id="sam3Message" role="status"></div>
-                    </section>
-                    <section class="training-status-section">
-                        <h2>Training Status</h2>
-                        <div class="training-progress">
-                            <div class="training-progress-fill" id="sam3ProgressFill"></div>
-                        </div>
-                        <div class="training-status-text" id="sam3StatusText">Idle</div>
-                        <div class="training-help" id="sam3EtaText">ETA: estimating…</div>
-                        <div class="training-actions">
-                            <button type="button" class="training-button training-button-danger" id="sam3CancelBtn" disabled>Cancel Job</button>
-                        </div>
-                        <div class="training-summary" id="sam3Summary"></div>
-                        <div class="training-summary" id="sam3BalanceSummary"></div>
-                        <div class="training-actions">
-                            <button type="button" class="training-button" id="sam3ActivateBtn" disabled>Activate checkpoint</button>
-                        </div>
-                        <div class="training-chart">
-                            <h3>Loss</h3>
-                            <canvas id="sam3LossChart" height="120"></canvas>
-                            <div class="training-chart-legend">
-                                <span class="legend-item legend-blue">Blue: rolling average loss (last ~10 batches; computed every batch even if not all are logged).</span>
-                                <span class="legend-item legend-orange">Orange: logged batch loss (printed every Nth minibatch; some batches are skipped in logs).</span>
-                                <span class="legend-item">Log lines show <code>batch=</code> and <code>avg10=</code> (last ~10 minibatches).</span>
-                                <div class="training-help">
-                                    Smoothed trend (EMA): <input type="range" id="sam3TrendSmooth" min="0.01" max="0.5" step="0.01" value="0.05" />
-                                    <span id="sam3TrendSmoothValue">0.05</span> (lower = smoother)
-                                </div>
-                            </div>
-                        </div>
-                        <div class="training-chart">
-                            <h3>Validation (COCO bbox)</h3>
-                            <div id="sam3ValMetrics" class="training-help">No validation metrics yet.</div>
-                        </div>
-                        <div class="training-logs">
-                            <h3>Logs</h3>
-                            <pre id="sam3Log"></pre>
-                        </div>
-                        <div class="training-history">
-                            <h3>Recent SAM3 Jobs</h3>
-                            <div id="sam3TrainingHistory"></div>
-                        </div>
-                        <div class="training-history">
-                            <div class="storage-header">
-                                <h3>Run storage (logs &amp; checkpoints)</h3>
-                                <button type="button" class="training-button" id="sam3StorageRefresh">Refresh</button>
-                            </div>
-                            <div class="training-help">Lists folders under <code>uploads/sam3_runs/</code>; delete logs/dumps/checkpoints you no longer need.</div>
-                            <div id="sam3StorageList" class="storage-list"></div>
-                        </div>
-                    </section>
-                </div>
-            </div>
             <div class="tab-panel" id="tabYoloTrain" data-tab-panel="yolo-train">
                 <div class="training-wrapper two-col">
                     <section class="training-form-section">
@@ -4611,9 +4362,6 @@
                     <section class="training-status-section">
                         <h2>Prompts &amp; Results</h2>
                         <div class="training-help" id="promptHelperStatus">Idle</div>
-                        <div class="training-actions">
-                            <button type="button" class="training-button" id="promptHelperApplyBtn" disabled>Apply top prompts to SAM3 training</button>
-                        </div>
                         <div class="training-subsection">
                             <h4>Prompts to evaluate</h4>
                             <div id="promptHelperPrompts"></div>
@@ -4651,7 +4399,7 @@
                         <div class="training-card">
                             <div class="training-card__header">
                                 <div class="training-card__title">Dataset Management</div>
-                                <div class="training-help">Upload YOLO/YOLO-seg datasets once and reuse them across CLIP, Qwen, and SAM3 training.</div>
+                                <div class="training-help">Upload YOLO/YOLO-seg datasets once and reuse them for class predictor, YOLO, RF-DETR and Qwen training.</div>
                             </div>
 	                        <div class="training-card__body dataset-manager">
 	                                <div class="training-subsection">

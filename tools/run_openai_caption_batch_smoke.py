@@ -137,7 +137,8 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     if not path.exists():
         return rows
-    for line in path.read_text(encoding="utf-8").splitlines():
+    # Not splitlines(): it also cuts at U+2028/U+2029/U+0085 inside JSON strings.
+    for line in path.read_text(encoding="utf-8").split("\n"):
         if not line.strip():
             continue
         data = json.loads(line)

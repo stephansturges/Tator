@@ -24580,7 +24580,9 @@ def _load_dataset_caption_records(entry: Dict[str, Any]) -> List[Dict[str, Any]]
     if raw is None:
         return []
     records: List[Dict[str, Any]] = []
-    for line in raw.splitlines():
+    # Not splitlines(): it also cuts at U+2028/U+2029/U+0085, which json.dumps
+    # leaves raw inside strings, and a cut record is lost on the next save.
+    for line in raw.split("\n"):
         line = line.strip()
         if not line:
             continue
@@ -25453,7 +25455,9 @@ def _load_dataset_caption_instruction_records(entry: Dict[str, Any]) -> List[Dic
     if raw is None:
         return []
     records: List[Dict[str, Any]] = []
-    for line in raw.splitlines():
+    # Not splitlines(): it also cuts at U+2028/U+2029/U+0085, which json.dumps
+    # leaves raw inside strings, and a cut record is lost on the next save.
+    for line in raw.split("\n"):
         line = line.strip()
         if not line:
             continue
@@ -29197,7 +29201,7 @@ def _caption_instruction_validate_bundle_manifest(zip_path: Path) -> None:
 
             def _read_jsonl_rows(path: str) -> List[Mapping[str, Any]]:
                 rows: List[Mapping[str, Any]] = []
-                for row_number, line in enumerate(member_bytes[path].decode("utf-8").splitlines(), start=1):
+                for row_number, line in enumerate(member_bytes[path].decode("utf-8").split("\n"), start=1):
                     if not line.strip():
                         continue
                     row = json.loads(line)
@@ -33623,7 +33627,7 @@ def _openai_caption_batch_read_jsonl(path: Path) -> List[Dict[str, Any]]:
         return []
     rows: List[Dict[str, Any]] = []
     try:
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in path.read_text(encoding="utf-8").split("\n"):
             if not line.strip():
                 continue
             try:

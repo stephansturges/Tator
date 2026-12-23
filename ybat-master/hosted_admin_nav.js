@@ -95,6 +95,11 @@
             const jobs = button(nav, "Server jobs", () => open("jobs")); jobs.id = "hostedServerJobs";
             button(nav, "Tools & models", () => open("models"));
             button(nav, "Analysis presets", () => open("profiles"));
+            if (!canvas && window.TatorRelease) {
+                const version = document.createElement("span"); version.id = "hostedVersion"; version.textContent = window.TatorRelease.label;
+                if (window.TatorRelease.build) version.title = `Commit ${window.TatorRelease.build}`;
+                nav.append(version);
+            }
             const anchor = canvas ? document.querySelector(".tab-bar") : document.querySelector(".hosted-header");
             anchor?.insertAdjacentElement("afterend", nav);
         }

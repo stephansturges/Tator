@@ -50,10 +50,12 @@ from services.hosted.media import HostedMedia, inspect_media
 from services.hosted.migration import import_reports, warm_import_reports
 from services.hosted.thumbnails import DEFAULT_THUMBNAIL_SIZE, THUMBNAIL_SIZES, Thumbnails
 from services.hosted.static_assets import PublicStaticAssets
+from services.hosted.release import read_release, stamp_page
 
 WEB_ROOT = Path(__file__).resolve().parent / "ybat-master"
 server_log = logging.getLogger("tator.hosted")
 COOKIE = "tator_session"
+RELEASE = read_release()
 
 
 def public_identity(identity: Actor) -> dict:
@@ -441,6 +443,7 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
             workers = runtime.snapshot() if runtime is not None else {"phase": "not started"}
             gpu = gpu_health.headroom(owner["pid"] for owner in workers.get("owners", ()) if owner.get("pid"))
             body["checks"] = health_checks(disk, gpu, workers)
+            body["release"] = RELEASE
         if identity is not None and identity.role == "admin":
             wal = Path(str(store.path) + "-wal")
             body["database"] = {"state": database, "size_bytes": store.path.stat().st_size,
@@ -872,7 +875,7 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
 
     @app.get("/", response_class=HTMLResponse)
     def index():
-        return (WEB_ROOT / "hosted.html").read_text()
+        return stamp_page((WEB_ROOT / "hosted.html").read_text(), RELEASE)
 
     # Readable pages follow the theme the person chose in the workspace (same keys as hosted.js).
     THEME_SCRIPT = ('<script>try{const r=document.documentElement,m=localStorage.getItem("tator.themeMode");'
@@ -983,7 +986,7 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
             "scope": navigation["scope"], "tranche": navigation["tranche"],
             "requested_scope": requested_scope, "scope_left": scope_left, "workbench": bool(workbench_address) and identity.role == "admin",
             "csrf": auth.session_csrf(request.cookies[COOKIE]), "instance_id": auth.instance_id}).replace("<", "\\u003c")
-        html = (WEB_ROOT / "tator.html").read_text()
+        html = stamp_page((WEB_ROOT / "tator.html").read_text(), RELEASE)
         # Hosted annotation exposes only the labeling pane. Workspace graphs
         # load Plotly separately; keep the legacy page's graph dependency intact.
         html = re.sub(r'<script src="plotly-[^"\n]+"></script>', '', html, count=1)

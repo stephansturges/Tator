@@ -1,0 +1,2 @@
+# git archive (deployment/hosted/build_release.sh) writes the commit and its date here.
+RELEASE_COMMIT export-subst

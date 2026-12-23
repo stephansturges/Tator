@@ -13,7 +13,6 @@ import torch
 
 import localinferenceapi as api
 from services.data_ingestion import (
-    greedy_diverse_indices,
     greedy_diverse_indices_with_local_scores,
     greedy_diverse_indices_with_scores,
     local_vendi_metric,
@@ -39,7 +38,9 @@ def test_diverse_indices_use_reference_novelty_and_keep_fraction():
     )
     reference = np.asarray([[1.0, 0.0]], dtype=np.float32)
 
-    selected, novelty = greedy_diverse_indices(embeddings, keep_fraction=0.5, reference_embeddings=reference)
+    selected, novelty, _coverage = greedy_diverse_indices_with_scores(
+        embeddings, keep_fraction=0.5, reference_embeddings=reference
+    )
 
     assert normalize_keep_fraction("20") == 0.2
     assert selected[0] == 3

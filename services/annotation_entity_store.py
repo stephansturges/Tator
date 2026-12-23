@@ -30,10 +30,6 @@ _TRANSACTION_TRANSPORT_KEYS = frozenset(
     }
 )
 
-_TERMINAL_OPERATION_STATUSES = frozenset(
-    {"complete", "conflict", "rejected", "superseded", "legacy_unrecoverable"}
-)
-
 _OPERATION_PHASE_BY_STATE = {
     "prepared": "prepared",
     "annotation_committed": "annotation_committed",
@@ -653,15 +649,6 @@ class AnnotationEntityStore:
     def bind_source_job(self, source_mode: str, source_id: str, job_id: str) -> dict[str, Any]:
         return self.claim_source_job(source_mode, source_id, job_id)
 
-    def get_job_source_binding(self, job_id: str) -> dict[str, Any] | None:
-        with self._connect() as connection:
-            row = connection.execute(
-                "SELECT * FROM annotation_source_analysis_bindings WHERE job_id = ? "
-                "ORDER BY updated_at DESC LIMIT 1",
-                (str(job_id),),
-            ).fetchone()
-        return dict(row) if row is not None else None
-
     def assert_source_generation(
         self,
         source_mode: str,
@@ -677,23 +664,6 @@ class AnnotationEntityStore:
         ):
             raise ValueError("annotation_source_binding_superseded")
         return binding
-
-    def unbind_source_job(self, source_mode: str, source_id: str, job_id: str) -> bool:
-        with self.transaction() as connection:
-            blockers = connection.execute(
-                "SELECT operation_id FROM annotation_entity_transactions WHERE job_id = ? "
-                "AND status NOT IN ('complete', 'conflict', 'rejected', 'superseded', "
-                "'legacy_unrecoverable') LIMIT 1",
-                (str(job_id),),
-            ).fetchone()
-            if blockers is not None:
-                raise ValueError("annotation_source_has_uncheckpointed_analysis")
-            cursor = connection.execute(
-                "DELETE FROM annotation_source_analysis_bindings "
-                "WHERE source_mode = ? AND source_id = ? AND job_id = ?",
-                (str(source_mode), str(source_id), str(job_id)),
-            )
-            return bool(cursor.rowcount)
 
     def get_receipt(
         self,
@@ -717,46 +687,6 @@ class AnnotationEntityStore:
             if str(row["state"] or "complete") != "complete":
                 return None
             return json.loads(str(row["response_json"]))
-        finally:
-            if owns_connection:
-                current.close()
-
-    def put_receipt(
-        self,
-        operation_id: str,
-        request_hash: str,
-        response: Mapping[str, Any],
-        *,
-        connection: sqlite3.Connection | None = None,
-    ) -> None:
-        owns_connection = connection is None
-        current = connection or self._connect()
-        try:
-            now = time.time()
-            existing = current.execute(
-                "SELECT request_hash FROM annotation_entity_transactions "
-                "WHERE operation_id = ?",
-                (str(operation_id),),
-            ).fetchone()
-            if existing is not None and str(existing["request_hash"]) != str(request_hash):
-                raise ValueError("annotation_transaction_id_reused_with_different_payload")
-            current.execute(
-                "INSERT INTO annotation_entity_transactions "
-                "(operation_id, request_hash, response_json, created_at, state, updated_at) "
-                "VALUES (?, ?, ?, ?, 'complete', ?) "
-                "ON CONFLICT(operation_id) DO UPDATE SET "
-                "request_hash = excluded.request_hash, response_json = excluded.response_json, "
-                "state = 'complete', updated_at = excluded.updated_at, error_json = '{}'",
-                (
-                    str(operation_id),
-                    str(request_hash),
-                    _semantic_json(response),
-                    now,
-                    now,
-                ),
-            )
-            if owns_connection:
-                current.commit()
         finally:
             if owns_connection:
                 current.close()

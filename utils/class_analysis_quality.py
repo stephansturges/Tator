@@ -547,13 +547,6 @@ def _group_folds(
     return np.asarray([mapping[group] for group in groups], dtype=np.int64)
 
 
-def _fallback_disagreement(labels: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    classes, counts = np.unique(labels, return_counts=True)
-    majority = classes[int(np.argmax(counts))]
-    predictions = np.full(labels.shape[0], majority, dtype=object)
-    return (predictions != labels).astype(np.float64), predictions
-
-
 def _oof_logistic_disagreement(
     features: np.ndarray,
     labels: np.ndarray,

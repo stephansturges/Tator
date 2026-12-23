@@ -531,22 +531,6 @@ def object_aware_ranking(
     }
 
 
-def greedy_diverse_indices(
-    embeddings: np.ndarray,
-    *,
-    keep_fraction: float,
-    reference_embeddings: Optional[np.ndarray] = None,
-) -> Tuple[List[int], np.ndarray]:
-    """Return farthest-first diverse indices and per-item novelty scores."""
-
-    selected, novelty_scores, _coverage_scores = greedy_diverse_indices_with_scores(
-        embeddings,
-        keep_fraction=keep_fraction,
-        reference_embeddings=reference_embeddings,
-    )
-    return selected, novelty_scores
-
-
 def greedy_diverse_indices_with_scores(
     embeddings: np.ndarray,
     *,

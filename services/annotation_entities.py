@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from copy import deepcopy
-from dataclasses import dataclass
 import hashlib
 import json
 import math
@@ -307,15 +306,6 @@ def bind_label_rows_to_entities(
             "annotation entity record contains live rows absent from current labels"
         )
     return bound
-
-
-@dataclass(frozen=True)
-class AnnotationEntityActionResult:
-    annotation_entity_id: str
-    action: str
-    entity_revision: int
-    label_line: str
-    deleted: bool
 
 
 def apply_annotation_entity_actions(

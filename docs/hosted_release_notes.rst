@@ -1,6 +1,14 @@
 Release notes
 =============
 
+2026-12-23: version 1.3.0
+-------------------------
+
+* **Jackpot**: switched on per annotator in People. Every so many handed-in boxes
+  earn a spin on a slot machine; a win makes boxes count more for some minutes.
+  Boxes per spin, chance, minutes and factor are set for each person. Wins during
+  a boost add time and never raise the factor. Extra boxes are paid.
+
 2026-12-23: version 1.2.0
 -------------------------
 

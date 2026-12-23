@@ -41,6 +41,7 @@ from services.hosted.http_boundary import BodyLimitMiddleware, JsonGzipMiddlewar
 from services.hosted.tool_api import install_tool_api
 from services.hosted.provider_api import install_provider_api
 from services.hosted.analysis_api import install_analysis_api
+from services.hosted.jackpot import JackpotService
 from services.hosted.job_notices import install_job_notices
 from services.hosted.tranches_api import install_tranches_api
 from services.hosted.workbench_bridge import WorkbenchBridge
@@ -87,6 +88,18 @@ class UserProfile(BaseModel):
 class BoxRate(BaseModel):
     rate: float | None = None
     currency: str = Field(default="EUR", max_length=3)
+
+
+class JackpotSettings(BaseModel):
+    enabled: bool
+    spin_boxes: int
+    win_chance: float
+    boost_minutes: float
+    multiplier: float
+
+
+class JackpotSpin(BaseModel):
+    operation_id: str = Field(min_length=8, max_length=100)
 
 
 class UserPassword(BaseModel):
@@ -264,6 +277,7 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         raise RuntimeError("The hosted state directory must be private (mode 0700).")
     store = HostedStore(root / "hosted.sqlite3")
     auth = AuthService(store)
+    jackpot = JackpotService(store, auth)
     artifacts = ArtifactStore(root / "artifacts")
     media_store = HostedMedia(store, artifacts)
     thumbnails = Thumbnails(root / "derived" / "thumbnails", media_store, artifacts)
@@ -525,6 +539,18 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
     @app.post("/api/hosted/users/{user_id}/box-rate")
     def user_box_rate(user_id: str, body: BoxRate, identity: Actor = Depends(admin)):
         return auth.set_box_rate(identity, user_id, body.rate, body.currency)
+
+    @app.post("/api/hosted/jackpot/{user_id}")
+    def user_jackpot(user_id: str, body: JackpotSettings, identity: Actor = Depends(admin)):
+        return jackpot.configure(identity, user_id, body.model_dump())
+
+    @app.get("/api/hosted/me/jackpot")
+    def my_jackpot(identity: Actor = Depends(actor)):
+        return jackpot.state(identity)
+
+    @app.post("/api/hosted/me/jackpot/spin")
+    def my_jackpot_spin(body: JackpotSpin, identity: Actor = Depends(actor)):
+        return jackpot.spin(identity, body.operation_id)
 
     @app.get("/api/hosted/me/earnings")
     def my_earnings(identity: Actor = Depends(actor)):
@@ -993,11 +1019,11 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         html = re.sub(r'<script src="plotly-[^"\n]+"></script>', '', html, count=1)
         # The pruning tab is hidden here; /pruning loads its panel and script itself.
         html = re.sub(r'<script src="dataset_pruning(_markup)?\.js[^"\n]*"></script>', '', html, count=2)
-        html = html.replace('<script src="canvas.min.js', '<script>window.TatorHostedBoot=' + bootstrap + ';</script>\n<script src="/hosted_media_prefetch.js"></script>\n<script src="/hosted_queue.js"></script>\n<script src="/hosted_health.js"></script>\n<script src="/hosted_earnings.js"></script>\n<script src="/hosted_canvas.js"></script>\n<script src="/hosted_tools_ui.js"></script>\n<script src="canvas.min.js', 1)
+        html = html.replace('<script src="canvas.min.js', '<script>window.TatorHostedBoot=' + bootstrap + ';</script>\n<script src="/hosted_media_prefetch.js"></script>\n<script src="/hosted_queue.js"></script>\n<script src="/hosted_health.js"></script>\n<script src="/hosted_earnings.js"></script>\n<script src="/hosted_jackpot.js"></script>\n<script src="/hosted_canvas.js"></script>\n<script src="/hosted_tools_ui.js"></script>\n<script src="canvas.min.js', 1)
         # Hide the unmanaged legacy tabs before first paint, then render the
         # role-aware navigation to hosted, snapshot-bound destinations.
         html = html.replace("<body>", '<body class="hosted-canvas">', 1)
-        return html.replace("</head>", '<link rel="stylesheet" href="/hosted_canvas.css"><link rel="stylesheet" href="/hosted_health.css"><link rel="stylesheet" href="/hosted_earnings.css"><link rel="stylesheet" href="/hosted_admin_nav.css"><script src="/hosted_admin_nav.js" defer></script><script src="/hosted_caption_ui.js" defer></script><script src="/hosted_caption_review.js" defer></script><script src="/hosted_paid_batches_ui.js" defer></script><script src="/hosted_import_conflicts_ui.js" defer></script><script src="/hosted_history_ui.js" defer></script><script src="/hosted_instruction_review.js" defer></script></head>', 1)
+        return html.replace("</head>", '<link rel="stylesheet" href="/hosted_canvas.css"><link rel="stylesheet" href="/hosted_health.css"><link rel="stylesheet" href="/hosted_earnings.css"><link rel="stylesheet" href="/hosted_jackpot.css"><link rel="stylesheet" href="/hosted_admin_nav.css"><script src="/hosted_admin_nav.js" defer></script><script src="/hosted_caption_ui.js" defer></script><script src="/hosted_caption_review.js" defer></script><script src="/hosted_paid_batches_ui.js" defer></script><script src="/hosted_import_conflicts_ui.js" defer></script><script src="/hosted_history_ui.js" defer></script><script src="/hosted_instruction_review.js" defer></script></head>', 1)
 
     @app.api_route("/fonts/{font_name}", methods=["GET", "HEAD"])
     def font(font_name: str, request: Request):

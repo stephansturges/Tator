@@ -1,0 +1,70 @@
+/* Jackpot machine, boost banner and progress badge (hosted_jackpot.js). Like the
+   earnings toast, the machine keeps its own look in every theme. */
+.tj-card{position:fixed;z-index:1065;left:50%;top:50%;width:min(390px,calc(100vw - 24px));margin:0;padding:22px 22px 16px;box-sizing:border-box;border:0;border-radius:20px;text-align:center;color:#fff3d6;user-select:none;
+  background:radial-gradient(130% 90% at 50% 0%,#a3201c 0%,#6b0f12 48%,#33060a 100%);
+  box-shadow:0 0 0 3px #8a6420,0 0 0 6px #2a0508,0 0 0 8px #e0b04c,0 26px 80px rgba(0,0,0,.65),0 0 70px rgba(255,170,60,.25);
+  font:600 14px/1.4 "Schibsted Grotesk",system-ui,sans-serif;transform:translate(-50%,-50%);animation:tj-in .45s cubic-bezier(.2,1.5,.4,1)}
+@keyframes tj-in{from{opacity:0;transform:translate(-50%,-42%) scale(.75)}}
+.tj-card.tj-out{opacity:0;transform:translate(-50%,-46%) scale(.94);transition:opacity .24s,transform .24s}
+.tj-card h2{margin:4px 0 12px;font:800 30px/1 "Schibsted Grotesk",system-ui,sans-serif;letter-spacing:.02em;color:#ffd76a;text-shadow:0 2px 0 #5c1207,0 0 24px rgba(255,200,80,.5)}
+.tj-lights{position:absolute;left:22px;right:22px;top:-5px;display:flex;justify-content:space-between;pointer-events:none}
+.tj-lights i{width:9px;height:9px;border-radius:50%;background:#6b4a16;box-shadow:inset 0 0 2px #000}
+.tj-lights i:nth-child(odd){background:#ffe9a8;box-shadow:0 0 8px 2px #ffcf4d}
+.tj-turning .tj-lights i{animation:tj-chase .4s steps(1) infinite}
+.tj-turning .tj-lights i:nth-child(3n+2){animation-delay:-.13s}
+.tj-turning .tj-lights i:nth-child(3n){animation-delay:-.26s}
+@keyframes tj-chase{0%{background:#ffe9a8;box-shadow:0 0 10px 3px #ffcf4d}33%,100%{background:#6b4a16;box-shadow:inset 0 0 2px #000}}
+.tj-won .tj-lights i{background:#ffe9a8;box-shadow:0 0 10px 3px #ffcf4d;animation:tj-chase .24s steps(1) 14 alternate}
+.tj-window{position:relative;display:flex;gap:8px;padding:9px;border-radius:12px;background:#120406;box-shadow:inset 0 3px 12px #000,inset 0 0 0 1px #8a6420}
+.tj-window::after{content:"";position:absolute;left:4px;right:4px;top:50%;height:3px;margin-top:-1.5px;border-radius:2px;background:rgba(255,75,59,.55);pointer-events:none}
+.tj-reel{position:relative;flex:1;height:84px;overflow:hidden;border-radius:7px;background:linear-gradient(90deg,#d6c398,#fffaf0 28%,#fffaf0 72%,#d6c398)}
+.tj-reel::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(rgba(20,10,0,.6),rgba(20,10,0,0) 28%,rgba(20,10,0,0) 72%,rgba(20,10,0,.6))}
+.tj-strip{will-change:transform}
+.tj-cell{display:grid;place-items:center;height:84px}
+.tj-cell svg{width:64px;height:64px;display:block}
+.tj-won .tj-window{animation:tj-glow .5s ease-in-out 8 alternate}
+.tj-won .tj-window::after{display:none}
+@keyframes tj-glow{to{box-shadow:inset 0 0 0 2px #ffd76a,0 0 34px 6px rgba(255,205,90,.75)}}
+.tj-won .tj-cell svg{animation:tj-bounce .45s ease-in-out 6 alternate}
+@keyframes tj-bounce{to{transform:scale(1.18)}}
+.tj-text{min-height:2.8em;margin:12px 0 10px;color:#ffe9c2}
+.tj-won .tj-text{font-size:17px;font-weight:800;color:#ffe27a}
+.tj-buttons{display:grid;gap:4px;justify-items:center}
+button.tj-spin,button.tj-spin:not(:disabled):hover{width:100%;min-height:52px;border:0;border-radius:12px;background:linear-gradient(#ffe07a,#f0a81e);color:#4a1500;font:800 21px/1 "Schibsted Grotesk",system-ui,sans-serif;cursor:pointer;box-shadow:0 5px 0 #9a5c06,0 10px 22px rgba(0,0,0,.4)}
+button.tj-spin:not(:disabled):hover{background:linear-gradient(#ffeb9c,#f7b838)}
+button.tj-spin:not(:disabled):active{transform:translateY(4px);box-shadow:0 1px 0 #9a5c06}
+button.tj-spin:disabled{opacity:.55;cursor:default}
+button.tj-spin[hidden]{display:none}
+button.tj-later,button.tj-later:not(:disabled):hover{min-height:32px;margin-top:6px;padding:4px 14px;border:0;background:none;color:#f0c9a4;font:600 13px/1.4 "Schibsted Grotesk",system-ui,sans-serif;cursor:pointer}
+button.tj-later:not(:disabled):hover{color:#fff3d6;text-decoration:underline}
+.tj-card button:focus-visible{outline:3px solid #fff3d6;outline-offset:2px}
+
+/* Boost: what boxes count now, and for how long. */
+.tj-banner{position:fixed;z-index:1055;top:calc(var(--hosted-nav-height,0px) + 10px);left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:8px;padding:5px 16px 5px 12px;border-radius:999px;pointer-events:none;color:#4a1500;
+  background:linear-gradient(90deg,#ffd35c,#ffef9e 50%,#ffd35c);background-size:200% 100%;box-shadow:0 0 0 2px #9a5c06,0 4px 22px rgba(255,190,60,.55);font:700 15px/1.3 "Schibsted Grotesk",system-ui,sans-serif;animation:tj-sheen 2.2s linear infinite}
+@keyframes tj-sheen{to{background-position:-200% 0}}
+.tj-banner b{font-size:22px;font-weight:800}
+.tj-banner time{font:700 16px/1 "IBM Plex Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums}
+.tj-banner.tj-ending{background:linear-gradient(90deg,#ff9b5c,#ffd0a0 50%,#ff9b5c);background-size:200% 100%}
+
+/* Boxes until the next spin, beside the earnings chip. */
+button.tj-badge,button.tj-badge:not(:disabled):hover{position:relative;overflow:hidden;display:inline-flex;align-items:center;gap:6px;width:auto;min-height:0;margin:0;padding:3px 10px 3px 6px;border:1px solid #b8452c;border-radius:999px;
+  background:linear-gradient(90deg,#8e1d18 var(--tj-progress,0%),#2b0a0c var(--tj-progress,0%));color:#ffe0b0;font:700 12px/1.4 "IBM Plex Mono",ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums;cursor:pointer}
+button.tj-badge[hidden]{display:none}
+button.tj-badge:not(:disabled):hover{border-color:#ffd76a}
+.tj-badge:focus-visible{outline:2px solid #ffd76a;outline-offset:2px}
+.tj-badge i{width:14px;height:14px;flex:none;background:#ffd76a;clip-path:polygon(50% 0,62% 34%,98% 35%,70% 57%,80% 92%,50% 71%,20% 92%,30% 57%,2% 35%,38% 34%)}
+button.tj-badge.tj-ready{color:#4a1500;background:linear-gradient(#ffe07a,#f0a81e);border-color:#9a5c06;animation:tj-call 1s ease-in-out infinite alternate}
+.tj-badge.tj-ready i{background:#a3201c}
+@keyframes tj-call{to{box-shadow:0 0 16px rgba(255,200,80,.9)}}
+.hosted-canvas-status .tj-badge{justify-self:start}
+
+/* People: the numbers an administrator sets. */
+.hosted-jackpot-fields{display:flex;flex-wrap:wrap;align-items:end;gap:.6rem 1rem;margin:.8rem 0 0;padding:.6rem .9rem .8rem;border:1px solid var(--border,var(--t-line));border-radius:var(--r-lg,3px)}
+.hosted-jackpot-fields input[type=number]{width:8em}
+.hosted-jackpot-fields small{flex-basis:100%}
+
+@media(prefers-reduced-motion:reduce){
+  .tj-card,.tj-card *,.tj-banner,.tj-badge.tj-ready{animation:none!important}
+  .tj-card.tj-out{transition:none}
+}

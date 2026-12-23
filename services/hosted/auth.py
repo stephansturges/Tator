@@ -20,6 +20,7 @@ from typing import Any
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 
+from . import jackpot
 from .errors import DomainError
 from .types import Actor
 
@@ -257,24 +258,25 @@ class AuthService:
                         item["boxes"] = item.get("boxes", 0) + total
             returned = dict(db.execute(f"""SELECT s.actor_id, COUNT(*) {window}
                     WHERE r.action='returned' AND r.created_at >= COALESCE(z.since, 0) GROUP BY s.actor_id""").fetchall())
-            handed_in = self._handed_in(db)
+            handed_in, games = self._handed_in(db), jackpot.overview(db, now)
             users = []
             for row in rows:
                 value = account(row)
+                value["jackpot"] = games.get(row["id"], dict(jackpot.DEFAULTS))
                 paid = handed_in.get(row["id"], self._no_handed_in())
                 value.update(work={**accepted.get(row["id"], {"accepted": 0, "last_accepted_at": None, "by_dataset": []}),
                                    "returned": returned.get(row["id"], 0), "counted_since": since.get(row["id"]),
-                                   "handed_in": {**paid, "value": self._worth(paid["boxes"], row["box_rate"])}})
+                                   "handed_in": {**paid, "value": self._worth(paid, row["box_rate"])}})
                 users.append(value)
             return users
 
     @staticmethod
     def _no_handed_in() -> dict:
-        return {"images": 0, "boxes": 0, "waiting": 0, "last_at": None}
+        return {"images": 0, "boxes": 0, "bonus_boxes": 0, "waiting": 0, "last_at": None}
 
     @staticmethod
-    def _worth(boxes: int, rate) -> float | None:
-        return round(boxes * rate, 6) if rate else None
+    def _worth(work: dict, rate) -> float | None:
+        return round((work["boxes"] + work["bonus_boxes"]) * rate, 6) if rate else None
 
     def _handed_in(self, db, user_id: str | None = None) -> dict[str, dict]:
         """Paid work: the boxes in the images each person handed in since their
@@ -282,7 +284,8 @@ class AuthService:
         returned for changes stops counting until it is handed in again; one
         waiting for review counts already (``waiting`` says how many). A reset
         settles what counted at that moment, so an image handed in again after
-        it adds only the boxes above the number already settled."""
+        it adds only the boxes above the number already settled. Boxes handed in
+        during a jackpot boost add ``bonus_boxes`` on top."""
         rows = db.execute(f"""SELECT who, img, version_id, created_at,
                     sid IN (SELECT active_submission FROM hosted_images WHERE state='submitted' AND active_submission IS NOT NULL) AS waiting
                 FROM (SELECT s.actor_id AS who, s.image_id AS img, s.version_id, s.created_at, s.id AS sid,
@@ -294,12 +297,14 @@ class AuthService:
                           (user_id,) if user_id else ()).fetchall()
         settled = self._settled_versions(db, {(row["who"], row["img"]) for row in rows}, user_id)
         totals = self._box_totals(db, [row["version_id"] for row in rows] + [version for versions in settled.values() for version in versions])
+        boosted = jackpot.boosted_credits(db, user_id)
         work: dict[str, dict] = {}
         for row in rows:
             entry = work.setdefault(row["who"], self._no_handed_in())
             paid = max((totals[version] for version in settled.get((row["who"], row["img"]), ())), default=0)
             entry["images"] += 1
             entry["boxes"] += max(0, totals[row["version_id"]] - paid)
+            entry["bonus_boxes"] = round(entry["bonus_boxes"] + jackpot.bonus(boosted.get((row["who"], row["img"]), ()), paid, totals[row["version_id"]]), 6)
             entry["waiting"] += 1 if row["waiting"] else 0
             entry["last_at"] = max(entry["last_at"] or 0, row["created_at"])
         return work
@@ -355,7 +360,7 @@ class AuthService:
             work = self._handed_in(db, actor.user_id).get(actor.user_id, self._no_handed_in())
             since = db.execute("SELECT MAX(reset_at) FROM hosted_work_count_resets WHERE user_id=?", (actor.user_id,)).fetchone()[0]
             return {"user_id": actor.user_id, "rate": rate, "currency": row["box_currency"] or "EUR", **work,
-                    "value": self._worth(work["boxes"], rate), "counted_since": since}
+                    "value": self._worth(work, rate), "counted_since": since}
 
     def set_box_rate(self, actor: Actor, user_id: str, rate, currency: str | None) -> dict:
         """The price per box of this person's handed-in work; None or 0 stops paying."""

@@ -112,7 +112,7 @@
         document.querySelectorAll("dialog[open]").forEach((dialog) => dialog.close());
         $("invitationLink").value = ""; $("invitation").hidden = true;
         $("workspace").hidden = true; $("loginPanel").hidden = false; $("logout").hidden = true; $("people").hidden = true; $("accountName").textContent = "";
-        window.TatorHostedEarnings?.mount(null);
+        window.TatorHostedEarnings?.mount(null); window.TatorHostedJackpot?.mount(null);
         window.dispatchEvent(new Event("tator:hosted-session"));
     }
     function invitationView() {
@@ -591,6 +591,7 @@
         $("accountName").textContent = `${state.session.user.username} · ${state.session.user.role === "admin" ? "Administrator" : "Annotator"}`; $("logout").title = `Signed in as ${$("accountName").textContent}`;
         const isAdmin = state.session.user.role === "admin";
         window.TatorHostedEarnings?.mount(isAdmin ? null : document.querySelector(".hosted-account"), { before: $("accountName") });
+        window.TatorHostedJackpot?.mount(isAdmin ? null : document.querySelector(".hosted-account"), { before: $("accountName"), api: (path, body) => api(path.replace(/^\/api\/hosted/, ""), body ? { method: "POST", body } : {}) });
         $("submissionPanel").hidden = isAdmin; $("classes").textContent = isAdmin ? "Classes" : "Classes & requests";
         $("createDataset").hidden = !isAdmin; $("people").hidden = !isAdmin; $("views").replaceChildren(); $("viewCounts").replaceChildren();
         for (const [key, label] of isAdmin ? [["confirmed", "Confirmed"], ["incoming", "Incoming"], ["tranches", "Tranches"], ["submitted", "Review"]] : [["mine", "My tranches"]]) {
@@ -700,8 +701,14 @@
             if (user.role === "annotator" && handed && (handed.images || user.box_rate)) {
                 const line = node("span", undefined, "hosted-user-earned");
                 const worth = user.box_rate ? ` · earned ${money(handed.value || 0, user.box_currency)} at ${money(user.box_rate, user.box_currency, 6)} per box` : "";
-                line.textContent = `Handed in: ${count(handed.images, "image")} · ${count(handed.boxes, "box", "boxes")}${worth}${handed.waiting ? ` · ${handed.waiting.toLocaleString()} waiting for review` : ""}`;
+                line.textContent = `Handed in: ${count(handed.images, "image")} · ${count(handed.boxes, "box", "boxes")}${handed.bonus_boxes ? ` + ${handed.bonus_boxes.toLocaleString(undefined, { maximumFractionDigits: 1 })} bonus` : ""}${worth}${handed.waiting ? ` · ${handed.waiting.toLocaleString()} waiting for review` : ""}`;
                 line.title = "Each image counts once, at its latest hand-in since the reset, including images still waiting for review. One returned for changes counts again when it is handed in again; if it already counted before the reset, only extra boxes are added.";
+                done.append(node("br"), line);
+            }
+            const game = user.jackpot;
+            if (game && (game.enabled || game.played)) {
+                const line = node("span", undefined, "hosted-user-earned");
+                line.textContent = `Jackpot: ${count(game.played || 0, "spin")} played, ${(game.won || 0).toLocaleString()} won${game.waiting_spins ? ` · ${game.waiting_spins.toLocaleString()} waiting` : ""}${game.enabled ? ` · next spin in ${count(Math.max(0, game.spin_boxes - (game.progress || 0)), "box", "boxes")}` : " · off"}${game.boost_until ? ` · boxes ×${game.boost_multiplier} until ${new Date(game.boost_until * 1000).toLocaleTimeString()}` : ""}`;
                 done.append(node("br"), line);
             }
             const fields = node("div", undefined, "hosted-inline-fields");
@@ -724,6 +731,20 @@
                 fields.append(labelled("Pay per box", pay));
             }
             const rateChanged = () => user.role === "annotator" && (rateValue() !== (user.box_rate ?? null) || currency.value !== (user.box_currency || "EUR"));
+            // Jackpot: every so many handed-in boxes earn a spin; a win makes boxes count more for a while.
+            const jackpot = node("fieldset", undefined, "hosted-jackpot-fields"), jackpotOn = node("input"), jackpotNumbers = [];
+            if (user.role === "annotator") {
+                const onLabel = node("label", undefined, "hosted-checkbox"); jackpotOn.type = "checkbox"; jackpotOn.checked = Boolean(game?.enabled);
+                onLabel.append(jackpotOn, document.createTextNode("Jackpot on")); jackpot.append(node("legend", "Jackpot"), onLabel);
+                for (const [key, text, min, max, step] of [["spin_boxes", "Boxes per spin", 1, 100000, 1], ["win_chance", "Chance to win (%)", 0, 100, "any"],
+                    ["boost_minutes", "Boost (minutes)", 1, 1440, "any"], ["multiplier", "Boxes count ×", 1, 10, "any"]]) {
+                    const input = node("input"); Object.assign(input, { type: "number", min, max, step, value: game?.[key] ?? "", required: true }); input.dataset.key = key;
+                    input.setAttribute("aria-label", `${text} for ${user.username}`); jackpotNumbers.push(input); jackpot.append(labelled(text, input));
+                }
+                jackpot.append(node("small", "The extra boxes are paid like other boxes. A win during a boost adds time; the factor never grows."));
+            }
+            const jackpotValues = () => ({ enabled: jackpotOn.checked, ...Object.fromEntries(jackpotNumbers.map(input => [input.dataset.key, Number(input.value)])) });
+            const jackpotChanged = () => user.role === "annotator" && Object.entries(jackpotValues()).some(([key, value]) => value !== game?.[key]);
             const protectedAccount = user.self || user.last_administrator;
             if (protectedAccount) {
                 role.disabled = disabled.disabled = true;
@@ -731,8 +752,8 @@
             }
             const actions = node("div", undefined, "hosted-actions"), save = node("button", "Save changes");
             save.type = "submit"; save.disabled = true;
-            const changed = () => { save.disabled = name.value.trim() === (user.display_name || "") && role.value === user.role && disabled.checked === Boolean(user.disabled) && !rateChanged(); };
-            name.oninput = changed; role.onchange = changed; disabled.onchange = changed; rate.oninput = changed; currency.onchange = changed;
+            const changed = () => { save.disabled = name.value.trim() === (user.display_name || "") && role.value === user.role && disabled.checked === Boolean(user.disabled) && !rateChanged() && !jackpotChanged(); };
+            name.oninput = changed; role.onchange = changed; disabled.onchange = changed; rate.oninput = changed; currency.onchange = changed; jackpot.oninput = changed;
             form.onsubmit = (event) => {
                 event.preventDefault();
                 const nextName = name.value.trim(), nextRole = role.value, nextDisabled = disabled.checked;
@@ -746,6 +767,7 @@
                         if (accessChanged) await api(path, { method: "PATCH", body: { role: nextRole, disabled: nextDisabled, expected_role: user.role, expected_disabled: Boolean(user.disabled) } });
                         if (nextName !== (user.display_name || "")) await api(`${path}/profile`, { method: "POST", body: { display_name: nextName || null } });
                         if (rateChanged()) await api(`${path}/box-rate`, { method: "POST", body: { rate: pay, currency: currency.value } });
+                        if (role.value === "annotator" && jackpotChanged()) await api(`/jackpot/${encodeURIComponent(user.id)}`, { method: "POST", body: jackpotValues() });
                     } catch (error) { refused = true; await refreshUsers().catch(() => { refused = false; }); throw error; }
                     await afterCommit(`Saved ${nextName || user.username}.`, refreshUsers);
                 });
@@ -795,15 +817,15 @@
                 actions.append(remove);
                 if (user.open_work) actions.append(node("small", `Remove is unavailable while ${user.username} has ${user.open_work} open image${user.open_work === 1 ? "" : "s"}: in Tranches, recall or move their work, or close their tranche.`));
             }
-            form.append(heading, status, ...(user.role === "annotator" || work.accepted ? [done] : []), fields, actions, passwordFields); $("userList").append(form);
-            const inputs = [name, role, disabled, rate, currency, first, second], value = input => input === disabled ? input.checked : input.value, drawnValues = inputs.map(value);
+            form.append(heading, status, ...(user.role === "annotator" || work.accepted ? [done] : []), fields, ...(user.role === "annotator" ? [jackpot] : []), actions, passwordFields); $("userList").append(form);
+            const inputs = [name, role, disabled, rate, currency, jackpotOn, ...jackpotNumbers, first, second], value = input => input.type === "checkbox" ? input.checked : input.value, drawnValues = inputs.map(value);
             // After a refused save the row shows the name, role, access and pay the server has.
             let refused = false;
-            form.unsaved = () => ({typed: inputs.map((input, index) => (refused && index < 5) || value(input) === drawnValues[index] ? null : value(input)),
+            form.unsaved = () => ({typed: inputs.map((input, index) => (refused && index < inputs.length - 2) || value(input) === drawnValues[index] ? null : value(input)),
                 password: !passwordFields.hidden, focus: inputs.indexOf(document.activeElement)});
             const kept = unsaved.get(user.id);
             if (!kept) continue;
-            inputs.forEach((input, index) => { if (kept.typed[index] !== null && !input.disabled) input[input === disabled ? "checked" : "value"] = kept.typed[index]; });
+            inputs.forEach((input, index) => { if (kept.typed[index] !== null && !input.disabled) input[input.type === "checkbox" ? "checked" : "value"] = kept.typed[index]; });
             passwordFields.hidden = !kept.password || passwordButton.disabled;
             changed(); inputs[kept.focus]?.focus({preventScroll: true});
         }

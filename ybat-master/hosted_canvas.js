@@ -1438,6 +1438,7 @@
         window.TatorHostedHealth?.mount(statusPanel, { local: unsavedHealth, editing: true, before: state, beforeReload: saveForReload });
         // A paid annotator's running total; it rolls up after each hand-in.
         window.TatorHostedEarnings?.mount(boot.user.role === "annotator" ? statusPanel : null);
+        window.TatorHostedJackpot?.mount(boot.user.role === "annotator" ? statusPanel : null, { api });
         const content = node("div"); content.id = "hostedWorkflowControls";
         // Minimized is a small pill. The choice survives Submit & next, which
         // loads a new page, for the rest of this browser tab.

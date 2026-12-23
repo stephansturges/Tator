@@ -13,6 +13,7 @@
 
     const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
     const el = (tag, cls, text) => { const node = document.createElement(tag); if (cls) node.className = cls; if (text != null) node.textContent = text; return node; };
+    const boxesText = (info) => `${count(info.boxes, "box", "boxes")}${info.bonus_boxes ? ` + ${Number(info.bonus_boxes).toLocaleString(undefined, { maximumFractionDigits: 1 })} bonus` : ""}`;
     const count = (n, one, many = `${one}s`) => `${Number(n || 0).toLocaleString()} ${n === 1 ? one : many}`;
     function saved() { try { return JSON.parse(sessionStorage.getItem(STORE)) || {}; } catch (_) { return {}; } }
     function remember(patch) { try { sessionStorage.setItem(STORE, JSON.stringify({ ...saved(), ...patch })); } catch (_) { /* Private mode: no replay. */ } }
@@ -254,9 +255,10 @@
         if (!t.classList.contains("te-shown")) { void t.offsetWidth; t.classList.add("te-shown"); }
         const digits = integerDigits(to), toText = money(to, currency, digits), fromText = money(from, currency, digits);
         const streak = t.querySelector(".te-streak"), note = t.querySelector(".te-note"), delta = t.querySelector(".te-delta");
-        streak.hidden = !(info.streak > 1); streak.textContent = `Streak ×${info.streak}`;
+        const boost = info.replay ? 0 : window.TatorHostedJackpot?.boost() || 0;
+        streak.hidden = !(info.streak > 1 || boost); streak.textContent = [boost && `Boxes ×${boost}`, info.streak > 1 && `Streak ×${info.streak}`].filter(Boolean).join(" · ");
         delta.textContent = ""; delta.classList.remove("te-pop");
-        note.textContent = `${count(info.boxes, "box", "boxes")} · ${count(info.images, "image")}`;
+        note.textContent = `${boxesText(info)} · ${count(info.images, "image")}`;
         t.querySelector(".te-sr").textContent = "";
         const reels = buildReels(t.querySelector(".te-reels"), fromText, toText);
         const jackpot = info.replay ? null : milestone(from, to);
@@ -271,12 +273,12 @@
         sound?.kaching(info.replay ? 0.8 : 2 ** (Math.min(Math.max(info.streak - 1, 0), 7) / 12));
         buzz(jackpot ? [60, 40, 60, 40, 60, 80, 400] : [35, 45, 35, 60, 160]);
         if (to > from && !info.replay) { delta.textContent = `+${money(to - from, currency)}`; void delta.offsetWidth; delta.classList.add("te-pop"); }
-        t.querySelector(".te-sr").textContent = `${info.replay ? "Earned so far" : "Handed in"}: ${money(to, currency)} for ${count(info.boxes, "box", "boxes")}.`;
+        t.querySelector(".te-sr").textContent = `${info.replay ? "Earned so far" : "Handed in"}: ${money(to, currency)} for ${boxesText(info)}.`;
         const box = t.querySelector(".te-window").getBoundingClientRect(), centre = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
         if (!still) burst(centre.x, centre.y, sign, info.replay ? 10 : 18);
         if (jackpot) {
             const banner = t.querySelector(".te-jackpot");
-            banner.hidden = false; banner.textContent = `Jackpot · ${whole(jackpot, currency)} reached!`;
+            banner.hidden = false; banner.textContent = `${whole(jackpot, currency)} reached!`;
             t.classList.add("te-jackpot-on"); sound?.jackpot();
             if (!still) rain(sign);
         } else t.querySelector(".te-jackpot").hidden = true;
@@ -295,7 +297,7 @@
         if (!current) return;
         chip.querySelector(".te-chip-value").textContent = money(value, current.currency);
         const since = current.counted_since ? `since ${new Date(current.counted_since * 1000).toLocaleDateString()}` : "so far";
-        chip.title = `Earned ${since}: ${count(current.boxes, "box", "boxes")} in ${count(current.images, "handed-in image")}`
+        chip.title = `Earned ${since}: ${boxesText(current)} in ${count(current.images, "handed-in image")}`
             + `${current.waiting ? ` (${current.waiting.toLocaleString()} waiting for review)` : ""}, at ${rate(current.rate, current.currency)} per box. Click to see it roll.`;
     }
     function settle(next) {
@@ -336,6 +338,7 @@
         const memory = saved(), now = Date.now(), streak = memory.streak && now - memory.streak.at < STREAK_GAP_MS ? memory.streak.count + 1 : 1;
         const pending = memory.pending && now - memory.pending.at < PENDING_MS ? memory.pending : { boxes: 0 };
         remember({ pending: { at: now, boxes: pending.boxes + (Number(boxes) || 0), streak }, streak: { count: streak, at: now } });
+        window.TatorHostedJackpot?.submitted();
         return refresh();
     }
     // A wallet chip in `parent` (the annotation panel or the workspace header);
@@ -349,5 +352,7 @@
         parent.insertBefore(chip, before && before.parentNode === parent ? before : null);
         refresh();
     }
-    window.TatorHostedEarnings = { mount, submitted };
+    // The jackpot game (hosted_jackpot.js) uses the same sounds and coins.
+    const effects = { reduced, muted, sounds, buzz, burst, rain, unlock: () => { if (!muted()) context(); } };
+    window.TatorHostedEarnings = { mount, submitted, refresh, effects };
 })();

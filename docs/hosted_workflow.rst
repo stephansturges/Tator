@@ -349,6 +349,17 @@ that counted before the reset is handed in again later, only the boxes above
 the number already counted are added. A reset made while no price was set paid
 nothing, so it does not count here.
 
+**Jackpot** is a game you switch on per annotator, with your own numbers for
+each: **Boxes per spin** (how many handed-in boxes earn a spin), **Chance to
+win**, **Boost** (minutes) and **Boxes count ×** (1.5, 2, 3 …). After a win,
+every box handed in during the boost counts that many times, and with a price per
+box the extra boxes are **paid**. Boosts never stack: a win during a boost only
+adds its minutes. The server draws each spin and keeps it. An image's boxes count
+towards spins once, so handing the same image in again adds only extra boxes. Spins already earned
+stay when an image is returned. A
+returned image loses its bonus until it is handed in again. The person's row shows
+the bonus boxes, spins played and won, and a running boost.
+
 After ten wrong passwords for one username, signing in is paused for 15
 minutes. Setting a new password, by a link or by an administrator, ends that
 pause for the account, so a reset works at once. A disabled account that enters
@@ -413,9 +424,15 @@ First day: annotator
    machine at the top right: your total since the last reset rolls up to its new
    value, lands with a cash-register sound and a shower of coins, and on a phone
    vibrates. Handing in several images in a row adds a streak, and passing a
-   round figure (1, 2, 5, 10, 20, 50 …) hits a jackpot. The coin chip under the
+   round figure (1, 2, 5, 10, 20, 50 …) is celebrated. The coin chip under the
    save status keeps the total in view; click it to see it roll again. The
    speaker button on the toast turns sound and vibration off in this browser.
+
+   If your administrator switched on the jackpot, a second chip counts your
+   handed-in boxes towards the next spin. When it is full a slot machine opens:
+   click **Spin**, or **Later** to keep the spin for the chip. Three of a kind
+   starts a boost, and the banner at the top shows what each box you hand in
+   counts and the time left. Another win during a boost adds time.
 6. Follow **Submitted work · all datasets** in the workspace. A returned image
    reappears in its tranche with feedback. Its boxes are kept, but **Annotations
    checked** (or **No objects to label**) is cleared. Correct it, check it again

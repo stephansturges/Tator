@@ -26,6 +26,7 @@ from dataclasses import asdict, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator
 
+from . import jackpot
 from .errors import DomainError
 from .geometry import clamp_polygon, clip_box
 from .caption_semantics import caption_text
@@ -365,6 +366,7 @@ class HostedStore(TrancheMixin):
             # it: review guidance only, never annotations.
             con.execute("CREATE TABLE IF NOT EXISTS hosted_review_marks (review_id TEXT PRIMARY KEY REFERENCES hosted_reviews(id), "
                         "marks_json TEXT NOT NULL)")
+            jackpot.install(con)
             for table in ("hosted_annotation_versions", "hosted_class_versions", "hosted_dataset_setting_versions", "hosted_submissions",
                           "hosted_reviews", "hosted_review_marks", "hosted_receipts", "hosted_events", "hosted_snapshots",
                           "hosted_import_conflicts", "hosted_import_conflict_decisions"):
@@ -1497,7 +1499,9 @@ class HostedStore(TrancheMixin):
                 raise DomainError("image_not_submittable", 409)
             self._require_complete(con, ctx.expected_version)
             submission_id = _id("submission")
-            con.execute("INSERT INTO hosted_submissions VALUES (?,?,?,?,?,?)", (submission_id, ctx.image_id, ctx.expected_version, image["assignment_id"], actor.user_id, self.clock()))
+            now = self.clock()
+            con.execute("INSERT INTO hosted_submissions VALUES (?,?,?,?,?,?)", (submission_id, ctx.image_id, ctx.expected_version, image["assignment_id"], actor.user_id, now))
+            jackpot.credit(con, actor.user_id, ctx.image_id, submission_id, now)
             self._handoff(con, ctx.image_id, "submitted", assignee=image["assignee_id"], assignment=image["assignment_id"], submission=submission_id, actor_id=actor.user_id)
             self._event(con, actor, image["dataset_id"], ctx.image_id, "submitted", {"submission_id": submission_id, "version_id": ctx.expected_version})
             return self._image_result(con, ctx.image_id)

@@ -60,7 +60,7 @@
     async function load(ticket) {
         busy = true; update(); tell("Loading assigned work…");
         try {
-            const users = await app.api("/users");
+            const users = await app.api("/users?work=false");
             if (!current(ticket)) return;
             const loaded = [];
             for (let offset = 0; ; offset += 500) {

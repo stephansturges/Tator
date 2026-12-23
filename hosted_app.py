@@ -506,8 +506,8 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         return response
 
     @app.get("/api/hosted/users")
-    def users(include_removed: bool = False, identity: Actor = Depends(admin)):
-        return {"users": auth.list_users(identity, include_removed=include_removed)}
+    def users(include_removed: bool = False, work: bool = True, identity: Actor = Depends(admin)):
+        return {"users": auth.list_users(identity, include_removed=include_removed, work=work)}
 
     @app.post("/api/hosted/users")
     def create_user(body: NewUser, identity: Actor = Depends(admin)):

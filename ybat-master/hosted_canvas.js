@@ -683,7 +683,7 @@
         if (row) return row.assignee_name;
         if (boot.user.role !== "admin") return null;
         if (!userNames.size) {
-            try { for (const user of (await api("/api/hosted/users")).users || []) userNames.set(user.id, user.display_name || user.username); }
+            try { for (const user of (await api("/api/hosted/users?work=false")).users || []) userNames.set(user.id, user.display_name || user.username); }
             catch (_) { return null; }
         }
         return userNames.get(userId) || null;

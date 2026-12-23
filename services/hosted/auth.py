@@ -190,7 +190,9 @@ class AuthService:
             result.update(invite_token=token, expires_at=now + 86400)
         return result
 
-    def list_users(self, actor: Actor, *, include_removed: bool = False) -> list[dict]:
+    def list_users(self, actor: Actor, *, include_removed: bool = False, work: bool = True) -> list[dict]:
+        """Accounts with their open work; ``work=False`` leaves out the completed-work
+        counts, which read every accepted annotation, for callers that need only names."""
         now = self.clock()
         with self.store.read_connection() as db:
             self.require_admin(actor, db)
@@ -203,6 +205,17 @@ class AuthService:
                     SELECT s.actor_id FROM hosted_images i JOIN hosted_submissions s ON s.id=i.active_submission
                     WHERE i.state='submitted' AND (i.assignee_id IS NULL OR i.assignee_id<>s.actor_id)
                 ) GROUP BY who""").fetchall())
+
+            def account(row) -> dict:
+                value = self._public(row)
+                value.update(link=links.get(row["id"]), self=row["id"] == actor.user_id, removed=row["removed_at"] is not None,
+                             last_administrator=row["role"] == "admin" and not row["disabled"] and admins <= 1,
+                             open_work=open_work.get(row["id"], 0),
+                             box_rate=row["box_rate"], box_currency=row["box_currency"] or "EUR")
+                return value
+            rows = db.execute("SELECT * FROM hosted_users" + ("" if include_removed else " WHERE removed_at IS NULL") + " ORDER BY username").fetchall()
+            if not work:
+                return [account(row) for row in rows]
             # Completed work: images an administrator approved from this
             # person's submission, i.e. accepted into the dataset, since the
             # person's latest count reset (all time without one). An image
@@ -243,14 +256,10 @@ class AuthService:
                     WHERE r.action='returned' AND r.created_at >= COALESCE(z.since, 0) GROUP BY s.actor_id""").fetchall())
             handed_in = self._handed_in(db)
             users = []
-            for row in db.execute("SELECT * FROM hosted_users" + ("" if include_removed else " WHERE removed_at IS NULL") + " ORDER BY username"):
-                value = self._public(row)
+            for row in rows:
+                value = account(row)
                 paid = handed_in.get(row["id"], self._no_handed_in())
-                value.update(link=links.get(row["id"]), self=row["id"] == actor.user_id, removed=row["removed_at"] is not None,
-                             last_administrator=row["role"] == "admin" and not row["disabled"] and admins <= 1,
-                             open_work=open_work.get(row["id"], 0),
-                             box_rate=row["box_rate"], box_currency=row["box_currency"] or "EUR",
-                             work={**accepted.get(row["id"], {"accepted": 0, "last_accepted_at": None, "by_dataset": []}),
+                value.update(work={**accepted.get(row["id"], {"accepted": 0, "last_accepted_at": None, "by_dataset": []}),
                                    "returned": returned.get(row["id"], 0), "counted_since": since.get(row["id"]),
                                    "handed_in": {**paid, "value": self._worth(paid["boxes"], row["box_rate"])}})
                 users.append(value)

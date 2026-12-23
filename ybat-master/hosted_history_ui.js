@@ -52,7 +52,7 @@
         const seq = ++ticket; title.textContent = `History · ${filename || "image"}`; list.replaceChildren(); status.textContent = "Loading the history…"; status.dataset.error = "false";
         if (!dialog.open) dialog.showModal();
         try {
-            const [history, users] = await Promise.all([request(`/images/${encodeURIComponent(imageId)}/history`), request("/users").catch(() => ({users: []}))]);
+            const [history, users] = await Promise.all([request(`/images/${encodeURIComponent(imageId)}/history`), request("/users?work=false").catch(() => ({users: []}))]);
             if (seq !== ticket || !dialog.open) return;
             const names = new Map(users.users.map(user => [user.id, user.display_name || user.username]));
             const who = id => names.get(id) || "a removed account";

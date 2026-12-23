@@ -60,7 +60,12 @@ class HeavyJobAuthority:
         row = con.execute('SELECT * FROM hosted_heavy_grants WHERE request_id=?', (request_id,)).fetchone()
         return dict(row) if row else None
 
-    def validate(self, con, request_id, *, context=None, job_id=None, completed=False):
+    def validate(self, con, request_id, *, context=None, job_id=None, completed=False, verify_snapshot=True):
+        """``verify_snapshot=False`` skips hashing the whole frozen manifest.
+
+        For the once-a-second check of a running job only: dispatch, result
+        and publication always verify it.
+        """
         grant = self.row(con, request_id)
         if not grant or (job_id is not None and grant['job_id'] != job_id):
             raise DomainError('heavy_job_scope_invalid', 409)
@@ -78,15 +83,15 @@ class HeavyJobAuthority:
         if (not user or user['disabled'] or user['role'] != 'admin' or user['authority_epoch'] != grant['authority_epoch']
                 or not instance or instance[0] != grant['instance_id']):
             raise DomainError('heavy_job_authority_revoked', 409)
-        snapshot = con.execute('SELECT dataset_id,manifest_json FROM hosted_snapshots WHERE id=?', (grant['snapshot_id'],)).fetchone()
+        snapshot = con.execute('SELECT dataset_id' + (',manifest_json' if verify_snapshot else '') + ' FROM hosted_snapshots WHERE id=?', (grant['snapshot_id'],)).fetchone()
         if (not snapshot or snapshot['dataset_id'] != grant['dataset_id']
-                or hashlib.sha256(snapshot['manifest_json'].encode()).hexdigest() != grant['snapshot_sha256']):
+                or verify_snapshot and hashlib.sha256(snapshot['manifest_json'].encode()).hexdigest() != grant['snapshot_sha256']):
             raise DomainError('heavy_job_scope_invalid', 409)
         if grant['operation'] == 'dqe_review':
             frozen = json.loads(grant['context_json'])
             parent_id = frozen['model_config'].get('parent_analysis', {}).get('job_id')
-            parent = con.execute('SELECT j.snapshot_id,j.state,d.revision,s.manifest_json FROM hosted_analysis_jobs j JOIN hosted_snapshots s ON s.id=j.snapshot_id JOIN hosted_datasets d ON d.id=s.dataset_id WHERE j.id=?', (parent_id,)).fetchone()
-            if not parent or parent['state'] != 'complete' or parent['snapshot_id'] != grant['snapshot_id'] or parent['revision'] != json.loads(parent['manifest_json'])['revision']:
+            parent = con.execute('SELECT j.snapshot_id,j.state,d.revision,s.revision AS snapshot_revision FROM hosted_analysis_jobs j JOIN hosted_snapshots s ON s.id=j.snapshot_id JOIN hosted_datasets d ON d.id=s.dataset_id WHERE j.id=?', (parent_id,)).fetchone()
+            if not parent or parent['state'] != 'complete' or parent['snapshot_id'] != grant['snapshot_id'] or parent['revision'] != parent['snapshot_revision']:
                 raise DomainError('analysis_snapshot_stale', 409)
         if grant['job_id']:
             job = con.execute('SELECT actor_id,snapshot_id,consumer FROM hosted_analysis_jobs WHERE id=?', (grant['job_id'],)).fetchone()

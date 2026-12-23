@@ -6,6 +6,7 @@ import copy
 from dataclasses import asdict, replace
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -272,7 +273,6 @@ class ToolController:
             try:
                 self._load_definition(row[0], json.loads(row[1]))
             except Exception:
-                import logging
                 logging.getLogger(__name__).exception("Installed model %s failed verification", row[0])
                 self.unavailable_models[row[0]] = "Its stored files failed verification, so it is not loaded. Restore the server's artifact store from a backup."
         from services.hosted.caption_jobs import CaptionJobs
@@ -893,21 +893,26 @@ class ToolController:
                 "gpus": tuple(gpus or ())}
 
     def _reap_loop(self):
+        logged = set()
         while not self._reaper_stop.wait(1):
             with self._lock:
                 pins = list(self._pins.items())
+            logged &= {request_id for request_id, _ in pins}
             for request_id, (_, actor_id) in pins:
                 try:
-                    with self.store.transaction() as con:
+                    revoked = None
+                    with self.store.read_connection() as con:
                         grant = self.job_authority.row(con, request_id)
-                        revoked = False
                         if grant and grant['state'] == 'active':
                             try:
-                                self.job_authority.validate(con, request_id)
+                                self.job_authority.validate(con, request_id, verify_snapshot=False)
                             except DomainError as exc:
-                                self.job_authority.terminal(con, request_id, 'failed', exc.code)
-                                revoked = True
+                                revoked = exc.code
                     if revoked:
+                        # Only an actual revocation needs the writer lock.
+                        with self.store.transaction() as con:
+                            if self.job_authority.row(con, request_id)['state'] == 'active':
+                                self.job_authority.terminal(con, request_id, 'failed', revoked)
                         self._runtime.cancel(request_id, actor_id=actor_id)
                     status = self._runtime.request_status(request_id, actor_id=actor_id)
                     if status["state"] in TERMINAL:
@@ -917,6 +922,12 @@ class ToolController:
                         self._terminal(request_id)
                 except OSError:
                     pass  # Retain the pin entry and retry; never touch sources.
+                except Exception:
+                    # This thread also enforces revocation and retries
+                    # publication: a locked or full database must not end it.
+                    if request_id not in logged:
+                        logged.add(request_id)
+                        logging.getLogger(__name__).exception("Check of request %s failed; it is retried every second", request_id)
 
     def _event(self, event):
         if event["type"] == "request_finished":

@@ -745,11 +745,11 @@
             const activeBudgeted = state.planning.active?.policy === "budgeted_coverage";
             el.activeRecipe.textContent = activeBudgeted ? `Saved features · source revision ${r.source_revision ?? state.context.revision}. Removal needs a direct retained scene match ≥ ${pct(activeConfig.scene_threshold ?? .92)} (${pct(activeConfig.negative_scene_threshold ?? .94)} between explicit negatives). Objects can match different retained images; uncovered appearances must fit both loss ceilings.` : `Active analysis ${state.jobId} · source revision ${r.source_revision ?? state.context.revision} · ${activeConfig.evidence_mode || "compound"} · ${activeConfig.object_recipe || r.recipe.object?.name || "resolved object recipe"} · ${activeConfig.object_adjustment || "recorded adjustment policy"} · thresholds ${activeDemoBound ? "raw-demo starting settings" : "unqualified for this feature space"}.${reviewOnly ? "" : " Setup changes above do not change these results until analyzed."}`;
             const requiredScene = (activeConfig.evidence_mode || "compound") !== "objects_only" && (activeConfig.scene_requirement || "required") === "required";
-            if (!activeBudgeted) el.activeRecipe.append(document.createTextNode(` ${requiredScene ? `Whole-image scene similarity must reach ${pct(activeConfig.scene_threshold ?? .92)} even when objects are very close; retrieval skips pairs below ${pct(r.similarity_recipe?.pair_scene_prefilter ?? Math.min(.65, activeConfig.scene_threshold ?? .92, activeConfig.negative_scene_threshold ?? .94))}. Choose optional scene coverage to explore matching objects against different backgrounds.` : "Whole-image scene similarity is not a removal gate; object coverage remains independently checked."}`));
+            if (!activeBudgeted) el.activeRecipe.append(document.createTextNode(` ${requiredScene ? `Whole-image scene similarity must reach ${pct(activeConfig.scene_threshold ?? .92)} even when objects are very close; retrieval skips pairs below ${pct(r.similarity_recipe?.pair_scene_prefilter ?? Math.min(.65, activeConfig.scene_threshold ?? .92, activeConfig.negative_scene_threshold ?? .94))}.${reviewOnly ? "" : " Choose optional scene coverage to explore matching objects against different backgrounds."}` : "Whole-image scene similarity is not a removal gate; object coverage remains independently checked."}`));
             if (r.retrieval?.length) el.cache.append(document.createTextNode(` ${activeBudgeted ? "Original analysis discovery: " : ""}${r.retrieval.map(v => `${v.route || v.component || "Object route"}: ${v.version || v.method || "recorded retrieval"}, ${number(v.query_count ?? v.rows)} queries, ${number(v.zero_cross_image_queries ?? 0)} with no cross-image candidates`).join(". ")}. ${activeBudgeted ? "Coverage planning resolves direct matches from the frozen cached features separately." : "Retrieval recall is separate from the final redundancy score."}`));
             el.keep.replaceChildren(); const keepIds = state.review?.keep_ids || (state.review?.pins ? Object.entries(state.review.pins).filter(([, field]) => field.value).map(([id]) => id) : r.keep_ids) || [];
             for (const value of Array.isArray(keepIds) ? keepIds : Object.keys(keepIds)) {
-                const id = typeof value === "string" ? value : value.image_id; const b = button(`Keep ${imageLabel(id)} · Undo pin`, () => reviewAction({ action: "pin", image_id: id, keep: false }), "pruning-pin"); b.dataset.reviewAction = ""; el.keep.append(b);
+                const id = typeof value === "string" ? value : value.image_id; const b = button(`Keep ${imageLabel(id)} · Undo pin`, () => reviewAction({ action: "pin", image_id: id, keep: false }), "pruning-pin"); b.dataset.reviewAction = ""; b.title = `${state.names.get(id) || id} · ${id}`; el.keep.append(b);
             }
             renderPlanning(); chart(); controls(); remember();
             document.querySelectorAll("[data-pruning-dqe-summary]").forEach(n => { n.textContent = ` ${number(proposed)} proposals · ${number(approved)} approved.`; });
@@ -761,8 +761,14 @@
         }
         const fileName = image => state.names.get(idOf(image)) || image.image_relpath || idOf(image);
         const baseName = value => String(value).split("/").pop();
+        // File names can repeat or look alike once shortened; the number does not.
+        function imageNumber(id, image) {
+            for (const family of image ? [] : state.families.values()) { image = (family.members || []).find(v => idOf(v) === id); if (image) break; }
+            if (image?.display_id !== undefined) return `#${image.display_id}`;
+            return image?.image_index !== undefined ? `#${image.image_index + 1}` : `ID …${String(id).replace(/\.[^.]*$/, "").slice(-6)}`;
+        }
         function imageLabel(id) {
-            if (state.names.has(id)) { const name = baseName(state.names.get(id)); return name.length > 32 ? `${name.slice(0, 14)}…${name.slice(-16)}` : name; }
+            if (state.names.has(id)) { const name = baseName(state.names.get(id)); return `${name.length > 32 ? `${name.slice(0, 14)}…${name.slice(-16)}` : name} (${imageNumber(id)})`; }
             for (const family of state.families.values()) { const image = (family.members || []).find(v => idOf(v) === id); if (image) { if (image.display_id !== undefined) return `#${image.display_id}`; if (image.image_index !== undefined) return `#${image.image_index + 1}`; const name = String(image.image_relpath || id).split("/").pop(); return name.length > 24 ? `${name.slice(0, 20)}…` : name; } }
             return String(id).slice(0, 12);
         }
@@ -849,7 +855,7 @@
                 for (const [k, v] of Object.entries({ x: (x - w / 2) * 1000, y: (y - height / 2) * 1000, width: w * 1000, height: height * 1000, fill: "none", stroke: "#65d8ff", "stroke-width": compact ? 5 : 3 })) rect.setAttribute(k, v);
                 const title = document.createElementNS(NS, "title"); title.textContent = `${className(object.class_id)} · label row ${object.label_row ?? object.row ?? "recorded"}`; rect.append(title); svg.append(rect);
             }
-            const label = state.names.has(idOf(image)) ? baseName(fileName(image)) : image.display_id !== undefined ? `#${image.display_id}` : image.image_index !== undefined ? `#${image.image_index + 1}` : imageLabel(idOf(image));
+            const label = state.names.has(idOf(image)) ? `${baseName(fileName(image))} (${imageNumber(idOf(image), image)})` : image.display_id !== undefined ? `#${image.display_id}` : image.image_index !== undefined ? `#${image.image_index + 1}` : imageLabel(idOf(image));
             const detail = h("figcaption", "", `${caption} · ${label} · ${(image.objects || []).length} objects`);
             detail.title = `${fileName(image)} · ${idOf(image)}`;
             frame.append(img, svg); figure.append(frame, detail); return figure;
@@ -861,7 +867,7 @@
                 if (!candidate || !idOf(candidate)) continue;
                 const id = idOf(candidate), witnessId = witness ? idOf(witness) : row.witness_id;
                 const card = h("article", "pruning-impact-card"); card.dataset.candidateId = id;
-                const label = state.names.has(id) ? baseName(fileName(candidate)) : candidate.display_id !== undefined ? `#${candidate.display_id}` : candidate.image_index !== undefined ? `#${candidate.image_index + 1}` : baseName(fileName(candidate));
+                const label = state.names.has(id) ? `${baseName(fileName(candidate))} (${imageNumber(id, candidate)})` : candidate.display_id !== undefined ? `#${candidate.display_id}` : candidate.image_index !== undefined ? `#${candidate.image_index + 1}` : baseName(fileName(candidate));
                 const restorationMeasured = finiteNumber(row.restored_appearance_groups) || finiteNumber(row.restored_objects);
                 const heading = h("div", "pruning-section-heading"); heading.append(h("h4", "", label), h("span", "pruning-badge", restorationMeasured && finiteNumber(row.restoration_rank) ? `Restoration rank ${number(row.restoration_rank)}` : "Strict duplicate review")); card.append(heading);
                 const frames = h("div", "pruning-impact-frames");

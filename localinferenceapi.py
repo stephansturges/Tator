@@ -34288,15 +34288,20 @@ def _openai_caption_batch_submit_worker(job_id: str) -> None:
         )
         batch_id = str(response.get("id") or "").strip()
         if batch_id:
-            latest = batch_smoke.poll_batch(
-                key=key,
-                batch_id=batch_id,
-                output_dir=artifact_dir,
-                poll_seconds=0,
-                wait_seconds=0,
-                timeout=args.timeout,
-            )
-            _openai_caption_batch_refresh_from_response(job, latest)
+            # The batch is submitted, recorded and billed at this point. A failed
+            # status check must not mark it failed; the regular poll refreshes it.
+            try:
+                latest = batch_smoke.poll_batch(
+                    key=key,
+                    batch_id=batch_id,
+                    output_dir=artifact_dir,
+                    poll_seconds=0,
+                    wait_seconds=0,
+                    timeout=args.timeout,
+                )
+                _openai_caption_batch_refresh_from_response(job, latest)
+            except Exception:
+                logger.warning("First status check failed for submitted OpenAI caption Batch %s", job_id, exc_info=True)
     except Exception as exc:
         try:
             job = _openai_caption_batch_read(job_id)
@@ -35048,7 +35053,16 @@ def _openai_caption_batch_poll_job(job_id: str) -> Dict[str, Any]:
             child
             for child in active_children
             if str(child.get("openai_batch_id") or "").strip()
-            and _openai_caption_batch_normalize_status(child.get("status")) not in OPENAI_CAPTION_BATCH_FINAL_STATUSES
+            and (
+                _openai_caption_batch_normalize_status(child.get("status")) not in OPENAI_CAPTION_BATCH_FINAL_STATUSES
+                # Marked failed here although OpenAI never reported an end state:
+                # the batch may still be running and billed, so ask again.
+                or (
+                    _openai_caption_batch_normalize_status(child.get("status")) == "failed"
+                    and str(child.get("openai_status") or "").strip().lower()
+                    not in {"failed", "expired", "cancelled", "completed"}
+                )
+            )
         ][:poll_limit]
         for child in poll_candidates:
             try:

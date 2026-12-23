@@ -29026,23 +29026,30 @@ def _qwen_caption_dataset_active_persisted_job(dataset_id: str) -> Optional[Dict
     if not target:
         return None
     candidates: List[Dict[str, Any]] = []
-    for payload in _iter_persisted_qwen_caption_dataset_job_payloads():
-        if _qwen_caption_dataset_job_hidden_reason(payload):
-            continue
-        if _qwen_caption_dataset_job_cancelled_by_user(payload):
-            continue
+    # Runs on every caption save and read. The compact summaries hold all fields
+    # tested here; full job files are read only for a job that passes the cheap
+    # tests, and the cancelled-owner test, which reads every job file, is last.
+    for payload in _iter_persisted_qwen_caption_dataset_job_summaries():
         request_data = payload.get("request") if isinstance(payload.get("request"), Mapping) else {}
         job_dataset_id = str(request_data.get("dataset_id") or "").strip()
         if job_dataset_id != target:
             continue
         status = str(payload.get("status") or "").strip().lower()
+        if status not in {"interrupted", "cancelling"}:
+            continue
+        if _qwen_caption_dataset_job_hidden_reason(payload):
+            continue
+        if _qwen_caption_dataset_job_cancelled_by_user(payload):
+            continue
         artifact_key = _qwen_caption_dataset_job_artifact_key(payload)
+        runner_lock = _qwen_caption_dataset_artifact_runner_lock(artifact_key)
+        if not runner_lock.get("pid_alive"):
+            continue
         if _qwen_caption_dataset_artifact_cancelled_by_persisted_owner(artifact_key):
             continue
-        runner_lock = _qwen_caption_dataset_artifact_runner_lock(artifact_key)
-        if not runner_lock.get("pid_alive") or status not in {"interrupted", "cancelling"}:
-            continue
-        active = dict(payload)
+        active = dict(
+            _load_qwen_caption_dataset_job_payload(str(payload.get("job_id") or "")) or payload
+        )
         if status == "interrupted":
             active["status"] = "running"
         active["message"] = "Live set-and-forget caption runner is still active"
@@ -36882,10 +36889,12 @@ def _qwen_caption_dataset_compact_discovery_payload(
 def _qwen_caption_dataset_write_discovery_summary(
     destination: Path,
     payload: Mapping[str, Any],
+    *,
+    stat_result: Optional[os.stat_result] = None,
 ) -> None:
     job_path = destination / "job.json"
     try:
-        stat_result = job_path.stat()
+        stat_result = stat_result or job_path.stat()
         envelope = {
             "schema": "qwen-caption-job-discovery-v2",
             "job_json_size": int(stat_result.st_size),
@@ -40879,7 +40888,9 @@ def _qwen_caption_dataset_load_discovery_summary(
         if not isinstance(full_payload, dict):
             return None
         payload = _qwen_caption_dataset_compact_discovery_payload(full_payload)
-        _qwen_caption_dataset_write_discovery_summary(child, full_payload)
+        # Label it with the stat taken before the read: if the job was rewritten
+        # meanwhile, the summary is discarded instead of passing as current.
+        _qwen_caption_dataset_write_discovery_summary(child, full_payload, stat_result=job_stat)
     if str(payload.get("status") or "") in {"queued", "running"}:
         payload["status"] = "interrupted"
         payload["message"] = "Interrupted while backend was not tracking the job"

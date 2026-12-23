@@ -103,6 +103,18 @@ _CALIBRATION_METRIC_SUMMARY_KEYS = ("tp", "fp", "fn", "precision", "recall", "f1
 CALIBRATION_JOB_STATE_FILENAME = "job_state.json"
 CALIBRATION_JOB_STATE_VERSION = 1
 CALIBRATION_JOB_INTERRUPTED_ERROR = "calibration_job_interrupted_after_backend_restart"
+# The prepass did not run for the image at all.
+_PREPASS_NOT_RUN_WARNINGS = (
+    "deep_prepass_image_missing",
+    "deep_prepass_image_open_failed:",
+    "deep_prepass_worker_failed:",
+)
+# The prepass ran, but one of its stages failed (out of memory, model load, ...).
+_PREPASS_STAGE_FAILED_WARNINGS = (
+    "deep_prepass_detector_failed:",
+    "deep_prepass_sam3_text_failed:",
+    "deep_prepass_similarity_failed:",
+)
 
 
 def _resolve_calibration_storage_root(
@@ -120,6 +132,64 @@ def _resolve_calibration_storage_root(
             raise ValueError(f"{error_prefix}_symlink")
         return raw_root.resolve(strict=True)
     return raw_root.resolve(strict=False)
+
+
+def _prepass_record_has_warning(record: Any, prefixes: Tuple[str, ...]) -> bool:
+    warnings = record.get("warnings") if isinstance(record, dict) else None
+    if not isinstance(warnings, list):
+        return False
+    return any(isinstance(item, str) and item.startswith(prefixes) for item in warnings)
+
+
+def _calibration_label_files(
+    root_dir: Path, dataset_id: str, selected: List[str]
+) -> Tuple[Path, List[Tuple[str, Optional[Path]]]]:
+    """Labelmap and per-image label files as tools/label_candidates_iou90.py reads them."""
+    yolo_root = Path(root_dir) / "uploads" / "clip_dataset_uploads" / f"{dataset_id}_yolo"
+    labels: List[Tuple[str, Optional[Path]]] = []
+    for image_name in selected:
+        found: Optional[Path] = None
+        for split in ("val", "train"):
+            candidate = yolo_root / "labels" / split / f"{Path(image_name).stem}.txt"
+            if candidate.exists():
+                found = candidate
+                break
+        labels.append((image_name, found))
+    return yolo_root / "labelmap.txt", labels
+
+
+def _calibration_labels_unavailable_reason(
+    root_dir: Path, dataset_id: str, selected: List[str]
+) -> Optional[str]:
+    """Why the labelling step could not produce any ground truth, or None if it can."""
+    labelmap_path, labels = _calibration_label_files(root_dir, dataset_id, selected)
+    if not labelmap_path.exists():
+        return "calibration_ground_truth_labelmap_missing"
+    if not any(path is not None for _name, path in labels):
+        return "calibration_ground_truth_labels_missing"
+    image_root = Path(root_dir) / "uploads" / "qwen_runs" / "datasets" / dataset_id
+    if not any(
+        path is not None and any((image_root / split / name).exists() for split in ("val", "train"))
+        for name, path in labels
+    ):
+        return "calibration_ground_truth_images_missing"
+    return None
+
+
+def _calibration_labels_fingerprint(root_dir: Path, dataset_id: str, selected: List[str]) -> str:
+    """Identity of the ground truth behind a labelled feature cache."""
+    labelmap_path, labels = _calibration_label_files(root_dir, dataset_id, selected)
+    digest = hashlib.sha1()
+    for name, path in [("labelmap.txt", labelmap_path), *labels]:
+        try:
+            if path is None:
+                raise FileNotFoundError(name)
+            stat = path.stat()
+            entry = [name, f"{path.parent.name}/{path.name}", stat.st_mtime_ns, stat.st_size]
+        except OSError:
+            entry = [name, "missing"]
+        digest.update(json.dumps(entry).encode("utf-8") + b"\n")
+    return digest.hexdigest()
 
 
 def _prepare_calibration_storage_dir(
@@ -1218,7 +1288,10 @@ def _ensure_prepass_jsonl(
     cached_records: Dict[str, Dict[str, Any]] = {}
     for image_name in selected:
         cached = _load_cached_record(image_name)
-        if cached:
+        # A record left behind by a failed run is not a result: retry the image.
+        if cached and not _prepass_record_has_warning(
+            cached, _PREPASS_NOT_RUN_WARNINGS + _PREPASS_STAGE_FAILED_WARNINGS
+        ):
             cached_records[image_name] = cached
 
     processed = len(cached_records)
@@ -1385,6 +1458,15 @@ def _ensure_prepass_jsonl(
     if missing_records:
         sample = ",".join(missing_records[:5])
         raise RuntimeError(f"prepass_cache_incomplete:{len(missing_records)}:{sample}")
+    if output_records and all(
+        _prepass_record_has_warning(record, _PREPASS_NOT_RUN_WARNINGS) for record in output_records
+    ):
+        first_warning = next(
+            item
+            for item in output_records[0]["warnings"]
+            if isinstance(item, str) and item.startswith(_PREPASS_NOT_RUN_WARNINGS)
+        )
+        raise RuntimeError(f"deep_prepass_all_images_failed:{len(output_records)}:{first_warning}")
     output_text = "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in output_records)
     _write_text_atomic(output_path, output_text)
 
@@ -1405,6 +1487,7 @@ def _ensure_prepass_jsonl(
         "prepass_path": output_path,
         "prepass_config_key": prepass_config_key,
         "prepass_key": prepass_key,
+        "prepass_content_hash": hashlib.sha1(output_text.encode("utf-8")).hexdigest(),
         "labelmap_hash": labelmap_hash,
         "glossary_hash": glossary_hash,
         "selected_hash": selected_hash,
@@ -1762,6 +1845,12 @@ def _run_calibration_job(
         selected_hash = hashlib.sha1(json.dumps(selected).encode("utf-8")).hexdigest()
         total = len(selected)
         _persisting_update_fn(job, total=total, processed=0, progress=0.0)
+        # The labelling step comes after the whole prepass: check its inputs first.
+        labels_unavailable = _calibration_labels_unavailable_reason(
+            root_dir, payload.dataset_id, selected
+        )
+        if labels_unavailable:
+            raise http_exception_cls(status_code=412, detail=labels_unavailable)
 
         prepass_path = output_dir / "prepass.jsonl"
         calibration_cache_root = _resolve_calibration_storage_root(
@@ -2390,6 +2479,8 @@ def _run_calibration_job(
         features_key = hash_payload_fn(
             {
                 "prepass_key": prepass_key,
+                # The key names the inputs only; retried images change the records.
+                "prepass_content_hash": prepass_result["prepass_content_hash"],
                 "classifier_id": classifier_id or "",
                 "support_iou": support_iou,
                 "min_crop_size": 4,
@@ -2481,6 +2572,7 @@ def _run_calibration_job(
                 features_cache_meta,
                 {
                     "prepass_key": prepass_key,
+                    "prepass_content_hash": prepass_result["prepass_content_hash"],
                     "features_key": features_key,
                     "features_version": calibration_features_version,
                     "embed_proj_dim": int(embed_proj_dim),
@@ -2492,10 +2584,12 @@ def _run_calibration_job(
             )
             safe_link_fn(features_cache_path, features_path)
 
+        labels_fingerprint = _calibration_labels_fingerprint(root_dir, payload.dataset_id, selected)
         labeled_key = hash_payload_fn(
             {
                 "features_key": features_key,
                 "label_iou": label_iou,
+                "labels_fingerprint": labels_fingerprint,
             }
         )
         labeled_cache_dir = calibration_cache_root / "labeled" / labeled_key
@@ -2541,6 +2635,7 @@ def _run_calibration_job(
                     "features_key": features_key,
                     "labeled_key": labeled_key,
                     "label_iou": label_iou,
+                    "labels_fingerprint": labels_fingerprint,
                 },
             )
             safe_link_fn(labeled_cache_path, labeled_path)

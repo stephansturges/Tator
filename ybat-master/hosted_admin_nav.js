@@ -23,7 +23,9 @@
     const moreTools = [["recipes", "Detection recipes"], ["mining", "SAM3 recipe mining"], ["vocabulary", "SAM3 vocabulary explorer"],
         ["workbench_labeling", "Workbench annotation"], ["workbench_datasets", "Workbench datasets"], ["model_settings", "Model settings"]];
     const workbench = () => Boolean(canvas ? window.TatorHostedBoot?.workbench : workspace.session?.workbench);
-    let nav, toggle, openedLink = false;
+    let nav, toggle, openedLink = false, failures, listed = "", checked = 0;
+    const node = (tag, text) => { const item = document.createElement(tag); if (text !== undefined) item.textContent = text; return item; };
+    const api = (path, body) => canvas ? canvas.api(`/api/hosted${path}`, body) : workspace.api(path, body ? {method: "POST", body} : {});
     function button(parent, label, callback) {
         const item = document.createElement("button"); item.type = "button"; item.textContent = label;
         item.onclick = async () => {
@@ -63,6 +65,38 @@
         if (destination === "datasets") { document.querySelectorAll("dialog[open]").forEach(dialog => dialog.close()); window.scrollTo({top: 0}); return; }
         await window.TatorHostedAnalysis.open(destination);
     }
+    // Jobs that failed or were stopped by a restart stay listed until dismissed.
+    async function checkFailures(now = false) {
+        if (!nav || nav.hidden || document.hidden || (!now && Date.now() - checked < 10000)) return;
+        checked = Date.now();
+        try { showFailures(await api("/job-notices")); }
+        catch (_) { /* The connection notice covers this; ask again later. */ }
+    }
+    function showFailures({notices, more}) {
+        // Redrawing an open list would take the focus from its buttons.
+        const text = JSON.stringify(notices); if (text === listed) return;
+        listed = text;
+        const total = `${notices.length}${more ? "+" : ""}`, list = failures.lastElementChild;
+        failures.hidden = !notices.length || user()?.role !== "admin";
+        if (failures.hidden) failures.open = false;
+        failures.firstElementChild.textContent = `Failed jobs (${total})`;
+        toggle.textContent = failures.hidden ? "Administrator tools" : `Administrator tools · Failed jobs (${total})`;
+        const problem = node("p"); problem.setAttribute("role", "status");
+        const attempt = callback => async () => { try { await callback(); } catch (error) { if (!error.stale) problem.textContent = error.message; } };
+        const dismiss = items => attempt(async () => {
+            await api("/job-notices/dismiss", {operation_id: crypto.randomUUID(), notices: items.map(({kind, job_id, failed_at}) => ({kind, job_id, failed_at}))});
+            await checkFailures(true);
+        });
+        list.replaceChildren(problem);
+        for (const item of notices) {
+            const row = node("div"); row.className = "hosted-failed-job";
+            row.append(node("strong", [item.job, item.image, item.dataset].filter(Boolean).join(" · ")),
+                node("small", `${new Date(item.failed_at * 1000).toLocaleString()}${item.started_by ? ` · started by ${item.started_by}` : ""}`), node("p", item.reason));
+            if (item.open) button(row, "Open", attempt(async () => { if (canvas) await canvas.leaveFor(item.open); else location.assign(item.open); }));
+            button(row, "Dismiss", dismiss([item])); list.append(row);
+        }
+        if (notices.length > 1) button(list, "Dismiss all", dismiss(notices));
+    }
     function mount() {
         if (!nav) {
             nav = document.createElement("nav"); nav.id = "hostedAdminNav"; nav.setAttribute("aria-label", "Administrator tools");
@@ -93,6 +127,16 @@
             for (const [destination, label] of moreTools) button(moreList, label, async () => { more.open = false; await open(destination); });
             more.append(moreSummary, moreList); nav.append(more);
             const jobs = button(nav, "Server jobs", () => open("jobs")); jobs.id = "hostedServerJobs";
+            failures = node("details"); failures.id = "hostedFailedJobs"; failures.hidden = true;
+            const failureList = node("div"); failureList.className = "hosted-training-menu";
+            failures.append(node("summary"), failureList); nav.append(failures);
+            failures.addEventListener("toggle", () => {
+                failureList.style.left = "0px";
+                const overflow = failureList.getBoundingClientRect().right - window.innerWidth + 14;
+                if (failures.open && overflow > 0) failureList.style.left = `${-overflow}px`;
+            });
+            setInterval(checkFailures, 60000);
+            document.addEventListener("visibilitychange", () => checkFailures());
             button(nav, "Tools & models", () => open("models"));
             button(nav, "Analysis presets", () => open("profiles"));
             if (!canvas && window.TatorRelease) {
@@ -106,6 +150,8 @@
         nav.hidden = user()?.role !== "admin";
         const more = nav.querySelector("#hostedMoreTools");
         if (more) more.hidden = !workbench();
+        if (nav.hidden) { failures.hidden = true; failures.lastElementChild.replaceChildren(); listed = ""; checked = 0; }
+        else checkFailures();
     }
     window.addEventListener("tator:hosted-canvas", mount);
     window.addEventListener("tator:hosted-session", mount);

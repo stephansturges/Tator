@@ -41,6 +41,8 @@
             deterministic_recovery_confidence: "enough clean captions to be confident that fallback recoveries stay rare",
         }[check.name] || check.name.replaceAll("_", " ");
     }
+    const restarted = ["control_restarted", "caption_control_stopped", "supervisor_closed"];
+    const errorText = code => !code ? "" : restarted.includes(code) ? " The server restarted. Finished captions are kept; resume the run to continue." : ` Reason: ${code.replaceAll("_", " ")}.`;
     function textInput(value, type = "text") { const e = node("input"); e.type = type; e.value = value; return e; }
     async function refresh(ticket) {
         const rows = await api("/tools/caption-batches");
@@ -92,7 +94,7 @@
     }
     function summarize(detail, job, id, ticket, stopped) {
         detail.replaceChildren(node("h3", `Caption run · ${job.status.replaceAll("_", " ")}`));
-        detail.append(node("p", `${job.result.processed || 0} of ${job.result.total_cases || 0} images processed. ${job.result.failed || 0} failed. Existing annotations have not been replaced.${job.error ? " " + job.error : ""}`));
+        detail.append(node("p", `${job.result.processed || 0} of ${job.result.total_cases || 0} images processed. ${job.result.failed || 0} failed. Existing annotations have not been replaced.${errorText(job.error)}`));
         const certification = job.result.certification;
         if (certification) {
             detail.append(node("strong", certification.status === "certified" ? "Pilot passed its checks" : "Pilot has not passed all checks"));
@@ -134,7 +136,7 @@
         }
         return page;
     }
-    async function open() {
+    async function open(id) {
         clearTimeout(timer); const ticket = ++epoch; datasetId = app.datasetId; selected = null;
         notice.textContent = ""; form.replaceChildren(); history.replaceChildren(); detail.replaceChildren(); dialog.showModal();
         if (!datasetId) { notice.textContent = "Choose a dataset first."; return; }
@@ -197,8 +199,17 @@
         action(form, "Run pilot", () => start(true));
         action(advanced, "Run full dataset without a pilot…", () => start(false));
         await refresh(ticket);
+        if (id) { await show(id, ticket); if (valid(ticket)) detail.scrollIntoView({block: "start"}); }
     }
-    button.onclick = () => { const ticket = epoch + 1; open().catch(e => { if (valid(ticket) && !e.stale) notice.textContent = e.message; }); };
+    function openDialog(id) { const ticket = epoch + 1; open(id).catch(e => { if (valid(ticket) && !e.stale) notice.textContent = e.message; }); }
+    // A failed-job notice links straight to its run.
+    window.addEventListener("load", async () => {
+        const id = new URLSearchParams(location.search).get("caption_run"); if (!id) return;
+        const began = Date.now();
+        while (!window.TatorHostedCanvas?.ready()) { if (Date.now() - began > 30000) return; await new Promise(resolve => setTimeout(resolve, 100)); }
+        openDialog(id);
+    }, {once: true});
+    button.onclick = () => openDialog();
     dialog.addEventListener("close", () => { ++epoch; clearTimeout(timer); });
     window.addEventListener("tator:hosted-session", () => { button.hidden = app.session?.user.role !== "admin"; if (button.hidden) { ++epoch; clearTimeout(timer); dialog.close(); form.replaceChildren(); history.replaceChildren(); detail.replaceChildren(); } });
     window.addEventListener("storage", event => { if (event.key === "tator.hosted.session-event") { ++epoch; clearTimeout(timer); dialog.close(); button.hidden = true; } });

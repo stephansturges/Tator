@@ -344,6 +344,7 @@
         worker_timeout: "The assistance worker took too long and was restarted. Run the tool again.",
         worker_failed: "The assistance worker could not start. It retries automatically; if this repeats, tell the administrator.",
         control_restarted: "The server restarted while this ran. Run the tool again.",
+        supervisor_closed: "The server restarted while this ran. Run the tool again.",
     };
     function runtimeSentence(code, state = "failed") {
         return RUNTIME_SENTENCES[code] || `The tool ${state === "failed" ? "failed" : "stopped"}${code ? ` (${code})` : ""}. Run it again on the current image.`;

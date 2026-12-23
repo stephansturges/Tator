@@ -10,6 +10,11 @@
     const response = value => new Response(JSON.stringify(value), {status: 200, headers: {"content-type": "application/json"}});
     const pick = (value, keys) => Object.fromEntries(keys.filter(key => value[key] !== undefined).map(key => [key, value[key]]));
     const dollars = micro => `$${(Number(micro || 0) / 1000000).toFixed(4)}`;
+    // Stopped by a restart before anything was sent: resuming is free of double charges.
+    const errorText = code => !code ? "" : ["control_restarted", "paid_batch_control_stopped"].includes(code)
+        ? " The server restarted before this batch was sent. Nothing was charged; resume it to send it."
+        : code === "control_restarted_during_submission" ? " The server restarted while this batch was being sent. Check with the provider whether it was accepted."
+        : ` Reason: ${code.replaceAll("_", " ")}.`;
     let dialog, notice, form, list, details, epoch = 0, selected = null, timer = null, datasetId = null, shown = null;
     const activeDataset = () => dashboard?.datasetId || window.TatorHosted?.datasetId;
     const current = ticket => ticket === epoch && dialog?.open && activeDataset() === datasetId;
@@ -77,7 +82,7 @@
     function forget(id) { if (selected !== id) return; clearTimeout(timer); selected = shown = null; details.replaceChildren(); }
     function summarize(details, job, id, ticket, finished) {
         details.replaceChildren(node("h3", `Batch · ${job.status.replaceAll("_", " ")}`));
-        details.append(node("p", `${job.result.accepted_cases || 0} complete caption rows; ${job.result.incomplete_cases || 0} incomplete. No annotation changes are automatic.${job.error ? " " + job.error : ""}`));
+        details.append(node("p", `${job.result.accepted_cases || 0} complete caption rows; ${job.result.incomplete_cases || 0} incomplete. No annotation changes are automatic.${errorText(job.error)}`));
         if (job.cost?.images) {
             const cost = job.cost, open = cost.images - cost.settled_images;
             details.append(node("p", `Cost: ${dollars(cost.charged_microdollars)} reported for ${cost.settled_images} of ${cost.images} images${open ? `; ${open} not settled yet, reserved up to ${dollars(cost.reserved_microdollars)} in total` : ""}.`));
@@ -195,7 +200,7 @@
         if (job.operation_committed && !job.request) return {...job, message: "The earlier command was committed. Access to its source images has since changed."};
         return {...job, dataset_id: job.request.dataset_id, case_count: job.request.image_context ? 1 : job.result.total_cases || job.request.image_ids?.length || job.request_counts.total || 0,
             status: ({queued: "preparing", validating: "in_progress", finalizing: "in_progress", paused: "preparing", submission_unknown: "unknown", completed: "completed_remote"})[job.status] || job.status,
-            openai: job.request.provider_options, message: job.error || "Results remain proposals until you use them on an image."};
+            openai: job.request.provider_options, message: errorText(job.error).trim() || "Results remain proposals until you use them on an image."};
     }
     async function legacyFetch(target, options = {}) {
         const suffix = target.pathname.slice("/qwen/caption/openai_batches".length);

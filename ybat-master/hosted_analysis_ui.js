@@ -14,13 +14,13 @@
     dialog.append(title, node("p", "Every run uses a fixed copy of the confirmed image list and annotation versions. Incoming work is excluded. Heavy compute pauses annotation assistance; manual editing and saving continue."), notice, controls, history, content, close);
     document.body.append(dialog);
     let epoch = 0, datasetId = "", currentJob = null, timer = null, activeRequest = null, cancel = null, selectedOperation = null;
-    const operationNames = {dqe: "Data Quality Explorer", pruning: "Dataset pruning", ingestion: "Data ingestion", clip_training: "Train class predictor", yolo_training: "Train YOLO", sam3_training: "Train SAM3", rfdetr_training: "Train RF-DETR", qwen_training: "Train Qwen", salad_training: "Train SALAD descriptor", caption_export: "Export captions for training"};
+    const operationNames = {dqe: "Data Quality Explorer", pruning: "Dataset pruning", ingestion: "Data ingestion", clip_training: "Train class predictor", yolo_training: "Train YOLO", rfdetr_training: "Train RF-DETR", qwen_training: "Train Qwen", salad_training: "Train SALAD descriptor", caption_export: "Export captions for training"};
     const consumerNames = {...operationNames, statistics: "Dataset statistics", dqe_review: "Qwen visual review"};
     // Trainers whose upstream licence must be accepted for each run, as in the workbench.
     const licences = {yolo_training: "I have read and accept the Ultralytics YOLO licence terms", rfdetr_training: "I have read and accept the RF-DETR licence terms"};
     // Launcher order: the quick, read-only tasks first; exports last.
-    const taskOrder = ["statistics", "dqe", "pruning", "ingestion", "clip_training", "yolo_training", "rfdetr_training", "sam3_training", "qwen_training", "salad_training", "caption_export"];
-    const trainingTasks = new Set(["clip_training", "yolo_training", "sam3_training", "rfdetr_training", "qwen_training"]);
+    const taskOrder = ["statistics", "dqe", "pruning", "ingestion", "clip_training", "yolo_training", "rfdetr_training", "qwen_training", "salad_training", "caption_export"];
+    const trainingTasks = new Set(["clip_training", "yolo_training", "rfdetr_training", "qwen_training"]);
     // Trainers whose result can be installed as a model, and what it becomes.
     const installable = {yolo_training: {kind: "detector", noun: "detector", short: "yolo"}, rfdetr_training: {kind: "detector", noun: "detector", short: "rfdetr"},
         clip_training: {kind: "classifier", noun: "class predictor", short: "class-predictor"}};

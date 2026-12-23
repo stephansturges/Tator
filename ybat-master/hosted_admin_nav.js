@@ -11,13 +11,13 @@
     ];
     const training = [
         ["clip_training", "Class predictor"], ["yolo_training", "YOLO"],
-        ["sam3_training", "SAM3"], ["rfdetr_training", "RF-DETR"],
-        ["qwen_training", "Qwen"], ["salad_training", "SALAD descriptor"],
+        ["rfdetr_training", "RF-DETR"], ["qwen_training", "Qwen"],
+        ["salad_training", "SALAD descriptor"],
     ];
     // With a workbench service, these open the full legacy tabs instead of the
     // hosted snapshot launcher, which stays available as "Server jobs".
     const workbenchTabs = {dqe: "class-split", pruning: "dataset-pruning", ingestion: "data-ingestion", clip_training: "training",
-        yolo_training: "yolo-train", sam3_training: "sam3-train", rfdetr_training: "rfdetr-train", qwen_training: "qwen-train",
+        yolo_training: "yolo-train", rfdetr_training: "rfdetr-train", qwen_training: "qwen-train",
         salad_training: "data-ingestion", recipes: "prepass-builder", mining: "agent-mining", vocabulary: "prompt-helper",
         workbench_datasets: "datasets", model_settings: "detectors", workbench_labeling: "labeling"};
     const moreTools = [["recipes", "Detection recipes"], ["mining", "SAM3 recipe mining"], ["vocabulary", "SAM3 vocabulary explorer"],

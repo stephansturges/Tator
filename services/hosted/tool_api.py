@@ -1325,15 +1325,17 @@ class ToolController:
                 "settings": CaptionSettings().model_dump(), "pilot": PilotSettings().model_dump(), "sample_size": 20, "sample_seed": 0}
             result["available_to_install"] = sorted(self.configuration.get("models", {}))
             result["unavailable_models"] = dict(self.unavailable_models)
-            result["heavy_jobs"] = sorted(self.configuration.get("heavy_jobs", {}))
+            # SAM3 training was removed; an older configuration may still list it.
+            heavy_jobs = {name: value for name, value in self.configuration.get("heavy_jobs", {}).items() if value["operation"] != "sam3_training"}
+            result["heavy_jobs"] = sorted(heavy_jobs)
             result["heavy_job_options"] = {name: {"operation": value["operation"],
                 "label": value.get("label", name), "allowed_parameters": heavy_allowed_parameters(value),
                 "defaults": {key: item for key, item in value.get("defaults", {}).items() if key in value.get("allowed_parameters", [])}}
-                for name, value in self.configuration.get("heavy_jobs", {}).items()}
+                for name, value in heavy_jobs.items()}
             if dataset:
                 # Whether each Incoming diversity task can also compare detected
                 # objects for this dataset, and why not when it cannot.
-                for name, value in self.configuration.get("heavy_jobs", {}).items():
+                for name, value in heavy_jobs.items():
                     if value.get("operation") == "ingestion":
                         mode = self._ingestion_object_mode(actor, dataset_id, value)
                         result["heavy_job_options"][name]["object_mode"] = {key: mode[key] for key in ("available", "reason", "detector", "defaults", "max_boxes_per_image")}

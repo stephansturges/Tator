@@ -28,7 +28,7 @@ from starlette.concurrency import run_in_threadpool
 from .errors import DomainError
 
 TABS = ("labeling", "data-ingestion", "class-split", "dataset-pruning", "prepass-builder", "training",
-        "qwen-train", "sam3-train", "yolo-train", "rfdetr-train", "agent-mining", "prompt-helper",
+        "qwen-train", "yolo-train", "rfdetr-train", "agent-mining", "prompt-helper",
         "datasets", "sam3-prompt-models", "detectors", "active", "qwen", "predictors", "settings")
 HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
                "trailers", "transfer-encoding", "upgrade"}

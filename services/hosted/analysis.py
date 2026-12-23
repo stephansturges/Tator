@@ -23,7 +23,7 @@ from .store import HostedStore, _id, _json
 from .types import Actor, MutationContext
 
 
-CONSUMERS = {"dqe", "dqe_review", "qwen_caption", "caption_export", "ingestion", "salad_training", "pruning", "statistics", "yolo_training", "sam3_training", "rfdetr_training", "qwen_training", "clip_training"}
+CONSUMERS = {"dqe", "dqe_review", "qwen_caption", "caption_export", "ingestion", "salad_training", "pruning", "statistics", "yolo_training", "rfdetr_training", "qwen_training", "clip_training"}
 SNAPSHOT_SCHEMA = "hosted-canonical-snapshot-v1"
 # Parsed snapshot manifests kept in memory, at about 4.5 bytes per JSON byte.
 MANIFEST_CACHE_ENTRIES = 2

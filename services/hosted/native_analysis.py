@@ -31,7 +31,7 @@ from .store import _json
 from utils.run_split import RUN_VALIDATION_SHARE, choose_run_split
 
 
-OPERATIONS = {"statistics", "dqe", "dqe_review", "pruning", "ingestion", "salad_training", "caption_export", "yolo_training", "sam3_training", "rfdetr_training", "qwen_training", "clip_training"}
+OPERATIONS = {"statistics", "dqe", "dqe_review", "pruning", "ingestion", "salad_training", "caption_export", "yolo_training", "rfdetr_training", "qwen_training", "clip_training"}
 NAMESPACES = {"dqe_cache": "class_analysis/cache", "dqe_parent": "class_analysis/review_parent", "pruning_cache": "class_analysis/pruning/cache", "salad_heads": "salad_heads", "huggingface": "home/huggingface", "models": "models", "classifier_cache": "clip_cache",
               # CLIP backbones (e.g. ViT-B-32.pt) where clip.load looks in the child's private HOME.
               "clip": "home/.cache/clip"}
@@ -179,7 +179,6 @@ def native_environment(directory: Path, device: str) -> dict[str, str]:
         "TATOR_SKIP_CLIP_LOAD": "1", "TATOR_INFERENCE_DEVICE": device, "SAM3_DEVICE": device,
         "CLASS_ANALYSIS_ROOT": str(directory / "class_analysis"), "CLASS_ANALYSIS_CACHE_ROOT": str(directory / "class_analysis/cache"),
         "CLASS_ANALYSIS_PURGE_ON_START": "0", "DATASET_ROOT": str(directory / "registry"),
-        "TATOR_SAM3_GENERATED_CONFIG_ROOT": str(directory / "vendor/sam3/sam3/train/configs/generated"),
         "DATASET_LINK_ROOTS": root, "DATASET_TRANSIENT_STATE_ROOT": str(directory / "transient"),
         "DATASET_ANNOTATION_EXPORT_CACHE_ROOT": str(directory / "exports"), "LOCAL_SALAD_HEAD_ROOT": str(directory / "salad_heads"),
         "QWEN_TRAINING_ROOT": str(directory / "qwen_runs"), "SAM3_TRAINING_ROOT": str(directory / "sam3_runs"),
@@ -508,26 +507,6 @@ def _run_classifier(request, manifest, dataset, directory):
             "held_out_test_images": sum(value == "test" for value in membership.values())}
 
 
-def _stage_sam3_sources(directory):
-    """Copy the trusted training package so Hydra-generated files stay private."""
-    source = Path(__file__).resolve().parents[2] / "sam3"
-    if not (source / "sam3/train/train.py").is_file():
-        raise RuntimeError("Bundled SAM3 training sources are not installed")
-    destination = directory / "vendor/sam3"
-    allowed = {".py", ".pyi", ".yaml", ".yml", ".json", ".txt", ".gz", ".so", ".pyd", ".toml", ".jinja"}
-    for path in source.rglob("*"):
-        relative = path.relative_to(source)
-        if any(part in {".git", "__pycache__", "generated"} for part in relative.parts):
-            continue
-        if path.is_symlink():
-            raise RuntimeError("Bundled SAM3 source contains an unqualified symlink")
-        if path.is_file() and path.suffix in allowed:
-            target = destination / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, target)
-    return destination
-
-
 class _LocalUpload:
     """The native upload API reads one immutable source at a time, without HTTP."""
     def __init__(self, path, filename):
@@ -667,21 +646,15 @@ def _run_native(request, manifest, dataset, source, directory):
                       workspace_manifest_path='', snapshot_id=manifest['snapshot_id'], yolo_layout='split', dataset_id='', session_id='')
         config_path.chmod(0o600)
         config_path.write_text(_json(config))
-    private_sam3 = _stage_sam3_sources(directory) if operation == "sam3_training" else None
 
     # This import is permitted ONLY in this fresh confined child, never in the
     # control process or ordinary per-user inference worker.
     import localinferenceapi as api
     if operation in {"dqe", "dqe_review"}:
         _seed_hosted_annotation_entities(api, source, directory)
-    if private_sam3 is not None:
-        # Exact copied vendor code, with the same Hydra package-relative config
-        # name; only its working/generated-file location changes.
-        api.SAM3_VENDOR_ROOT = private_sam3
-        api.SAM3_PACKAGE_ROOT = private_sam3 / "sam3"
     dataset_id = manifest["dataset_id"]
     training_dataset = dataset
-    if operation in {"sam3_training", "qwen_training"}:
+    if operation == "qwen_training":
         training_dataset = directory / "training-input"
         shutil.copytree(dataset, training_dataset, ignore=lambda path, names: {"test"} if Path(path) == dataset else set())
     if operation in {"yolo_training", "rfdetr_training"} and parameters.get("task", "detect") == "segment":
@@ -770,9 +743,6 @@ def _run_native(request, manifest, dataset, source, directory):
         payload = model(**{**parameters, "dataset_id": dataset_id, "dataset_root": None})
         create = api.create_yolo_training_job if operation == "yolo_training" else api.create_rfdetr_training_job
         status = api.get_yolo_training_job if operation == "yolo_training" else api.get_rfdetr_training_job
-    elif operation == "sam3_training":
-        payload = api.Sam3TrainRequest(**{**parameters, "dataset_id": dataset_id, "random_split": False})
-        create, status = api.create_sam3_training_job, api.get_sam3_training_job
     elif operation == "qwen_training":
         converted = api.build_qwen_dataset_from_yolo(dataset_id)
         _complete_qwen_conversion(api, converted, training_dataset, source)

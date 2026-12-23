@@ -474,7 +474,7 @@
     // reference...) select the dataset open in the workbench until you pick
     // another one there yourself.
     const PICKERS = ["qwenCaptionDataset", "dataIngestionReferenceDataset", "qwenAgentDataset", "qwenCalibrationDataset", "trainDatasetSelect",
-        "qwenDatasetSelect", "sam3DatasetSelect", "yoloDatasetSelect", "yoloHeadGraftDataset", "rfdetrDatasetSelect", "agentDatasetSelect",
+        "qwenDatasetSelect", "yoloDatasetSelect", "yoloHeadGraftDataset", "rfdetrDatasetSelect", "agentDatasetSelect",
         "promptHelperDatasetSelect", "datasetGlossaryDataset", "segBuilderDatasetSelect"];
     const pickedHere = new Set();
     let fallbackDataset = "";

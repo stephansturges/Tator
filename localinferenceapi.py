@@ -50885,10 +50885,17 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
     post_revision = _annotation_image_label_revision(post_lines)
     expected_image_sha256 = str(point.get("image_sha256") or "").strip().lower()
     if re.fullmatch(r"[0-9a-f]{64}", expected_image_sha256) is None:
-        raise HTTPException(
-            status_code=HTTP_409_CONFLICT,
-            detail="dual_bbox_annotation_image_identity_missing",
-        )
+        # Analyses do not keep the image hash. The analysed source identity
+        # names the exact image file, so the hash can be read once that matches.
+        expected_image_sha256 = ""
+        if (
+            entity_preconditions["annotation_source_identity"]
+            != expected_source_identity
+        ):
+            raise HTTPException(
+                status_code=HTTP_409_CONFLICT,
+                detail="dual_bbox_annotation_image_identity_missing",
+            )
 
     canonical_post_lines = [
         canonical_label_line(line)
@@ -51048,8 +51055,8 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
                 stored_replay_attestation.get("committed_revision") or ""
             )
             == post_revision
-            and str(stored_replay_attestation.get("image_sha256") or "")
-            == expected_image_sha256
+            and expected_image_sha256
+            in {"", str(stored_replay_attestation.get("image_sha256") or "")}
             and stored_replay_attestation.get("entity_preconditions")
             == entity_preconditions
             and isinstance(
@@ -51127,7 +51134,7 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
         image_path: Path,
         source_identity: str,
     ) -> bool:
-        nonlocal operation, prepared_entity_commit
+        nonlocal operation, prepared_entity_commit, expected_image_sha256
         try:
             entity_store.assert_source_generation(
                 target_source_mode,
@@ -51148,7 +51155,9 @@ def _commit_class_analysis_dual_bbox_annotation_transaction_locked(
                 status_code=HTTP_409_CONFLICT,
                 detail="dual_bbox_annotation_source_identity_stale",
             )
-        if _class_analysis_file_sha256_cached(image_path) != expected_image_sha256:
+        image_sha256 = _class_analysis_file_sha256_cached(image_path)
+        expected_image_sha256 = expected_image_sha256 or image_sha256
+        if image_sha256 != expected_image_sha256:
             raise HTTPException(
                 status_code=HTTP_409_CONFLICT,
                 detail="dual_bbox_annotation_image_identity_stale",

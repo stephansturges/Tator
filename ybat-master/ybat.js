@@ -65300,6 +65300,12 @@ function getClassSplitSingleBboxDeletionUiState(
                 conflict[key] = value;
             }
         });
+        // Deleting a box of the pair needs both box identities.
+        ["current_entity", "other_entity"].forEach((key) => {
+            if (rawConflict[key] && typeof rawConflict[key] === "object") {
+                conflict[key] = { ...rawConflict[key] };
+            }
+        });
         const frontendImageKey = String(
             point.frontend_image_key || point.image_key || ""
         ).trim();
@@ -74139,6 +74145,36 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         return operationId;
     }
 
+    // The server stores an image as "split:relpath"; the page keys it as
+    // "split/relpath". Read receipt records through here so the names match.
+    function classSplitReceiptRecords(receipt) {
+        return (Array.isArray(receipt?.records) ? receipt.records : []).map((record) => ({
+            ...record,
+            image_key: String(record?.image_key || "").replace(/^([^/:]+):/, "$1/"),
+        }));
+    }
+
+    function classSplitImageHasUnsavedEdits(imageKey) {
+        captureAnnotationDirtyStateForImage(imageKey);
+        return annotationSourceState.dirtyRecordsByKey.has(imageKey);
+    }
+
+    // Call after the page's boxes were changed to match committed labels. The
+    // page writes label lines with its own order and precision, so an image
+    // without other edits must be marked saved in the page's form. Otherwise
+    // autosave would rewrite the labels and lose the box identities.
+    function storeClassSplitCommittedLabelLines(imageKey, row, labelLines, hadUnsavedEdits) {
+        annotationSourceState.imageRowsByKey.set(imageKey, row);
+        annotationSourceState.rawLabelLinesByKey.set(imageKey, [...labelLines]);
+        annotationSourceState.savedSnapshotByKey.set(
+            imageKey,
+            serializeAnnotationRecord(hadUnsavedEdits
+                ? { label_lines: labelLines, text_label: row.text_label }
+                : buildAnnotationRecord(imageKey))
+        );
+        captureAnnotationDirtyStateForImage(imageKey);
+    }
+
     function applyClassSplitAnnotationEntityRecordReceipt(context, receipt) {
         const {
             point,
@@ -74155,20 +74191,19 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             row?.split,
             row?.image_relpath
         );
-        const committedRecord = Array.isArray(receipt?.records)
-            ? receipt.records.find((record) => (
-                String(record?.image_key || "") === imageKey
-                || (
-                    receiptImageKey
-                    && String(record?.image_key || "") === receiptImageKey
-                )
-            ))
-            : null;
+        const committedRecord = classSplitReceiptRecords(receipt).find((record) => (
+            record.image_key === imageKey || record.image_key === receiptImageKey
+        ));
         if (!committedRecord || !Array.isArray(committedRecord.label_lines)) {
             return false;
         }
+        const oldBucket = bboxes?.[imageKey]?.[match.className];
+        const boxIsCurrent = match.className === targetClassName
+            || !Array.isArray(oldBucket)
+            || !oldBucket.includes(match.bbox);
         if (
-            String(point?.annotation_entity_record_revision || "")
+            boxIsCurrent
+            && String(point?.annotation_entity_record_revision || "")
                 === String(committedRecord.record_revision || "")
             && JSON.stringify(row?.label_lines || [])
                 === JSON.stringify(committedRecord.label_lines)
@@ -74194,7 +74229,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         const effectiveEntityId = String(
             entityId || actionReceipt?.annotation_entity_id || ""
         ).trim();
-        const oldBucket = bboxes?.[imageKey]?.[match.className];
+        const hadUnsavedEdits = classSplitImageHasUnsavedEdits(imageKey);
         if (Array.isArray(oldBucket)) {
             const currentIndex = oldBucket.indexOf(match.bbox);
             if (currentIndex >= 0) {
@@ -74214,6 +74249,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             if (!Array.isArray(bboxes[imageKey][safeTargetClass])) {
                 bboxes[imageKey][safeTargetClass] = [];
             }
+            match.bbox.class = safeTargetClass;
             match.bbox._dataset_annotation_entity_revision = Number(
                 updatedEntity?.entity_revision || entityRevision + 1
             );
@@ -74257,19 +74293,12 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 committedRecord.annotation_record_revision
             );
         }
-        annotationSourceState.imageRowsByKey.set(imageKey, row);
-        annotationSourceState.rawLabelLinesByKey.set(
+        storeClassSplitCommittedLabelLines(
             imageKey,
-            [...committedRecord.label_lines]
+            row,
+            committedRecord.label_lines,
+            hadUnsavedEdits
         );
-        annotationSourceState.savedSnapshotByKey.set(
-            imageKey,
-            serializeAnnotationRecord({
-                label_lines: committedRecord.label_lines,
-                text_label: String(row.text_label || ""),
-            })
-        );
-        annotationSourceState.dirtyRecordsByKey.delete(imageKey);
         const sessionRevision = Number(receipt.annotation_snapshot?.session_revision);
         if (Number.isFinite(sessionRevision)) {
             annotationSourceState.sessionRevision = sessionRevision;
@@ -74288,9 +74317,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             ...(Array.isArray(entry?.resolvedPointIds) ? entry.resolvedPointIds : []),
             ...(Array.isArray(entry?.pointIds) ? entry.pointIds : []),
         ].map((value) => String(value || "").trim()).filter(Boolean)));
-        const committedRecord = Array.isArray(receipt?.records)
-            ? receipt.records[0]
-            : null;
+        const committedRecord = classSplitReceiptRecords(receipt)[0] || null;
         const deletedPoint = getClassSplitPointById(deletedPointId);
         const match = deletedPoint ? findClassSplitBboxMatch(deletedPoint) : null;
         const imageKey = String(
@@ -74322,6 +74349,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             }
         }
         if (!applied && row && committedRecord && Array.isArray(committedRecord.label_lines)) {
+            const hadUnsavedEdits = classSplitImageHasUnsavedEdits(imageKey);
             row.label_lines = [...committedRecord.label_lines];
             row.annotation_entities = Array.isArray(committedRecord.annotation_entities)
                 ? committedRecord.annotation_entities.map((entity) => ({ ...entity }))
@@ -74334,19 +74362,12 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             row.annotation_entity_record_revision = String(
                 committedRecord.record_revision || ""
             );
-            annotationSourceState.imageRowsByKey.set(imageKey, row);
-            annotationSourceState.rawLabelLinesByKey.set(
+            storeClassSplitCommittedLabelLines(
                 imageKey,
-                [...committedRecord.label_lines]
+                row,
+                committedRecord.label_lines,
+                hadUnsavedEdits
             );
-            annotationSourceState.savedSnapshotByKey.set(
-                imageKey,
-                serializeAnnotationRecord({
-                    label_lines: committedRecord.label_lines,
-                    text_label: String(row.text_label || ""),
-                })
-            );
-            annotationSourceState.dirtyRecordsByKey.delete(imageKey);
         }
         const entityResults = new Map(
             (Array.isArray(receipt?.annotation_entity_results)
@@ -75152,8 +75173,8 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         const reviewFailures = new Map();
         let sessionRevision = null;
         (Array.isArray(receipts) ? receipts : []).forEach((receipt) => {
-            (receipt?.records || []).forEach((record) => {
-                records.set(String(record?.image_key || ""), record);
+            classSplitReceiptRecords(receipt).forEach((record) => {
+                records.set(record.image_key, record);
             });
             (receipt?.actions || []).forEach((action) => {
                 actions.set(String(action?.point_id || ""), action);
@@ -75956,6 +75977,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             if (!committedRecord) {
                 return;
             }
+            const hadUnsavedEdits = classSplitImageHasUnsavedEdits(context.imageKey);
             const oldBucket = bboxes?.[context.imageKey]?.[context.match.className];
             if (Array.isArray(oldBucket)) {
                 const index = oldBucket.indexOf(context.match.bbox);
@@ -75986,6 +76008,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                     ))?.annotation_entity_id
                     || ""
                 );
+                context.match.bbox.class = targetClass;
                 context.match.bbox._dataset_annotation_entity_id = effectiveEntityId;
                 context.match.bbox._dataset_annotation_entity_revision = Number(
                     updatedEntity?.entity_revision || context.entityRevision + 1
@@ -75996,6 +76019,8 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 bboxes[context.imageKey][targetClass].push(context.match.bbox);
                 updateClassSplitSummaryClassCounts(context.point.class_name, targetClass);
                 context.point.class_name = targetClass;
+            } else {
+                context.point.annotation_deleted = true;
             }
             context.row.label_lines = [...committedRecord.label_lines];
             context.row.annotation_entities = committedRecord.annotation_entities.map(
@@ -76017,19 +76042,12 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                     committedRecord.annotation_record_revision
                 );
             }
-            annotationSourceState.imageRowsByKey.set(context.imageKey, context.row);
-            annotationSourceState.rawLabelLinesByKey.set(
+            storeClassSplitCommittedLabelLines(
                 context.imageKey,
-                [...committedRecord.label_lines]
+                context.row,
+                committedRecord.label_lines,
+                hadUnsavedEdits
             );
-            annotationSourceState.savedSnapshotByKey.set(
-                context.imageKey,
-                serializeAnnotationRecord({
-                    label_lines: committedRecord.label_lines,
-                    text_label: String(context.row.text_label || ""),
-                })
-            );
-            annotationSourceState.dirtyRecordsByKey.delete(context.imageKey);
         });
         const sessionRevision = Number(receipt?.annotation_snapshot?.session_revision);
         if (Number.isFinite(sessionRevision)) {
@@ -77097,7 +77115,9 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         const committedRevision = await classSplitAnnotationLabelRevision(
             postRecord?.label_lines
         );
-        const imageSha256 = String(point?.image_sha256 || "").trim().toLowerCase();
+        const imageSha256 = String(
+            point?.image_sha256 || attestation?.image_sha256 || ""
+        ).trim().toLowerCase();
         const attestationStatus = String(attestation?.status || "").trim();
         const resultStatus = String(result?.status || "").trim();
         const pairReviewKey = String(attestation?.pair_review_key || "").trim();
@@ -77112,7 +77132,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             || attestation?.schema !== CLASS_SPLIT_DUAL_BBOX_COMMIT_SCHEMA
             || attestation?.committed !== true
             || !["committed", "already_committed"].includes(attestationStatus)
-            || resultStatus !== attestationStatus
+            || !["complete", attestationStatus].includes(resultStatus)
             || String(attestation?.operation_id || "").trim() !== operationId
             || String(attestation?.analysis_job_id || "").trim() !== jobId
             || String(attestation?.point_id || "").trim() !== pointId
@@ -77134,13 +77154,18 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 !== committedRevision
             || String(result?.annotation_source_identity || "").trim()
                 !== expectedSourceIdentity
-            || String(attestation?.entity_record_revision || "").trim()
+            || String(attestation?.entity_preconditions?.record_revision || "").trim()
                 !== expectedEntityRecordRevision
+            || !CLASS_SPLIT_ANNOTATION_REVISION_PATTERN.test(
+                String(attestation?.entity_record_revision || "").trim()
+            )
             || String(result?.annotation_entity_record_revision || "").trim()
-                !== expectedEntityRecordRevision
-            || classSplitCanonicalJson(
-                attestation?.entity_preconditions || null
-            ) !== classSplitCanonicalJson(entityPreconditions)
+                !== String(attestation.entity_record_revision).trim()
+            || ["current", "other"].some((role) => (
+                classSplitCanonicalJson(
+                    attestation?.entity_preconditions?.[role] || null
+                ) !== classSplitCanonicalJson(entityPreconditions[role])
+            ))
             || !Array.isArray(attestation?.entity_results)
             || attestation.entity_results.length !== 2
             || classSplitCanonicalJson(
@@ -77227,14 +77252,18 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         const expectedAnnotationRecordRevision = String(
             row.annotation_record_revision || ""
         ).trim();
-        const expectedEntityRecordRevision = String(
-            row.annotation_entity_record_revision || ""
-        ).trim();
         const expectedSourceIdentity = String(
             row.annotation_source_identity || ""
         ).trim();
         const currentEntity = contract.conflict?.current_entity;
         const otherEntity = contract.conflict?.other_entity;
+        // Rows opened before the analysis have no entity revision yet; the
+        // server still checks the analysed one before it deletes anything.
+        const expectedEntityRecordRevision = String(
+            row.annotation_entity_record_revision
+            || currentEntity?.record_revision
+            || ""
+        ).trim();
         const entityPreconditions = {
             current: {
                 annotation_entity_id: String(
@@ -77267,10 +77296,8 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 entityPreconditions.other.entity_revision
             )
             || entityPreconditions.other.entity_revision <= 0
-            || String(currentEntity?.record_revision || "").trim()
-                !== expectedEntityRecordRevision
-            || String(otherEntity?.record_revision || "").trim()
-                !== expectedEntityRecordRevision
+            || !currentEntity?.record_revision
+            || !otherEntity?.record_revision
         ) {
             const detail = {
                 code: "annotation_entity_changed_rerun_required",
@@ -77292,19 +77319,42 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             error.annotationTransactionCommitted = false;
             throw error;
         }
+        if (
+            String(currentEntity?.record_revision || "").trim()
+                !== expectedEntityRecordRevision
+            || String(otherEntity?.record_revision || "").trim()
+                !== expectedEntityRecordRevision
+        ) {
+            // Only this image is newer than the analysis; the rest stays usable.
+            const error = new Error(
+                "This image was corrected after the analysis. Rerun the analysis before deleting one of these two boxes."
+            );
+            error.annotationTransactionCommitted = false;
+            throw error;
+        }
         const annotationTarget = getClassSplitAnnotationTarget(contract.point);
         if (!annotationTarget) {
             throw new Error("The active annotation source no longer matches this analysis.");
         }
+        // Drop only the deleted row. Writing every box again in the page's
+        // precision would change the other rows, which the server refuses.
+        const targetBbox = exactTarget?.match?.bbox;
+        const targetLineIndex = Number(targetBbox?._dataset_source_line_index);
+        const rowLabelLines = normalizeAnnotationLabelLines(row.label_lines);
+        const targetLineIsKnown = Number.isInteger(targetLineIndex)
+            && rowLabelLines[targetLineIndex]
+                === String(targetBbox?._dataset_source_label_line || "").trim();
         const postRecord = {
             split: String(row.split || annotationTarget.split || "train"),
             image_relpath: String(
                 row.image_relpath || annotationTarget.image_relpath || ""
             ),
-            label_lines: serializeDatasetBboxesForImage(
-                imageKey,
-                alreadyAbsent ? {} : { excludeBbox: exactTarget.match.bbox }
-            ),
+            label_lines: targetLineIsKnown
+                ? rowLabelLines.filter((_line, index) => index !== targetLineIndex)
+                : serializeDatasetBboxesForImage(
+                    imageKey,
+                    alreadyAbsent ? {} : { excludeBbox: exactTarget.match.bbox }
+                ),
         };
         const operationId = `dual_bbox:${createClassSplitTrainingClientActionId()}`;
         const reviewClientActionId = operationId;
@@ -77360,7 +77410,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         );
         await optimisticGraphMutation.completion;
         const endpoint = `${requestContext.apiRoot}/class_analysis/jobs/${encodeURIComponent(safeJobId)}/points/${encodeURIComponent(contract.conflict.point_id)}/dual_bbox_annotation_transaction`;
-        const acceptCommittedReceipt = async (result) => {
+        const acceptCommittedReceipt = async (result, recovered = false) => {
             let attestation = null;
             try {
                 attestation = await validateClassSplitDualBBoxDeletionReceipt(
@@ -77411,7 +77461,12 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 attestation,
                 target,
                 exactTarget,
-                alreadyAbsent,
+                // Recovery has already taken the deleted box off the page.
+                alreadyAbsent: alreadyAbsent || (
+                    recovered
+                    && !(bboxes[imageKey]?.[exactTarget.match.className] || [])
+                        .includes(targetBbox)
+                ),
                 imageKey,
                 postRecord,
                 savedReview: {
@@ -77453,7 +77508,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                         }
                     );
                     if (resolution.kind === "complete") {
-                        return acceptCommittedReceipt(resolution.receipt || {});
+                        return acceptCommittedReceipt(resolution.receipt || {}, true);
                     }
                     const error = new Error(
                         resolution.error || serverError
@@ -77481,7 +77536,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                         }
                     );
                     if (resolution.kind === "complete") {
-                        return acceptCommittedReceipt(resolution.receipt || {});
+                        return acceptCommittedReceipt(resolution.receipt || {}, true);
                     }
                     if (error && typeof error === "object") {
                         error.annotationResolutionChecked = true;
@@ -77535,24 +77590,15 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
     }
 
     function applyClassSplitDualBBoxTransactionLocally(transaction) {
+        const imageKey = transaction.imageKey;
+        const hadUnsavedEdits = classSplitImageHasUnsavedEdits(imageKey);
         const removal = transaction.alreadyAbsent
             ? null
             : removeClassSplitDualBBoxLocally(
                 transaction.target,
                 transaction.exactTarget
             );
-        const imageKey = transaction.imageKey;
         const row = annotationSourceState.imageRowsByKey.get(imageKey);
-        const sentRecord = {
-            ...transaction.postRecord,
-            text_label: String(row?.text_label || ""),
-        };
-        const sentSnapshot = serializeAnnotationRecord(sentRecord);
-        annotationSourceState.savedSnapshotByKey.set(imageKey, sentSnapshot);
-        annotationSourceState.rawLabelLinesByKey.set(
-            imageKey,
-            [...transaction.postRecord.label_lines]
-        );
         if (row) {
             row.label_lines = [...transaction.postRecord.label_lines];
             row.annotation_record_revision = String(
@@ -77589,11 +77635,12 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                     }
                     : entity;
             }).filter((entity) => !entity?.deleted);
-            annotationSourceState.imageRowsByKey.set(imageKey, row);
-        }
-        const currentRecord = buildAnnotationRecord(imageKey);
-        if (serializeAnnotationRecord(currentRecord) === sentSnapshot) {
-            annotationSourceState.dirtyRecordsByKey.delete(imageKey);
+            storeClassSplitCommittedLabelLines(
+                imageKey,
+                row,
+                transaction.postRecord.label_lines,
+                hadUnsavedEdits
+            );
         }
         if (Number.isFinite(Number(transaction.result.session_revision))) {
             annotationSourceState.sessionRevision = Number(

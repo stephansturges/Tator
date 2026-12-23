@@ -330,8 +330,11 @@ class HostedMedia:
     def reference(view: dict) -> ArtifactRef:
         return ArtifactRef(view["sha256"], view["size_bytes"])
 
-    def stage(self, source: bytes | BinaryIO | str | Path) -> dict:
-        """Validate source and working bytes before membership, without refs.
+    def stage(self, source: bytes | BinaryIO | str | Path, info: MediaInfo | None = None) -> dict:
+        """Validate and store the source bytes before membership, without refs.
+
+        ``info`` is the caller's own inspect_media() result for these bytes, so
+        they are not decoded again; put_bytes still checks their digest.
 
         Admission callers hold artifacts.exclusive() through their membership
         transaction. A failed import leaves an ordinary collectible orphan;
@@ -339,9 +342,9 @@ class HostedMedia:
         the immutable working representation on its first actual consumption.
         """
         original = _read(source)
-        _, view = working_media_bytes(original)
-        self.artifacts.put_bytes(original, expected_sha256=view["source_sha256"])
-        return view
+        info = info or inspect_media(original)
+        self.artifacts.put_bytes(original, expected_sha256=info.source_sha256)
+        return {"source_sha256": info.source_sha256, "source_size_bytes": info.size_bytes}
 
     def ingest(self, source: bytes | BinaryIO | str | Path) -> dict:
         original = _read(source)

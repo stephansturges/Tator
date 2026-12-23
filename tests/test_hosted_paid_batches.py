@@ -288,7 +288,9 @@ def _oriented_batch_image(system, encoding):
     exif = Image.Exif(); exif[274] = 6
     data = io.BytesIO(); picture.save(data, format=encoding, exif=exif)
     original = data.getvalue()
-    view = system['controller'].media.stage(original)
+    from services.hosted.media import working_media_bytes
+    system['controller'].media.stage(original)
+    view = working_media_bytes(original)[1]
     store, admin = system['store'], system['admin']
     image = store.import_image(admin, system['dataset']['id'], view['source_sha256'], 'oriented.' + encoding.lower(), {}, op(),
         width=64, height=48, size_bytes=len(original))

@@ -656,7 +656,7 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         filename = str(file.filename or "image").replace("\\", "/").rsplit("/", 1)[-1]
         info = inspect_media(file.file)
         with artifacts.exclusive():
-            media_store.stage(file.file)
+            media_store.stage(file.file, info)
             if yolo_labels is not None:
                 result = store.import_yolo_image(identity, dataset_id, info.source_sha256, filename, yolo_labels, names,
                                                 expected_class_version, operation_id, width=info.width, height=info.height, size_bytes=info.size_bytes,

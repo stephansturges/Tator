@@ -242,13 +242,14 @@ def test_historical_media_audit_reports_ambiguity_and_corruption_without_mutatio
 
 
 def test_failed_admission_does_not_permanently_retain_media_views(workspace):
-    from services.hosted.media import HostedMedia
+    from services.hosted.media import HostedMedia, working_media_bytes
     store, _, artifacts, operations, admin, _, ds, _ = workspace
     stream = io.BytesIO(); exif = Image.Exif(); exif[274] = 6
     Image.new("RGB", (64, 48), "purple").save(stream, format="JPEG", exif=exif)
     data = stream.getvalue(); media = HostedMedia(store, artifacts)
+    view = working_media_bytes(data)[1]
     with artifacts.exclusive():
-        view = media.stage(data)
+        assert media.stage(data)["source_sha256"] == view["source_sha256"]
         with pytest.raises(DomainError, match="dataset_not_found"):
             store.import_image(admin, "unknown-dataset", view["source_sha256"], "example.jpg", {}, "rejected-import", width=64, height=48, size_bytes=len(data))
     with store.read_connection() as con:

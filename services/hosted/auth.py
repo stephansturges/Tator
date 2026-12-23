@@ -277,25 +277,54 @@ class AuthService:
         """Paid work: the boxes in the images each person handed in since their
         latest count reset. An image counts once, at its latest submission. One
         returned for changes stops counting until it is handed in again; one
-        waiting for review counts already (``waiting`` says how many)."""
-        rows = db.execute(f"""SELECT who, version_id, created_at,
-                    sid IN (SELECT submission_id FROM hosted_reviews WHERE action='approved' AND submission_id IS NOT NULL) AS approved
-                FROM (SELECT s.actor_id AS who, s.version_id, s.created_at, s.id AS sid,
+        waiting for review counts already (``waiting`` says how many). A reset
+        settles what counted at that moment, so an image handed in again after
+        it adds only the boxes above the number already settled."""
+        rows = db.execute(f"""SELECT who, img, version_id, created_at,
+                    sid IN (SELECT active_submission FROM hosted_images WHERE state='submitted' AND active_submission IS NOT NULL) AS waiting
+                FROM (SELECT s.actor_id AS who, s.image_id AS img, s.version_id, s.created_at, s.id AS sid,
                              ROW_NUMBER() OVER (PARTITION BY s.actor_id, s.image_id ORDER BY s.created_at DESC, s.rowid DESC) AS n
                       FROM hosted_submissions s{" WHERE s.actor_id=?" if user_id else ""}) latest
                 LEFT JOIN (SELECT user_id, MAX(reset_at) AS since FROM hosted_work_count_resets GROUP BY user_id) z ON z.user_id=latest.who
                 WHERE n=1 AND created_at >= COALESCE(z.since, 0)
                   AND sid NOT IN (SELECT submission_id FROM hosted_reviews WHERE action='returned' AND submission_id IS NOT NULL)""",
                           (user_id,) if user_id else ()).fetchall()
-        totals = self._box_totals(db, [row["version_id"] for row in rows])
+        settled = self._settled_versions(db, {(row["who"], row["img"]) for row in rows}, user_id)
+        totals = self._box_totals(db, [row["version_id"] for row in rows] + [version for versions in settled.values() for version in versions])
         work: dict[str, dict] = {}
         for row in rows:
             entry = work.setdefault(row["who"], self._no_handed_in())
+            paid = max((totals[version] for version in settled.get((row["who"], row["img"]), ())), default=0)
             entry["images"] += 1
-            entry["boxes"] += totals[row["version_id"]]
-            entry["waiting"] += 0 if row["approved"] else 1
+            entry["boxes"] += max(0, totals[row["version_id"]] - paid)
+            entry["waiting"] += 1 if row["waiting"] else 0
             entry["last_at"] = max(entry["last_at"] or 0, row["created_at"])
         return work
+
+    @staticmethod
+    def _settled_versions(db, wanted: set[tuple[str, str]], user_id: str | None) -> dict[tuple[str, str], set[str]]:
+        """For each wanted (person, image): the versions that counted at one of
+        the person's resets, being the latest hand-in then and not returned."""
+        resets: dict[str, list[float]] = {}
+        for row in db.execute(f"SELECT user_id, reset_at FROM hosted_work_count_resets{' WHERE user_id=?' if user_id else ''} ORDER BY reset_at",
+                              (user_id,) if user_id else ()):
+            resets.setdefault(row["user_id"], []).append(row["reset_at"])
+        settled: dict[tuple[str, str], set[str]] = {}
+        for who, moments in resets.items():
+            if not any(person == who for person, _ in wanted):
+                continue
+            earlier: dict[str, list] = {}
+            for row in db.execute("""SELECT s.image_id, s.version_id, s.created_at,
+                        (SELECT MIN(r.created_at) FROM hosted_reviews r WHERE r.submission_id=s.id AND r.action='returned') AS returned_at
+                    FROM hosted_submissions s WHERE s.actor_id=? AND s.created_at < ? ORDER BY s.created_at, s.rowid""", (who, moments[-1])):
+                if (who, row["image_id"]) in wanted:
+                    earlier.setdefault(row["image_id"], []).append(row)
+            for image_id, hand_ins in earlier.items():
+                for moment in moments:
+                    before = [row for row in hand_ins if row["created_at"] < moment]
+                    if before and (before[-1]["returned_at"] is None or before[-1]["returned_at"] >= moment):
+                        settled.setdefault((who, image_id), set()).add(before[-1]["version_id"])
+        return settled
 
     def _box_totals(self, db, versions: list[str]) -> dict[str, int]:
         """Objects in each annotation version. Versions never change."""

@@ -340,10 +340,12 @@ empty for no pay. Their row then shows **Handed in**: the images they
 submitted since the last reset, the boxes in them and what those earned. An
 image counts once, at its latest hand-in, as soon as it is submitted, so images
 still waiting for review are included and listed. One returned for changes
-stops counting until it is handed in again. Every box in a handed-in image
-counts, including pre-labels they kept. The annotator sees the same total roll
-up after each hand-in. **Reset count** also starts the earnings again from zero,
-for example after paying them.
+stops counting until it is handed in again; one you withdraw keeps counting.
+Every box in a handed-in image counts, including pre-labels they kept. The
+annotator sees the same total roll up after each hand-in. **Reset count** also
+starts the earnings again from zero, for example after paying them. If an image
+that counted before the reset is handed in again later, only the boxes above
+the number already counted are added.
 
 After ten wrong passwords for one username, signing in is paused for 15
 minutes. Setting a new password, by a link or by an administrator, ends that

@@ -700,7 +700,7 @@
                 const line = node("span", undefined, "hosted-user-earned");
                 const worth = user.box_rate ? ` · earned ${money(handed.value || 0, user.box_currency)} at ${money(user.box_rate, user.box_currency, 6)} per box` : "";
                 line.textContent = `Handed in: ${count(handed.images, "image")} · ${count(handed.boxes, "box", "boxes")}${worth}${handed.waiting ? ` · ${handed.waiting.toLocaleString()} waiting for review` : ""}`;
-                line.title = "Each image counts once, at its latest hand-in since the reset, including images still waiting for review. One returned for changes counts again when it is handed in again.";
+                line.title = "Each image counts once, at its latest hand-in since the reset, including images still waiting for review. One returned for changes counts again when it is handed in again; if it already counted before the reset, only extra boxes are added.";
                 done.append(node("br"), line);
             }
             const fields = node("div", undefined, "hosted-inline-fields");

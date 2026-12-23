@@ -909,21 +909,6 @@ def _yolo_resolve_device_impl(
     }
 
 
-def _yolo_device_arg_impl(
-    devices: Optional[List[int]],
-    accelerator: Optional[str] = None,
-    *,
-    torch_module: Any = None,
-    allow_mps: bool = True,
-) -> Optional[str]:
-    return _yolo_resolve_device_impl(
-        devices,
-        accelerator,
-        torch_module=torch_module,
-        allow_mps=allow_mps,
-    ).get("device_arg")
-
-
 def _clean_rfdetr_cuda_devices_impl(devices: Optional[List[int]]) -> List[int]:
     if not devices:
         return []

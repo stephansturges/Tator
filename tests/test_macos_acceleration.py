@@ -10,7 +10,6 @@ from services.sam3_runtime import (
 )
 from services.detectors import (
     _rfdetr_resolve_device_impl,
-    _yolo_device_arg_impl,
     _yolo_resolve_device_impl,
 )
 from utils.gpu import _resolve_torch_inference_device_impl, _torch_mps_available_impl
@@ -111,7 +110,6 @@ def test_yolo_training_preserves_cuda_device_ids() -> None:
 
     assert out["resolved_accelerator"] == "cuda"
     assert out["device_arg"] == "0,1"
-    assert _yolo_device_arg_impl([0, "1"], torch_module=torch) == "0,1"
 
 
 def test_yolo_training_rejects_cuda_device_ids_when_cuda_absent() -> None:

@@ -31,6 +31,7 @@ from services.hosted.providers import SnapshotAuthority
 from services.hosted.types import Actor, MutationContext
 
 MAX_BATCH_INPUT_BYTES = 200 * 1024 * 1024
+MAX_POLL_FAILURES = 120  # One hour of consecutive failures at one poll per 30 s.
 
 
 def _json(value):
@@ -399,9 +400,23 @@ class PaidBatches:
                 if row["state"] == "submission_unknown":
                     return
                 self._submit(job_id)
+            failures = 0
             while not self.stop.is_set():
                 row = self._row(None,job_id,monitoring=True)
-                status = json.loads(row['remote_json'])['status'] if self.gateway.accounts.terminal_batch(row) else self._poll(job_id)
+                try:
+                    # After a refused cancellation, read the state instead: the
+                    # provider also refuses to cancel a batch that has finished.
+                    status = json.loads(row['remote_json'])['status'] if self.gateway.accounts.terminal_batch(row) else self._poll(job_id, cancel=failures % 2 == 0)
+                    failures = 0
+                except (httpx.HTTPError, ValueError, DomainError) as exc:
+                    # The remote batch keeps running (and billing) through an
+                    # outage or rate limit here, so keep watching it.
+                    failures += 1
+                    code = exc.code if isinstance(exc, DomainError) else "paid_batch_provider_request_failed"
+                    if code != "paid_batch_provider_request_failed" or failures >= MAX_POLL_FAILURES:
+                        raise
+                    self._update(job_id, error=code)
+                    status = None
                 if status in {"completed", "failed", "expired", "cancelled"}:
                     self._collect(job_id)
                     return
@@ -550,11 +565,11 @@ class PaidBatches:
             raise DomainError("paid_batch_remote_id_invalid", 502)
         return value
 
-    def _poll(self, job_id):
+    def _poll(self, job_id, *, cancel=True):
         row = self._row(None, job_id, monitoring=True)
         remote_id = self._remote_id(row["remote_id"])
         secret = self._key(job_id, admission=False)
-        if row["cancel_requested"] and row["state"] not in {"cancelling", "cancelled", "completed", "failed", "expired"}:
+        if cancel and row["cancel_requested"] and row["state"] not in {"cancelling", "cancelled", "completed", "failed", "expired"}:
             response = self.transport.request(secret, "POST", "/batches/" + remote_id + "/cancel")
         else:
             response = self.transport.request(secret, "GET", "/batches/" + remote_id)

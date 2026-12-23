@@ -1368,7 +1368,7 @@
             journal: (value) => dqeSessionStore.record("switch", value),
             busy: setDqeWorkspaceBusy,
             assertCanSwitch() {
-                if (dqeWorkspaceBusy || dqeViewerLeasePromise || classSplitState.active || classSplitState.startupOperation || imageLoadInProgress || qwenCaptionBatchActive || qwenCaptionArchiveMutationActive() || magicTweakRunning || isAutoLabelUsingCurrentAnnotationSession() || classSplitState.sessionPersistenceOperation) throw new Error("Finish the current analysis, upload, labeling or export operation before opening another workspace.");
+                if (dqeWorkspaceBusy || dqeViewerLeasePromise || classSplitState.active || classSplitState.startupOperation || imageLoadInProgress || qwenCaptionBatchActive || qwenCaptionArchiveMutationActive() || magicTweakRunning || classSplitState.sessionPersistenceOperation) throw new Error("Finish the current analysis, upload, labeling or export operation before opening another workspace.");
             },
             async heartbeat(context) {
                 if (context.reservation?.lease_id) await dqeLibrary.request(`/leases/${encodeURIComponent(context.reservation.lease_id)}/heartbeat`, dqeJson("POST", { lease_token: context.reservation.lease_token }), context);
@@ -4713,20 +4713,6 @@ const AUTOMATION_LOCKED_TABS = new Set([
         calibrationReportBoundary: null,
         calibrationReportUncertainty: null,
         calibrationReportDiagnostics: null,
-        autoLabelStatus: null,
-        autoLabelModeSummary: null,
-        autoLabelMaxImages: null,
-        autoLabelSplit: null,
-        autoLabelUnlabeledOnly: null,
-        autoLabelClassNames: null,
-        autoLabelWindowMode: null,
-        autoLabelOverlap: null,
-        autoLabelUsePlannerCaption: null,
-        autoLabelRun: null,
-        autoLabelCancel: null,
-        autoLabelProgressWrap: null,
-        autoLabelProgressFill: null,
-        autoLabelProgressText: null,
         agentEnsembleJob: null,
         agentEnsembleRefresh: null,
         agentDetectorRefresh: null,
@@ -6026,17 +6012,6 @@ const AUTOMATION_LOCKED_TABS = new Set([
         pollRequestId: 0,
         startInFlight: false,
         cancelInFlight: false,
-    };
-    const qwenAutoLabelState = {
-        jobId: null,
-        overlay: null,
-        timerId: null,
-        pollInFlight: false,
-        pollRequestId: 0,
-        startInFlight: false,
-        cancelInFlight: false,
-        lastJob: null,
-        annotationSessionId: "",
     };
     const calibrationProgressCallbacks = new Set();
     const CAPTION_PRESETS = [
@@ -7527,18 +7502,6 @@ const sam3TrainState = {
         return Object.values(buckets).some((items) => Array.isArray(items) && items.length > 0);
     }
 
-    function isAutoLabelUsingCurrentAnnotationSession() {
-        if (!isAnnotationDatasetModeActive()) {
-            return false;
-        }
-        if (!qwenAutoLabelState.jobId && !qwenAutoLabelState.startInFlight) {
-            return false;
-        }
-        const runningSessionId = String(qwenAutoLabelState.annotationSessionId || "").trim();
-        const currentSessionId = String(annotationSourceState.lockSessionId || "").trim();
-        return !!runningSessionId && !!currentSessionId && runningSessionId === currentSessionId;
-    }
-
     function isAnnotationMutationBlocked({
         allowLibrarySave = false,
         ignoreCurrentImageHydration = false,
@@ -7547,7 +7510,6 @@ const sam3TrainState = {
             || (dqeWorkspaceBusy && !dqeIsInternalSave())
             || Boolean(classSplitState.libraryRecoveryBlock)
             || isAnnotationReadOnly()
-            || isAutoLabelUsingCurrentAnnotationSession()
             || (annotationSourceState.librarySaveInFlight && !allowLibrarySave)
             || classSplitState.dualBBoxTransactionInFlight
             || (
@@ -7563,9 +7525,6 @@ const sam3TrainState = {
         if (isAnnotationReadOnly()) {
             const holder = annotationLockHolderLabel(annotationSourceState.lock, "another editor");
             return `${prefix} is disabled in read-only mode (lock held by ${holder}).`;
-        }
-        if (isAutoLabelUsingCurrentAnnotationSession()) {
-            return `${prefix} is disabled while Automatic Labeling is running on this annotation session.`;
         }
         if (annotationSourceState.librarySaveInFlight) {
             return `${prefix} is disabled while the transient dataset is being saved to the library.`;
@@ -7641,9 +7600,6 @@ const sam3TrainState = {
             } else if (isAnnotationReadOnly()) {
                 const holder = annotationLockHolderLabel(annotationSourceState.lock, "another editor");
                 annotationSourceLockEl.textContent = `Read-only: lock held by ${holder}.`;
-            } else if (isAutoLabelUsingCurrentAnnotationSession()) {
-                const holder = annotationLockHolderLabel(annotationSourceState.lock, "you");
-                annotationSourceLockEl.textContent = `Writable: lock held by ${holder} • automatic labeling running.`;
             } else if (hydrationStatus) {
                 const holder = annotationLockHolderLabel(annotationSourceState.lock, "you");
                 annotationSourceLockEl.textContent = `Writable: lock held by ${holder} • ${hydrationStatus}`;
@@ -7655,8 +7611,7 @@ const sam3TrainState = {
         if (annotationTakeoverButton) {
             annotationTakeoverButton.disabled =
                 !isAnnotationDatasetModeActive()
-                || !isAnnotationReadOnly()
-                || isAutoLabelUsingCurrentAnnotationSession();
+                || !isAnnotationReadOnly();
         }
         if (annotationSaveNowButton) {
             annotationSaveNowButton.disabled =
@@ -7667,17 +7622,13 @@ const sam3TrainState = {
         if (annotationReloadButton) {
             annotationReloadButton.disabled =
                 !isAnnotationDatasetModeActive()
-                || annotationSourceState.saveInFlight
-                || isAutoLabelUsingCurrentAnnotationSession();
+                || annotationSourceState.saveInFlight;
         }
         if (annotationCloseButton) {
             annotationCloseButton.disabled =
                 !isAnnotationDatasetModeActive()
-                || annotationSourceState.saveInFlight
-                || isAutoLabelUsingCurrentAnnotationSession();
+                || annotationSourceState.saveInFlight;
         }
-        updateAutoLabelModeSummary();
-        updateAutoLabelButtons();
     }
 
     function syncLabelingSourceControls() {
@@ -8768,15 +8719,6 @@ const sam3TrainState = {
         if (!isAnnotationDatasetModeActive()) {
             return true;
         }
-        if (isAutoLabelUsingCurrentAnnotationSession()) {
-            annotationSourceState.statusMessage = "Automatic labeling is running. Close is blocked.";
-            updateAnnotationSourceUi();
-            setSamStatus(
-                "Close is blocked while Automatic Labeling is running on this annotation session.",
-                { variant: "warn", duration: 5000 }
-            );
-            return false;
-        }
         // Invalidate outstanding async loads before close side effects run.
         annotationSourceState.loadToken += 1;
         captureCurrentAnnotationDirtyState();
@@ -8869,13 +8811,6 @@ const sam3TrainState = {
 
     async function forceTakeoverAnnotationLock() {
         if (!isAnnotationDatasetModeActive()) {
-            return;
-        }
-        if (isAutoLabelUsingCurrentAnnotationSession()) {
-            setSamStatus(
-                "Lock takeover is unavailable while Automatic Labeling is running on this annotation session.",
-                { variant: "warn", duration: 4000 }
-            );
             return;
         }
         try {
@@ -9307,15 +9242,8 @@ const sam3TrainState = {
         return annotationSourceState.dirtyRecordsByKey.size === 0;
     }
 
-    async function reloadAnnotationManifest({ allowDiscardPrompt = true } = {}) {
+    async function reloadAnnotationManifest() {
         if (!isAnnotationDatasetModeActive()) {
-            return false;
-        }
-        if (isAutoLabelUsingCurrentAnnotationSession()) {
-            setSamStatus(
-                "Reload is unavailable while Automatic Labeling is running on this annotation session.",
-                { variant: "warn", duration: 4000 }
-            );
             return false;
         }
         if (classSplitMutationIsBusy({ includePendingReviewCommits: false })) {
@@ -9328,11 +9256,6 @@ const sam3TrainState = {
         const saved = await saveDirtyAnnotationsBeforeReload();
         const dirtyCount = annotationSourceState.dirtyRecordsByKey.size;
         if (!saved && dirtyCount) {
-            if (!allowDiscardPrompt) {
-                throw new Error(
-                    `${dirtyCount} local annotation change${dirtyCount === 1 ? " remains" : "s remain"} unsaved; automatic reload was cancelled.`
-                );
-            }
             const discard = window.confirm(
                 `${dirtyCount} image${dirtyCount === 1 ? " has" : "s have"} local annotation changes that could not be saved.\n\n`
                 + "Reloading now will permanently discard those local bbox, polygon, or caption edits and use the backend version.\n\n"
@@ -26239,8 +26162,6 @@ async function cancelRfDetrTrainingJobRequest() {
             refreshOpenAiCaptionMetadata({ silent: true }).catch((err) => console.debug("Failed to refresh OpenAI caption metadata", err));
             refreshOpenAiCaptionBatchJobs({ silent: true }).catch((err) => console.error("Failed to refresh OpenAI Batch caption jobs", err));
             refreshCaptionArtifactStore({ silent: true, full: true, maxImages: 500 }).catch((err) => console.debug("Failed to refresh caption artifact store", err));
-            updateAutoLabelModeSummary();
-            updateAutoLabelButtons();
             updateQwenCaptionWorkflow();
             renderCaptionAlternatesForCurrentImage();
             return;
@@ -27729,9 +27650,6 @@ async function cancelRfDetrTrainingJobRequest() {
         updateQwenAgentButtons();
         populateQwenRuntimeModelSelects(qwenMlxModelOptions);
         updateCalibrationButtons();
-        updateAutoLabelModeSummary();
-        updateAutoLabelProgressUi(null);
-        updateAutoLabelButtons();
         setQwenCaptionStatus("Idle");
         updateQwenClassOptions({ resetOverride: true });
         syncCaptionDatasetSelectionWithAnnotationDataset();
@@ -41019,7 +40937,6 @@ async function cancelRfDetrTrainingJobRequest() {
             // Disable repeated stop clicks once a stop request is already latched.
             qwenElements.prepassStopButton.disabled = !busy || stopRequested;
         }
-        updateAutoLabelButtons();
     }
 
     function updateCalibrationButtons() {
@@ -41029,394 +40946,6 @@ async function cancelRfDetrTrainingJobRequest() {
         }
         if (qwenElements.calibrationCancel) {
             qwenElements.calibrationCancel.disabled = !qwenCalibrationState.jobId || qwenCalibrationState.cancelInFlight;
-        }
-    }
-
-    function setAutoLabelStatus(message, state = "info") {
-        if (!qwenElements.autoLabelStatus) {
-            return;
-        }
-        qwenElements.autoLabelStatus.textContent = message || "";
-        qwenElements.autoLabelStatus.classList.remove("qwen-status-label--ready", "qwen-status-label--error");
-        if (state === "ready") {
-            qwenElements.autoLabelStatus.classList.add("qwen-status-label--ready");
-        } else if (state === "error") {
-            qwenElements.autoLabelStatus.classList.add("qwen-status-label--error");
-        }
-    }
-
-    function inferAutoLabelModeFromManifest(manifest) {
-        const rows = Array.isArray(manifest?.images) ? manifest.images : [];
-        let bboxCount = 0;
-        let polygonCount = 0;
-        rows.forEach((row) => {
-            const lines = Array.isArray(row?.label_lines) ? row.label_lines : [];
-            lines.forEach((rawLine) => {
-                const parts = String(rawLine || "").trim().split(/\s+/).filter(Boolean);
-                if (parts.length < 5) {
-                    return;
-                }
-                if (parts.length > 5 && ((parts.length - 1) % 2 === 0)) {
-                    polygonCount += 1;
-                } else {
-                    bboxCount += 1;
-                }
-            });
-        });
-        if (polygonCount > 0) {
-            return {
-                mode: "segmentation",
-                reason: "existing polygons",
-                bboxCount,
-                polygonCount,
-            };
-        }
-        if (bboxCount > 0) {
-            return {
-                mode: "detection",
-                reason: "existing boxes",
-                bboxCount,
-                polygonCount,
-            };
-        }
-        return {
-            mode: null,
-            reason: "no existing labels",
-            bboxCount,
-            polygonCount,
-        };
-    }
-
-    function updateAutoLabelModeSummary() {
-        if (!qwenElements.autoLabelModeSummary) {
-            return;
-        }
-        if (annotationSourceState.mode !== "linked" || !String(annotationSourceState.datasetId || "").trim()) {
-            qwenElements.autoLabelModeSummary.textContent =
-                "Automatic labeling requires a linked dataset annotation session.";
-            return;
-        }
-        const inferred = inferAutoLabelModeFromManifest(annotationSourceState.manifest);
-        const bits = [
-            `Dataset ${String(annotationSourceState.datasetId || "").trim()}`,
-        ];
-        if (inferred.mode === "segmentation") {
-            bits.push(`mode: segmentation (${inferred.reason})`);
-        } else if (inferred.mode === "detection") {
-            bits.push(`mode: detection (${inferred.reason})`);
-        } else {
-            bits.push("no existing boxes or polygons; you will be asked to choose the write mode at launch");
-        }
-        bits.push("writes directly into the current dataset overlay");
-        qwenElements.autoLabelModeSummary.textContent = bits.join(" • ");
-    }
-
-    function updateAutoLabelProgressUi(job) {
-        if (!qwenElements.autoLabelProgressWrap || !qwenElements.autoLabelProgressFill || !qwenElements.autoLabelProgressText) {
-            return;
-        }
-        if (!job) {
-            qwenElements.autoLabelProgressWrap.hidden = true;
-            qwenElements.autoLabelProgressFill.style.width = "0%";
-            qwenElements.autoLabelProgressText.textContent = "Waiting to start…";
-            return;
-        }
-        const progress = Number.isFinite(job.progress) ? Math.max(0, Math.min(1, Number(job.progress))) : 0;
-        const percent = Math.round(progress * 100);
-        const result = job && typeof job.result === "object" ? job.result : {};
-        const processed = Number.isFinite(result.images_processed) ? Number(result.images_processed) : 0;
-        const total = Number.isFinite(result.images_total) ? Number(result.images_total) : 0;
-        const labelsAdded = Number.isFinite(result.labels_added) ? Number(result.labels_added) : 0;
-        const dropped = Number.isFinite(result.duplicates_dropped) ? Number(result.duplicates_dropped) : 0;
-        qwenElements.autoLabelProgressWrap.hidden = false;
-        qwenElements.autoLabelProgressFill.style.width = `${percent}%`;
-        const bits = [
-            `${String(job.status || "running")}: ${String(job.message || "").trim() || "working"}`,
-            total > 0 ? `${processed}/${total}` : `${percent}%`,
-        ];
-        if (labelsAdded > 0) {
-            bits.push(`added ${labelsAdded}`);
-        }
-        if (dropped > 0) {
-            bits.push(`dropped ${dropped}`);
-        }
-        qwenElements.autoLabelProgressText.textContent = bits.join(" • ");
-    }
-
-    function updateAutoLabelButtons() {
-        const linkedDatasetReady =
-            annotationSourceState.mode === "linked"
-            && !!String(annotationSourceState.datasetId || "").trim()
-            && !isAnnotationReadOnly();
-        const running = !!qwenAutoLabelState.jobId || qwenAutoLabelState.startInFlight;
-        if (qwenElements.autoLabelRun) {
-            qwenElements.autoLabelRun.disabled = running || isGpuHeavyLockActive() || !linkedDatasetReady;
-        }
-        if (qwenElements.autoLabelCancel) {
-            qwenElements.autoLabelCancel.disabled = !qwenAutoLabelState.jobId || qwenAutoLabelState.cancelInFlight;
-        }
-    }
-
-    function parseAutoLabelClassNames() {
-        const raw = String(qwenElements.autoLabelClassNames?.value || "").trim();
-        if (!raw) {
-            return null;
-        }
-        const seen = new Set();
-        const values = [];
-        raw.split(/[\n,]+/).forEach((item) => {
-            const cleaned = String(item || "").trim();
-            if (!cleaned) {
-                return;
-            }
-            const key = cleaned.toLowerCase();
-            if (seen.has(key)) {
-                return;
-            }
-            seen.add(key);
-            values.push(cleaned);
-        });
-        return values.length ? values : null;
-    }
-
-    async function chooseAutoLabelTargetMode() {
-        const inferred = inferAutoLabelModeFromManifest(annotationSourceState.manifest);
-        if (inferred.mode === "segmentation" || inferred.mode === "detection") {
-            return inferred.mode;
-        }
-        const raw = window.prompt(
-            "This dataset has no existing boxes or polygons. Type \"detection\" to write boxes or \"segmentation\" to write polygons.",
-            "detection",
-        );
-        const normalized = String(raw || "").trim().toLowerCase();
-        if (normalized === "detection" || normalized === "segmentation") {
-            return normalized;
-        }
-        return null;
-    }
-
-    async function buildAutoLabelPayload() {
-        const datasetId = String(annotationSourceState.datasetId || "").trim();
-        if (annotationSourceState.mode !== "linked" || !datasetId) {
-            throw new Error("Automatic labeling currently requires a linked dataset annotation session.");
-        }
-        if (isAnnotationReadOnly()) {
-            throw new Error("Dataset is read-only. Take the annotation lock before starting automatic labeling.");
-        }
-        const targetMode = await chooseAutoLabelTargetMode();
-        if (!targetMode) {
-            throw new Error("Automatic labeling cancelled because no output mode was selected.");
-        }
-        const maxImages = parseInt(qwenElements.autoLabelMaxImages?.value || "100", 10);
-        const overlap = parseFloat(qwenElements.autoLabelOverlap?.value || "0.1");
-        const payload = {
-            dataset_id: datasetId,
-            annotation_session_id: String(annotationSourceState.lockSessionId || "").trim() || null,
-            max_images: Number.isFinite(maxImages) && maxImages > 0 ? maxImages : 100,
-            split: String(qwenElements.autoLabelSplit?.value || "all").trim() || "all",
-            unlabeled_only: !!qwenElements.autoLabelUnlabeledOnly?.checked,
-            target_mode: targetMode,
-            falcon_window_mode: String(qwenElements.autoLabelWindowMode?.value || "full_image").trim() || "full_image",
-            falcon_overlap_ratio: Number.isFinite(overlap) ? overlap : 0.1,
-            dedupe_existing_same_class_iou: 0.5,
-            class_names: parseAutoLabelClassNames(),
-            edr_package_id: qwenAgentSelectedEdrPackageId || null,
-            enable_yolo: qwenElements.agentEnableYolo?.checked !== false,
-            enable_rfdetr: qwenElements.agentEnableRfdetr?.checked !== false,
-            yolo_id: (qwenElements.agentYoloRun?.value || "").trim() || null,
-            rfdetr_id: (qwenElements.agentRfdetrRun?.value || "").trim() || null,
-            classifier_id: (qwenElements.agentClassifierId?.value || "").trim() || null,
-            use_planner_caption: !!qwenElements.autoLabelUsePlannerCaption?.checked,
-            planner_model_id: resolveCaptionModelId() || resolveAgentModelId() || null,
-            simplify_epsilon: Number(polygonSimplifyInput?.value || 20) / 10,
-            force_annotation_lock: false,
-        };
-        return payload;
-    }
-
-    async function pollAutoLabelJob() {
-        if (!qwenAutoLabelState.jobId) {
-            return;
-        }
-        if (qwenAutoLabelState.timerId) {
-            clearInterval(qwenAutoLabelState.timerId);
-        }
-        qwenAutoLabelState.pollInFlight = false;
-        qwenAutoLabelState.timerId = window.setInterval(async () => {
-            if (!qwenAutoLabelState.jobId || qwenAutoLabelState.pollInFlight) {
-                return;
-            }
-            const jobId = qwenAutoLabelState.jobId;
-            const requestId = qwenAutoLabelState.pollRequestId + 1;
-            qwenAutoLabelState.pollRequestId = requestId;
-            qwenAutoLabelState.pollInFlight = true;
-            try {
-                const resp = await fetch(`${API_ROOT}/auto_label/jobs/${encodeURIComponent(jobId)}`);
-                if (!resp.ok) {
-                    throw new Error((await resp.text()) || `HTTP ${resp.status}`);
-                }
-                const job = await resp.json();
-                if (requestId !== qwenAutoLabelState.pollRequestId || qwenAutoLabelState.jobId !== jobId) {
-                    return;
-                }
-                qwenAutoLabelState.lastJob = job;
-                qwenAutoLabelState.annotationSessionId = String(job?.request?.annotation_session_id || qwenAutoLabelState.annotationSessionId || "").trim();
-                updateAutoLabelProgressUi(job);
-                setAutoLabelStatus(String(job.status || "running"), job.status === "failed" ? "error" : (job.status === "completed" ? "ready" : "info"));
-                if (qwenAutoLabelState.overlay) {
-                    qwenAutoLabelState.overlay.update(
-                        qwenElements.autoLabelProgressText?.textContent || `Automatic labeling ${job.status || "running"}`,
-                        Number.isFinite(job.progress) ? job.progress : 0,
-                    );
-                }
-                if (["completed", "failed", "cancelled"].includes(String(job.status || "").toLowerCase())) {
-                    if (qwenAutoLabelState.overlay) {
-                        qwenAutoLabelState.overlay.close();
-                    }
-                    if (qwenAutoLabelState.timerId) {
-                        clearInterval(qwenAutoLabelState.timerId);
-                        qwenAutoLabelState.timerId = null;
-                    }
-                    qwenAutoLabelState.jobId = null;
-                    qwenAutoLabelState.annotationSessionId = "";
-                    if (String(annotationSourceState.statusMessage || "").includes("Automatic labeling")) {
-                        annotationSourceState.statusMessage = "";
-                    }
-                    qwenAutoLabelState.pollRequestId += 1;
-                    updateAutoLabelButtons();
-                    updateAnnotationSourceUi();
-                    if (job.status === "completed") {
-                        const result = job && typeof job.result === "object" ? job.result : {};
-                        const added = Number.isFinite(result.labels_added) ? Number(result.labels_added) : 0;
-                        const imagesChanged = Number.isFinite(result.images_with_changes) ? Number(result.images_with_changes) : 0;
-                        setSamStatus(`Automatic labeling complete. Added ${added} labels across ${imagesChanged} images.`, { variant: "success", duration: 4500 });
-                        enqueueTaskNotice(`Automatic labeling complete: ${added} labels added.`, { durationMs: 5000 });
-                        if (annotationSourceState.mode === "linked") {
-                            reloadAnnotationManifest({ allowDiscardPrompt: false }).catch((error) => {
-                                console.error("Annotation manifest reload failed after automatic labeling", error);
-                            });
-                        }
-                    } else if (job.status === "failed") {
-                        setSamStatus(`Automatic labeling failed: ${job.error || job.message || "unknown error"}`, { variant: "error", duration: 5000 });
-                    } else {
-                        setSamStatus("Automatic labeling cancelled.", { variant: "warn", duration: 3500 });
-                    }
-                    refreshAutomationLockStatus().catch((error) => {
-                        console.debug("Automation-lock refresh failed after auto-label terminal state", error);
-                    });
-                }
-            } catch (error) {
-                if (requestId !== qwenAutoLabelState.pollRequestId || qwenAutoLabelState.jobId !== jobId) {
-                    return;
-                }
-                setAutoLabelStatus("poll error", "error");
-                updateAutoLabelProgressUi({
-                    status: "error",
-                    message: `Automatic labeling status error: ${error.message || error}`,
-                    progress: 0,
-                    result: null,
-                });
-            } finally {
-                qwenAutoLabelState.pollInFlight = false;
-            }
-        }, 3000);
-    }
-
-    async function startAutoLabelJob() {
-        if (qwenAutoLabelState.startInFlight || qwenAutoLabelState.jobId) {
-            return;
-        }
-        if (isGpuHeavyLockActive()) {
-            setSamStatus("Automatic labeling is locked while another heavy backend job is active.", { variant: "warn", duration: 3500 });
-            return;
-        }
-        let payload;
-        try {
-            payload = await buildAutoLabelPayload();
-        } catch (error) {
-            setSamStatus(error?.message || error, { variant: "warn", duration: 3500 });
-            return;
-        }
-        captureCurrentAnnotationDirtyState();
-        if (annotationSourceState.dirtyRecordsByKey.size) {
-            const saved = await flushAnnotationSnapshot({ manual: false });
-            if (!saved && annotationSourceState.dirtyRecordsByKey.size) {
-                setSamStatus(
-                    "Save existing annotation changes before starting automatic labeling.",
-                    { variant: "warn", duration: 4000 }
-                );
-                return;
-            }
-        }
-        qwenAutoLabelState.startInFlight = true;
-        qwenAutoLabelState.annotationSessionId = String(payload.annotation_session_id || "").trim();
-        updateAutoLabelButtons();
-        updateAnnotationSourceUi();
-        setAutoLabelStatus("starting");
-        try {
-            const resp = await fetch(`${API_ROOT}/auto_label/jobs`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(payload),
-            });
-            if (!resp.ok) {
-                throw new Error((await resp.text()) || `HTTP ${resp.status}`);
-            }
-            const job = await resp.json();
-            qwenAutoLabelState.jobId = job.job_id;
-            qwenAutoLabelState.lastJob = job;
-            qwenAutoLabelState.annotationSessionId = String(job?.request?.annotation_session_id || payload.annotation_session_id || "").trim();
-            qwenAutoLabelState.pollRequestId += 1;
-            qwenAutoLabelState.pollInFlight = false;
-            qwenAutoLabelState.overlay = showProgressModal("Automatic labeling starting…");
-            updateAutoLabelProgressUi(job);
-            setAutoLabelStatus(`job ${job.job_id}`, "ready");
-            updateAutoLabelButtons();
-            updateAnnotationSourceUi();
-            refreshAutomationLockStatus().catch((error) => {
-                console.debug("Automation-lock refresh failed after auto-label start", error);
-            });
-            setSamStatus("Automatic labeling started.", { variant: "info", duration: 3000 });
-            pollAutoLabelJob().catch((error) => {
-                console.error("Automatic labeling poll failed", error);
-            });
-        } catch (error) {
-            qwenAutoLabelState.annotationSessionId = "";
-            setAutoLabelStatus("start failed", "error");
-            setSamStatus(`Automatic labeling start failed: ${error.message || error}`, { variant: "error", duration: 5000 });
-        } finally {
-            qwenAutoLabelState.startInFlight = false;
-            updateAutoLabelButtons();
-            updateAnnotationSourceUi();
-        }
-    }
-
-    async function cancelAutoLabelJob() {
-        if (!qwenAutoLabelState.jobId || qwenAutoLabelState.cancelInFlight) {
-            return;
-        }
-        qwenAutoLabelState.cancelInFlight = true;
-        updateAutoLabelButtons();
-        try {
-            const resp = await fetch(`${API_ROOT}/auto_label/jobs/${encodeURIComponent(qwenAutoLabelState.jobId)}/cancel`, {
-                method: "POST",
-            });
-            if (!resp.ok) {
-                throw new Error((await resp.text()) || `HTTP ${resp.status}`);
-            }
-            const job = await resp.json();
-            qwenAutoLabelState.lastJob = job;
-            updateAutoLabelProgressUi(job);
-            setAutoLabelStatus(String(job.status || "cancelled"));
-            setSamStatus("Automatic labeling cancel requested.", { variant: "warn", duration: 3000 });
-            refreshAutomationLockStatus().catch((error) => {
-                console.debug("Automation-lock refresh failed after auto-label cancel", error);
-            });
-        } catch (error) {
-            setSamStatus(`Automatic labeling cancel failed: ${error.message || error}`, { variant: "error", duration: 4000 });
-        } finally {
-            qwenAutoLabelState.cancelInFlight = false;
-            updateAutoLabelButtons();
         }
     }
 
@@ -47050,7 +46579,7 @@ async function cancelRfDetrTrainingJobRequest() {
             return;
         }
         if (normalized !== API_ROOT && dqeLibrary) {
-            if (dqeWorkspaceBusy || dqeViewerLeasePromise || classSplitState.active || classSplitState.startupOperation || imageLoadInProgress || qwenCaptionBatchActive || qwenCaptionArchiveMutationActive() || magicTweakRunning || isAutoLabelUsingCurrentAnnotationSession() || classSplitState.sessionPersistenceOperation) {
+            if (dqeWorkspaceBusy || dqeViewerLeasePromise || classSplitState.active || classSplitState.startupOperation || imageLoadInProgress || qwenCaptionBatchActive || qwenCaptionArchiveMutationActive() || magicTweakRunning || classSplitState.sessionPersistenceOperation) {
                 setSettingsStatus("Finish the current workspace operation before changing backend.", "warn");
                 return;
             }
@@ -67143,8 +66672,6 @@ function getClassSplitSingleBboxDeletionUiState(
         } else if (classSplitState.relabelInFlight) {
             reason = "Wait for the current local annotation change to finish.";
         } else if (isAnnotationReadOnly()) {
-            reason = annotationMutationBlockedMessage("Deleting this bbox");
-        } else if (isAutoLabelUsingCurrentAnnotationSession()) {
             reason = annotationMutationBlockedMessage("Deleting this bbox");
         } else if (annotationSourceState.librarySaveInFlight) {
             reason = annotationMutationBlockedMessage("Deleting this bbox");

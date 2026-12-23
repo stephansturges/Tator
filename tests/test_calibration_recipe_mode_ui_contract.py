@@ -29,19 +29,11 @@ def test_calibration_recipe_mode_ui_controls_exist() -> None:
     assert "canonicalRecipeSelect" in js_text
     assert "loadCanonicalRecipeIntoBuilder" in js_text
     assert "useCanonicalRecipeForInference" in js_text
-    assert "startAutoLabelJob" in js_text
-    assert "cancelAutoLabelJob" in js_text
-    assert "buildAutoLabelPayload" in js_text
-    assert "updateAutoLabelModeSummary" in js_text
-    assert "chooseAutoLabelTargetMode" in js_text
-    assert "inferAutoLabelModeFromManifest" in js_text
     assert "/auto_label/jobs" in js_text
-    assert "annotation_session_id: String(annotationSourceState.lockSessionId || \"\").trim() || null" in js_text
     assert 'fetchAutomationJobs(`${API_ROOT}/auto_label/jobs`)' in js_text
     assert 'pushActive(autoLabelJobs, "Auto Label")' in js_text
     assert "resolveCaptionPersistenceContext" in js_text
     assert "captureAnnotationDirtyStateForImage" in js_text
-    assert "Automatic Labeling is running on this annotation session" in js_text
     assert "hydrationStateByKey: new Map()" in js_text
     assert "Annotations loading for current image." in js_text
     assert "annotations are still loading for this image" in js_text

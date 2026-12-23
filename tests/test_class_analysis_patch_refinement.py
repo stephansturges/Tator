@@ -42,16 +42,13 @@ from services.class_analysis_patch_refinement import (
     _calibration_source_split_digest,
     _build_capture_group_index,
     _global_heldout_sources,
-    _largest_positive_component,
     _mean_top_source_similarity,
     _round_robin_class_rows,
-    _resolve_reliability_active_set,
-    _source_consensus_similarity,
     _support_from_heat,
+    all_class_margin_heatmaps,
     bbox_overlap_geometry,
     build_frequent_overlap_prior as _build_frequent_overlap_prior,
     build_overlap_index,
-    class_margin_heatmap,
     overlap_annotation_selection_key,
     patch_source_centres,
     pair_metrics_are_diagnostic,
@@ -59,7 +56,6 @@ from services.class_analysis_patch_refinement import (
     rasterize_box_fractions,
     score_candidate,
     select_within_class_outlier_candidates,
-    sidecar_arrays,
     strip_torch_dinov3_special_tokens,
 )
 
@@ -3073,17 +3069,9 @@ def test_thin_letterboxed_target_retains_fractional_patch_support():
         target,
         positive_margin=0.08,
     )
-    component_fraction, component_cells = _largest_positive_component(
-        heat,
-        target,
-        grid_shape=(16, 16),
-        threshold=0.08,
-    )
 
     assert support == pytest.approx(0.20)
     assert coverage == pytest.approx(1.0)
-    assert component_fraction == pytest.approx(1.0)
-    assert component_cells > 0
 
 
 @pytest.mark.parametrize(
@@ -3324,7 +3312,7 @@ def test_query_encoder_isolates_nonfinite_samples_for_candidate_boundary(
             ValueError,
             match="class_analysis_refinement_tokens_nonfinite",
         ):
-            class_margin_heatmap(isolated[1], _synthetic_bank(), "A")
+            all_class_margin_heatmaps(isolated[1], _synthetic_bank())["A"]
     finally:
         for image in images:
             image.close()
@@ -3336,13 +3324,13 @@ def test_reference_bank_float32_cache_roundtrip_preserves_scores():
         [[0.67891234, 0.73421985]],
         dtype=np.float32,
     )
-    before = class_margin_heatmap(tokens, bank, "A")
+    before = all_class_margin_heatmaps(tokens, bank)["A"]
 
     arrays = bank.to_arrays()
     assert arrays["prototypes"].dtype == np.float32
     assert arrays["background_prototypes"].dtype == np.float32
     restored = ReferenceBank.from_arrays(arrays)
-    after = class_margin_heatmap(tokens, restored, "A")
+    after = all_class_margin_heatmaps(tokens, restored)["A"]
 
     np.testing.assert_array_equal(after, before)
 
@@ -3728,11 +3716,10 @@ def test_context_patches_cannot_vote_and_sidecar_masks_remain_distinct():
     sidecar = evidence["_sidecar"]
     assert int(sidecar["valid_mask"][0].sum()) == 16
     assert int((sidecar["target_mask"][0] > 0).sum()) == 4
-    arrays = sidecar_arrays([sidecar], grid_shape=(4, 4))
-    assert arrays["valid_masks"].shape == (1, 2, 4, 4)
+    assert np.asarray(sidecar["valid_mask"]).shape == (2, 4, 4)
     assert not np.array_equal(
-        arrays["valid_masks"],
-        arrays["target_masks"],
+        sidecar["valid_mask"],
+        sidecar["target_mask"],
     )
 
 
@@ -4110,41 +4097,6 @@ def test_similarity_top_k_counts_each_source_only_once():
 
     # Three duplicate rows from s1 contribute one vote, not a false 1.0 score.
     assert score[0] == pytest.approx(1.0 / 3.0)
-
-
-def test_source_consensus_uses_lower_median_for_even_pools():
-    query = np.asarray([[1.0, 0.0]], dtype=np.float32)
-    centroids = np.asarray(
-        [[1.0, 0.0], [0.0, 1.0]],
-        dtype=np.float32,
-    )
-
-    score = _source_consensus_similarity(query, centroids)
-
-    # A single contaminated source cannot invent arithmetic midpoint support.
-    assert score[0] == pytest.approx(0.0)
-
-
-def test_reliability_fixed_point_cycle_fails_closed():
-    transitions = {
-        frozenset({"A", "B"}): {"A"},
-        frozenset({"A"}): {"B"},
-        frozenset({"B"}): {"A"},
-        frozenset(): set(),
-    }
-
-    def evaluate(active: set[str], candidates: set[str]) -> set[str]:
-        return set(transitions[frozenset(active)]) & candidates
-
-    resolved, cycle_detected = _resolve_reliability_active_set(
-        {"A", "B"},
-        evaluate,
-    )
-
-    # A and B oscillate; neither appears throughout the cycle, so neither may
-    # publish as reliable merely because iteration stopped on one phase.
-    assert cycle_detected is True
-    assert resolved == set()
 
 
 def test_reference_builder_is_source_balanced_calibrated_and_roundtrips():
@@ -4573,8 +4525,8 @@ def test_unreliable_bank_cannot_poison_reliable_inference_margin():
     tokens = np.asarray([[1.0, 0.0]] * 16, dtype=np.float32)
 
     np.testing.assert_allclose(
-        class_margin_heatmap(tokens, bank, "A"),
-        class_margin_heatmap(tokens, clean, "A"),
+        all_class_margin_heatmaps(tokens, bank)["A"],
+        all_class_margin_heatmaps(tokens, clean)["A"],
     )
     evidence = score_candidate(
         point_id="query",

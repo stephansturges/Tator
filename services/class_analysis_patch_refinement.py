@@ -413,66 +413,6 @@ def _global_heldout_sources(
     return selected_sources(best_mask)
 
 
-def _resolve_reliability_active_set(
-    intrinsic_eligible: set[str],
-    evaluate_active_set: Callable[[set[str], set[str]], set[str]],
-) -> Tuple[set[str], bool]:
-    """Find a bounded self-consistent class set with fail-closed cycles.
-
-    The callback receives the active competitor set and the class set to
-    reevaluate. During ordinary convergence every intrinsically eligible class
-    can re-enter after a bad competitor drops. On a cycle or state-budget
-    exhaustion, only the intersection of the cycle survives and is then
-    monotonically revalidated, so oscillating classes cannot publish as usable.
-    """
-
-    eligible = set(intrinsic_eligible)
-    if not eligible:
-        return set(), False
-    active = set(eligible)
-    seen_states: Dict[frozenset[str], int] = {}
-    history: List[frozenset[str]] = []
-    state_limit = max(8, min(128, 4 * len(eligible) + 8))
-    cycle_survivors: Optional[set[str]] = None
-    cycle_or_limit = False
-    for _iteration in range(state_limit):
-        state = frozenset(active)
-        if state in seen_states:
-            cycle_start = seen_states[state]
-            cycle_states = history[cycle_start:]
-            cycle_survivors = (
-                set.intersection(*(set(value) for value in cycle_states))
-                if cycle_states
-                else set()
-            )
-            cycle_or_limit = True
-            break
-        seen_states[state] = len(history)
-        history.append(state)
-        next_active = (
-            set(evaluate_active_set(set(active), set(eligible))) & eligible
-        )
-        if next_active == active:
-            return active, False
-        active = next_active
-    else:
-        cycle_survivors = (
-            set.intersection(*(set(value) for value in history))
-            if history
-            else set()
-        )
-        cycle_or_limit = True
-
-    active = set(cycle_survivors or set())
-    while True:
-        next_active = (
-            set(evaluate_active_set(set(active), set(active))) & active
-        )
-        if next_active == active:
-            return active, cycle_or_limit
-        active = next_active
-
-
 def _exclude_source_prototypes(
     prototypes: np.ndarray,
     source_ids: np.ndarray,
@@ -696,37 +636,6 @@ def _mean_top_source_similarity(
         axis=1,
     )[:, -top_count:]
     return np.mean(top, axis=1, dtype=np.float32)
-
-
-def _source_consensus_similarity(
-    projected_values: np.ndarray,
-    source_centroids: np.ndarray,
-) -> np.ndarray:
-    """Return the median similarity across distinct exact-image source centroids.
-
-    Inter-class filtering is destructive: one repeated foreign-looking mode
-    must not delete another class's clean target bank. A source-level median
-    requires the mode to recur across the competitor's sources, while ordinary
-    candidate scoring can still use sensitive top-k prototype evidence.
-    """
-
-    values = np.asarray(projected_values, dtype=np.float32)
-    references = np.asarray(source_centroids, dtype=np.float32)
-    if values.ndim != 2:
-        raise ValueError("class_analysis_refinement_projected_values_invalid")
-    if references.ndim != 2 or references.shape[0] <= 0:
-        return np.full(values.shape[0], -1.0, dtype=np.float32)
-    similarities = values @ _normalise_rows(references).T
-    # Use the lower median so an even two-source pool requires both sources to
-    # support the mode; arithmetic median would invent midpoint evidence from
-    # one clean and one contaminated source.
-    consensus_index = (similarities.shape[1] - 1) // 2
-    consensus = np.partition(
-        similarities,
-        consensus_index,
-        axis=1,
-    )[:, consensus_index]
-    return consensus.astype(np.float32, copy=False)
 
 
 def _weighted_top_fraction_score(
@@ -5777,32 +5686,6 @@ class ReferenceBank:
             exclude_source_key=exclude_source_key,
         )
 
-    def class_prototypes(
-        self,
-        class_name: str,
-        *,
-        exclude_source_key: str = "",
-    ) -> np.ndarray:
-        values, _source_ids = self._class_reference_pool(
-            class_name,
-            background=False,
-            exclude_source_key=exclude_source_key,
-        )
-        return values
-
-    def class_background_prototypes(
-        self,
-        class_name: str,
-        *,
-        exclude_source_key: str = "",
-    ) -> np.ndarray:
-        values, _source_ids = self._class_reference_pool(
-            class_name,
-            background=True,
-            exclude_source_key=exclude_source_key,
-        )
-        return values
-
     def class_has_source_independent_support(
         self,
         class_name: str,
@@ -8911,27 +8794,6 @@ def _background_similarity_projected(
     return _mean_top_source_similarity(projected, prototypes, source_ids)
 
 
-def _class_is_eligible_competitor(
-    bank: ReferenceBank,
-    class_name: str,
-    *,
-    query_source_key: str,
-) -> bool:
-    """Require calibrated reliability and both distinct-source margin sides.
-
-    Source identity here is exact image SHA-256 (or split plus relative path),
-    not an assertion that nearby frames are statistically independent.
-    """
-
-    return bool(
-        bank.class_is_reliable(class_name)
-        and bank.class_has_source_independent_support(
-            class_name,
-            exclude_source_key=query_source_key,
-        )
-    )
-
-
 def all_class_margin_heatmaps(
     tokens: np.ndarray,
     bank: ReferenceBank,
@@ -8967,29 +8829,6 @@ def all_class_margin_heatmaps(
     }
 
 
-def class_margin_heatmap(
-    tokens: np.ndarray,
-    bank: ReferenceBank,
-    class_name: str,
-    *,
-    query_source_key: str = "",
-) -> np.ndarray:
-    projected = bank.project_tokens(tokens)
-    target = _class_similarity_projected(
-        projected,
-        bank,
-        class_name,
-        query_source_key=query_source_key,
-    )
-    background = _background_similarity_projected(
-        projected,
-        bank,
-        class_name,
-        query_source_key=query_source_key,
-    )
-    return (target - background).astype(np.float32, copy=False)
-
-
 def _support_from_heat(
     heat: np.ndarray,
     valid: np.ndarray,
@@ -9023,70 +8862,6 @@ def _support_from_heat(
     )
     # The score remains a cosine-margin evidence value, not a probability.
     return top_mean, coverage
-
-
-def _largest_positive_component(
-    heat: np.ndarray,
-    valid: np.ndarray,
-    *,
-    grid_shape: Tuple[int, int],
-    threshold: float,
-) -> Tuple[float, int]:
-    target_weights = np.clip(
-        np.asarray(valid, dtype=np.float32).reshape(grid_shape),
-        0.0,
-        1.0,
-    )
-    # Fractional target coverage controls evidence mass, not the margin
-    # threshold.  Multiplying before thresholding double-penalised thin
-    # targets (for example a 0.20 margin in a quarter-covered patch became
-    # 0.05 and disappeared below a 0.08 threshold).
-    positive = (
-        np.asarray(heat, dtype=np.float32).reshape(grid_shape)
-        >= float(threshold)
-    ) & (target_weights > 0.0)
-    positive_count = int(positive.sum())
-    valid_mass = max(1e-12, float(target_weights.sum()))
-    if positive_count <= 0:
-        return 0.0, 0
-    seen = np.zeros(positive.shape, dtype=bool)
-    largest = 0
-    largest_mass = 0.0
-    for row, col in np.argwhere(positive):
-        row, col = int(row), int(col)
-        if seen[row, col]:
-            continue
-        stack = [(row, col)]
-        seen[row, col] = True
-        component = 0
-        component_mass = 0.0
-        while stack:
-            current_row, current_col = stack.pop()
-            component += 1
-            component_mass += float(
-                target_weights[current_row, current_col]
-            )
-            for next_row, next_col in (
-                (current_row - 1, current_col),
-                (current_row + 1, current_col),
-                (current_row, current_col - 1),
-                (current_row, current_col + 1),
-                (current_row - 1, current_col - 1),
-                (current_row - 1, current_col + 1),
-                (current_row + 1, current_col - 1),
-                (current_row + 1, current_col + 1),
-            ):
-                if (
-                    0 <= next_row < positive.shape[0]
-                    and 0 <= next_col < positive.shape[1]
-                    and positive[next_row, next_col]
-                    and not seen[next_row, next_col]
-                ):
-                    seen[next_row, next_col] = True
-                    stack.append((next_row, next_col))
-        largest = max(largest, component)
-        largest_mass = max(largest_mass, component_mass)
-    return float(largest_mass / valid_mass), int(largest)
 
 
 def _grid_source_cell_boxes(
@@ -9314,50 +9089,6 @@ def _components_are_spatially_separated(
         min(distances)
         >= float(config.component_separation_distance_fraction)
     )
-
-
-def strongest_alternative_class(
-    token_views: Sequence[np.ndarray],
-    valid_views: Sequence[np.ndarray],
-    *,
-    current_class: str,
-    bank: ReferenceBank,
-    config: RefinementConfig,
-    query_source_key: str = "",
-) -> str:
-    best: Tuple[float, str] = (-float("inf"), "")
-    heatmaps_by_view = [
-        all_class_margin_heatmaps(
-            tokens,
-            bank,
-            query_source_key=query_source_key,
-        )
-        for tokens in token_views
-    ]
-    for class_name in bank.class_names:
-        if (
-            class_name == current_class
-            or not bank.class_is_reliable(class_name)
-            or not bank.class_has_source_independent_support(
-                class_name, exclude_source_key=query_source_key
-            )
-        ):
-            continue
-        scores = []
-        for heatmaps, valid in zip(heatmaps_by_view, valid_views):
-            heat = heatmaps[class_name]
-            support, _coverage = _support_from_heat(
-                heat,
-                valid,
-                positive_margin=config.support_margin,
-                selected_fraction=config.selected_fraction,
-            )
-            scores.append(support)
-        score = float(np.mean(scores)) if scores else -1.0
-        candidate = (score, class_name)
-        if candidate > best:
-            best = candidate
-    return best[1]
 
 
 def score_candidate(
@@ -10606,41 +10337,4 @@ def unresolved_evidence(
         "minimum_confirmation_bbox_area": None,
         "calibration_status": "unavailable",
         "sidecar_row": None,
-    }
-
-
-def sidecar_arrays(
-    sidecar_rows: Sequence[Mapping[str, Any]],
-    *,
-    grid_shape: Tuple[int, int],
-    view_count: int = 2,
-) -> Dict[str, np.ndarray]:
-    count = len(sidecar_rows)
-    shape = (count, int(view_count), int(grid_shape[0]), int(grid_shape[1]))
-    current = np.zeros(shape, dtype=np.float16)
-    alternative = np.zeros(shape, dtype=np.float16)
-    valid = np.zeros(shape, dtype=np.uint8)
-    target = np.zeros(shape, dtype=np.uint8)
-    overlap = np.zeros(shape, dtype=np.uint8)
-    point_ids: List[str] = []
-    for index, row in enumerate(sidecar_rows):
-        point_ids.append(str(row.get("point_id") or ""))
-        for destination, key in (
-            (current, "current_heatmap"),
-            (alternative, "alternative_heatmap"),
-            (valid, "valid_mask"),
-            (target, "target_mask"),
-            (overlap, "overlap_mask"),
-        ):
-            value = np.asarray(row.get(key))
-            if value.shape != shape[1:]:
-                raise ValueError("class_analysis_refinement_sidecar_shape_invalid")
-            destination[index] = value
-    return {
-        "point_ids": np.asarray(point_ids),
-        "current_heatmaps": current,
-        "alternative_heatmaps": alternative,
-        "valid_masks": valid,
-        "target_masks": target,
-        "overlap_masks": overlap,
     }

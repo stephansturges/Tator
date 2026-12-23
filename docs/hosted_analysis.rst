@@ -236,7 +236,7 @@ The following existing entrypoints implement the actual numerical work:
   ``dataset_pruning_correction`` owns population-bound adjustment reuse.
 * Statistics uses the existing YOLO image iterator and pruning label parser
   against the exact snapshot, including negative and unsplit images.
-* YOLO, SAM3, RF-DETR and Qwen training launch through their respective
+* YOLO, RF-DETR and Qwen training launch through their respective
   ``localinferenceapi.create_*_training_job`` functions. YOLO's dataset resolver
   is already independently reusable; the launchers still depend on process-local
   registries and job state. CLIP/classifier training calls
@@ -277,25 +277,24 @@ in training. Supervised training rejects capture groups crossing declared splits
 Self-supervised SALAD training uses the confirmed images and does not require
 an artificial train/validation split.
 Qwen conversion restores explicit negative images omitted by the legacy
-converter, and checks the resulting membership. SAM3's generated configuration
-and child working directory use a private copy of the training source tree.
+converter, and checks the resulting membership.
 
 The split rule lives in ``utils/run_split.py`` and the legacy workbench trainers
 use it too. A workbench dataset without validation images, such as a hosted
 copy, which is one pool under ``train/``, gets validation images chosen for
-each YOLO, YOLO head-graft, RF-DETR, SAM3 or Qwen run. The rule reads capture
+each YOLO, YOLO head-graft, RF-DETR or Qwen run. The rule reads capture
 groups from the copy's per-image annotation files; with none, each image is its
 own group. Those files also record the split set on the hosted dataset
 (``hosted_split``): images placed in training or validation there keep that
 place, test images are left out of the run, and only the unsplit rest is split,
-as on the server. This applies to YOLO, YOLO head-graft, RF-DETR and SAM3 runs;
+as on the server. This applies to YOLO, YOLO head-graft and RF-DETR runs;
 Qwen's converted dataset does not carry the annotation files, so a Qwen run
 still splits the whole pool. The run's lists live in its own directory (``run_split_train.txt``
 and ``run_split_val.txt`` for YOLO, ``dataset/`` for RF-DETR, the job's split
-directory for SAM3 and Qwen). The training log says how many images went to
+directory for Qwen). The training log says how many images went to
 training and to validation, and the run's configuration or split metadata keeps
 the ``run_split`` record. Dataset files are not changed. Datasets that have
-validation images keep them. SAM3's and Qwen's **Random split** option keeps
+validation images keep them. Qwen's **Random split** option keeps
 its own split. The class predictor holds out its own share of images, so it is
 unchanged. If the pool is a single capture group, nothing can be held out, and
 the log says so.

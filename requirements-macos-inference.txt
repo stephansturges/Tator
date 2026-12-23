@@ -17,7 +17,6 @@ psutil>=5.9,<6.0
 packaging>=23.0,<25.0
 pyyaml>=6.0,<7.0
 json5>=0.9,<1.0
-omegaconf>=2.3,<3.0
 tiktoken>=0.6,<1.0
 prometheus-client>=0.16,<1.0
 

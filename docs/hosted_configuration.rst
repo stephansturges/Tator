@@ -83,8 +83,7 @@ Do not set these by hand.
   worker processes, read by ``services/hosted/worker.py`` so a worker stops
   when the server stops.
 * ``TATOR_HOSTED_NATIVE_PARENT_PID``, ``TATOR_SKIP_CLIP_LOAD``,
-  ``TATOR_INFERENCE_DEVICE``, ``SAM3_DEVICE``,
-  ``TATOR_SAM3_GENERATED_CONFIG_ROOT``: set by
+  ``TATOR_INFERENCE_DEVICE``, ``SAM3_DEVICE``: set by
   ``services/hosted/native_analysis.py`` for native analysis processes.
 
 Legacy workbench service (``tator-workbench.service``)

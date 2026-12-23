@@ -3,7 +3,7 @@ Admin workbench
 
 The admin workbench gives administrators the complete original Tator tools on
 the hosted server: Data Quality Explorer, dataset pruning, data ingestion, class
-predictor, YOLO, RF-DETR, SAM3 and Qwen training, detection recipes, SAM3 recipe
+predictor, YOLO, RF-DETR and Qwen training, detection recipes, SAM3 recipe
 mining, the vocabulary explorer, dataset management and model settings. Every
 tab keeps its full controls, including starting and stopping runs. Annotators
 never see it.
@@ -96,7 +96,7 @@ Working on a hosted dataset
 1. A workbench copy holds every confirmed image and its labels at the moment
    it is made, as one pool: the workbench does not make or keep split
    decisions, and the legacy layout calls that pool train. Training in the
-   workbench does not validate on that pool: a YOLO, RF-DETR or SAM3 run on
+   workbench does not validate on that pool: a YOLO or RF-DETR run on
    a copy keeps the splits set on the hosted dataset (images placed in
    training or validation stay there, test images are left out of the run)
    and holds out about a tenth of the unsplit rest for that run only, keeping

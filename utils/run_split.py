@@ -13,7 +13,7 @@ annotation sidecars record the splits an administrator set on the hosted
 dataset ("hosted_split"); those are kept, and only the rest is split.
 
 Shared by the hosted native trainers (services/hosted/native_analysis.py) and
-the legacy workbench trainers (YOLO, RF-DETR, SAM3, Qwen), so a dataset opened
+the legacy workbench trainers (YOLO, RF-DETR, Qwen), so a dataset opened
 in either place gets the same rule. This module only reads files.
 """
 from __future__ import annotations

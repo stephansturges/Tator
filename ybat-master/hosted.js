@@ -665,11 +665,14 @@
         return parts.join(" · ");
     }
     function drawUsers() {
+        // Saving one person redraws every row: what was typed in the others comes back.
+        const unsaved = new Map([...$("userList").children].map(row => [row.dataset.userId, row.unsaved()]));
         $("userList").replaceChildren();
         const labelled = (text, input) => { const label = node("label", text); label.append(input); return label; };
         for (const user of state.users) {
             const label = personLabel(user), path = `/users/${encodeURIComponent(user.id)}`;
             const form = node("form", undefined, "hosted-user"), heading = node("div", undefined, "hosted-user-heading");
+            form.dataset.userId = user.id;
             heading.append(node("strong", user.display_name || user.username), node("small", `@${user.username} · ${user.role === "admin" ? "Administrator" : "Annotator"}`));
             const status = node("p", accountStatus(user), "hosted-user-status");
             const work = user.work || {}, done = node("p", undefined, "hosted-user-work");
@@ -745,7 +748,7 @@
                         if (accessChanged) await api(path, { method: "PATCH", body: { role: nextRole, disabled: nextDisabled, expected_role: user.role, expected_disabled: Boolean(user.disabled) } });
                         if (nextName !== (user.display_name || "")) await api(`${path}/profile`, { method: "POST", body: { display_name: nextName || null } });
                         if (rateChanged()) await api(`${path}/box-rate`, { method: "POST", body: { rate: pay, currency: currency.value } });
-                    } catch (error) { await refreshUsers().catch(() => {}); throw error; }
+                    } catch (error) { refused = true; await refreshUsers().catch(() => { refused = false; }); throw error; }
                     await afterCommit(`Saved ${nextName || user.username}.`, refreshUsers);
                 });
             };
@@ -762,7 +765,7 @@
                 if (user.self && !window.confirm("Change your own password? You will be signed out everywhere, and any administrator compute you started will stop.")) return;
                 action(savePassword, async () => {
                     await api(`${path}/password`, { method: "POST", body: { password: first.value } });
-                    first.value = second.value = "";
+                    first.value = second.value = ""; passwordFields.hidden = true;
                     if (user.self) { $("peopleDialog").close(); loginView(); notice("Your password changed. Sign in with the new password."); return; }
                     await afterCommit(`Password set for ${label}. Give it to them privately with their username “${user.username}”; any open session was signed out.`, refreshUsers);
                 });
@@ -795,6 +798,16 @@
                 if (user.open_work) actions.append(node("small", `Remove is unavailable while ${user.username} has ${user.open_work} open image${user.open_work === 1 ? "" : "s"}: in Tranches, recall or move their work, or close their tranche.`));
             }
             form.append(heading, status, ...(user.role === "annotator" || work.accepted ? [done] : []), fields, actions, passwordFields); $("userList").append(form);
+            const inputs = [name, role, disabled, rate, currency, first, second], value = input => input === disabled ? input.checked : input.value, drawnValues = inputs.map(value);
+            // After a refused save the row shows the name, role, access and pay the server has.
+            let refused = false;
+            form.unsaved = () => ({typed: inputs.map((input, index) => (refused && index < 5) || value(input) === drawnValues[index] ? null : value(input)),
+                password: !passwordFields.hidden, focus: inputs.indexOf(document.activeElement)});
+            const kept = unsaved.get(user.id);
+            if (!kept) continue;
+            inputs.forEach((input, index) => { if (kept.typed[index] !== null && !input.disabled) input[input === disabled ? "checked" : "value"] = kept.typed[index]; });
+            passwordFields.hidden = !kept.password || passwordButton.disabled;
+            changed(); inputs[kept.focus]?.focus({preventScroll: true});
         }
     }
     async function openReturned(submission) {
@@ -1107,7 +1120,7 @@
         });
     };
     $("assign").onclick = () => window.TatorHostedTranches?.create([...state.selected.values()]);
-    $("people").onclick = () => { $("invitation").hidden = true; $("invitationLink").value = ""; $("peopleDialog").showModal(); notice(""); action($("people"), refreshUsers); };
+    $("people").onclick = () => { $("invitation").hidden = true; $("invitationLink").value = ""; $("userList").replaceChildren(); drawUsers(); $("peopleDialog").showModal(); notice(""); action($("people"), refreshUsers); };
     $("refreshPeople").onclick = () => action($("refreshPeople"), refreshUsers);
     const syncPersonAccess = () => { const form = $("personForm"), password = form.elements.access.value === "password"; $("personPasswordFields").hidden = !password; for (const name of ["password", "repeat"]) form.elements[name].required = password; };
     for (const radio of $("personForm").querySelectorAll('input[name="access"]')) radio.onchange = syncPersonAccess;

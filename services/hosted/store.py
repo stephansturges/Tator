@@ -360,6 +360,7 @@ class HostedStore(TrancheMixin):
             migrate_store(con, now=self.clock())
             # An annotator's own submission status filters by actor.
             con.execute("CREATE INDEX IF NOT EXISTS hosted_submissions_actor ON hosted_submissions(actor_id)")
+            con.execute("CREATE INDEX IF NOT EXISTS hosted_reviews_submission ON hosted_reviews(submission_id)")
             # Numbered marks an administrator drew on the image when returning
             # it: review guidance only, never annotations.
             con.execute("CREATE TABLE IF NOT EXISTS hosted_review_marks (review_id TEXT PRIMARY KEY REFERENCES hosted_reviews(id), "

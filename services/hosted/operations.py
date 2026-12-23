@@ -251,19 +251,6 @@ class HostedOperations:
             self.store._actor(con, actor, admin=True)
             return self._purge_preview(con, archive_id)
 
-    def purge(self, actor: Actor, archive_id: str, preview_hash: str, operation_id: str) -> dict[str, Any]:
-        def run(con: sqlite3.Connection) -> dict[str, Any]:
-            preview = self._purge_preview(con, archive_id)
-            if preview["preview_hash"] != preview_hash:
-                raise DomainError("purge_preview_changed", 409)
-            if not preview["retention_elapsed"]:
-                raise DomainError("purge_retention_not_elapsed", 409, preview)
-            # Retaining immutable versions is deliberate. Deleting media here
-            # would make history/restore misleading even without active members.
-            raise DomainError("purge_references_retained", 409, preview)
-        with self.artifacts.exclusive():
-            return self.store._command(actor, operation_id, "purge_archive", dict(archive_id=archive_id,preview_hash=preview_hash), run, admin=True)
-
     def _orphan_preview(self, con: sqlite3.Connection, physical: dict[str, ArtifactRef]) -> dict[str, Any]:
         rows = []
         now = self.store.clock()

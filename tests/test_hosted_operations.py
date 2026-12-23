@@ -327,12 +327,10 @@ def test_archive_removes_current_membership_preserves_history_and_restores_exact
     assert_error("admin_required", lambda: ops.list_archives(alice))
     preview = ops.purge_preview(admin, archived["archive_id"])
     assert not preview["retention_elapsed"]
-    assert_error("purge_retention_not_elapsed", lambda: ops.purge(admin, archived["archive_id"], preview["preview_hash"], "too-soon"))
     now[0] += MINIMUM_RETENTION_SECONDS
     preview = ops.purge_preview(admin, archived["archive_id"])
     assert preview["retention_elapsed"] and not preview["can_purge"]
     assert preview["references"][0]["snapshot_references"] == 1
-    assert_error("purge_references_retained", lambda: ops.purge(admin, archived["archive_id"], preview["preview_hash"], "protected"))
     restored = ops.restore_archive(admin, archived["archive_id"], "restore")
     assert ops.restore_archive(admin, archived["archive_id"], "restore") == restored
     current = store.image(admin, image["id"])

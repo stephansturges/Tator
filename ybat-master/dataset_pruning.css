@@ -553,7 +553,7 @@
     object-fit:contain;
     background:var(--t-bg1);
 }
-.pruning-dialog [hidden],#datasetPruning [hidden] {
+.pruning-dialog [hidden],#datasetPruning [hidden],[data-review-only] [data-pruning-setup] {
     display:none!important;
 }
 :is(html.theme-dark,body.theme-dark,body[data-theme=dark]) .pruning-workspace {

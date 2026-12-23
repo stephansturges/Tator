@@ -7,7 +7,8 @@ It does not delete source images or edit their annotations.
 
 The planning and review rules below apply to both applications. The getting
 started steps and unprefixed API routes describe the local workbench. Hosted
-administrators start a pruning task from **Quality & compute**, then open its
+administrators start a pruning task from **Server jobs**, or with **Start a new
+pruning analysis** on the page of an earlier one, then open its
 completed result for review; inputs are frozen confirmed annotations and their
 captured working media. See
 `Hosted analysis and training <hosted_analysis.rst>`_ for that entry point and
@@ -184,6 +185,12 @@ plan revisions. ``evidence.py`` and ``serving.py`` bind displayed evidence to
 the source. These modules live under ``services/`` with the
 ``dataset_pruning_`` prefix.
 
+``ybat-master/dataset_pruning_markup.js`` holds the page's markup once, for the
+workbench tab in ``tator.html`` and for the hosted ``/pruning`` page. Elements
+marked ``data-pruning-setup`` choose the recipe of a new analysis. The hosted
+page reviews one finished analysis, so it sets ``data-review-only``, which hides
+them. ``dataset_pruning.js`` drives both pages.
+
 The shared storage coordinator protects source reads, saved reviews, SALAD
 heads and in-progress exports from concurrent cleanup. Automatic cleanup is
 limited to unused, regenerable caches; saved work requires explicit removal.
@@ -205,7 +212,15 @@ uses the configured ``/api/hosted/tools/heavy`` task; the mounted pruning
 creation route cannot start a new producer run. Hosted session and snapshot
 checks apply in addition to the shared review ledger. The hosted review page
 follows the Dark, Light or Pip-Boy theme chosen in the dataset workspace, and its
-source line reads "Connected to the saved server analysis".
+source line reads "Connected to the saved server analysis". It hides the recipe
+setup and matching rules, shows the recipe the analysis used, and links to the
+pruning task for a new run.
+
+Frozen hosted images are named by image ID. Review replies therefore carry
+``image_names``, which maps each pruning image ID they mention to its original
+file name; the page shows and searches these names. In ``pruning_manifest.json``
+the ``retained``, ``removed_images`` and ``protected`` rows have ``image_id`` and
+``image_name``; ``removed`` stays a plain list of IDs.
 
 A hosted review describes one frozen confirmed revision. When the dataset
 changes afterwards, read routes (job status, result, review snapshot,

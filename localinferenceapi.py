@@ -5228,6 +5228,7 @@ TATOR_UI_DIR = Path(__file__).resolve().parent / "ybat-master"
 TATOR_UI_INDEX = TATOR_UI_DIR / "tator.html"
 TATOR_UI_ASSETS = {
     "dataset_pruning.js",
+    "dataset_pruning_markup.js",
     "dataset_pruning.css",
     "annotation_diversity.js",
     "canvas.min.js",

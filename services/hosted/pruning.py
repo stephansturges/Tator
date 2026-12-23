@@ -100,15 +100,15 @@ class FrozenAdapter:
             yield
     @contextmanager
     def guard(self):
-        self.owner.analysis.status(self.actor, self.job_id)
+        self.owner.analysis.state(self.actor, self.job_id)
         yield
-        self.owner.analysis.status(self.actor, self.job_id)
+        self.owner.analysis.state(self.actor, self.job_id)
     def inspecting(self):
         """True while serving a read of this job (see HostedPruning.call)."""
         return _INSPECTING.get() == self.job_id
     def earlier_version(self):
         """None while the dataset is unchanged, else both revisions."""
-        status = self.owner.analysis.status(self.actor, self.job_id)
+        status = self.owner.analysis.state(self.actor, self.job_id)
         if not status["stale"]:
             return None
         with self.owner.store.read_connection() as con:
@@ -181,7 +181,7 @@ class FrozenAdapter:
             temporary.unlink(missing_ok=True)
     def register_export(self, path):
         # Terminal run_export performs the checkpoint after state publication.
-        self.owner.analysis.status(self.actor, self.job_id)
+        self.owner.analysis.state(self.actor, self.job_id)
 
 
 class _FirstViewDefault(Exception):
@@ -258,7 +258,7 @@ class HostedPruning:
         with self.lock:
             return self.job_locks.setdefault(job_id, threading.RLock())
     def service(self, actor, job_id):
-        self.analysis.status(actor, job_id)
+        self.analysis.state(actor, job_id)
         key = (job_id, actor.user_id, actor.session_id, actor.instance_id)
         with self._job_lock(job_id):
             with self.lock:
@@ -267,7 +267,8 @@ class HostedPruning:
                     return self.services[key]
             with self.store.read_connection() as con:
                 self.store._actor(con, actor, admin=True)
-                job, manifest, _ = self.analysis._job(con, job_id)
+                job = self.analysis._job_row(con, job_id)
+                manifest = self.analysis._manifest(con, job["snapshot_id"])
                 row = con.execute("SELECT payload_json FROM hosted_analysis_views WHERE job_id=?", (job_id,)).fetchone()
                 saved = con.execute("SELECT manifest_json FROM hosted_pruning_checkpoints WHERE job_id=?", (job_id,)).fetchone()
                 refs = con.execute("SELECT relative_path,sha256,size_bytes FROM hosted_analysis_artifacts WHERE job_id=?", (job_id,)).fetchall()

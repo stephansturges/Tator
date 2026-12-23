@@ -5,6 +5,7 @@ module binds their input and output to an immutable approved dataset snapshot.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import asdict
 import hashlib
 import json
@@ -12,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -28,6 +30,9 @@ from .types import Actor, MutationContext
 CONSUMERS = {"dqe", "dqe_review", "qwen_caption", "caption_export", "ingestion", "salad_training", "pruning", "statistics", "yolo_training", "sam3_training", "rfdetr_training", "qwen_training", "clip_training"}
 SNAPSHOT_SCHEMA = "hosted-canonical-snapshot-v1"
 CAPTURE_FIELDS = set(CAPTURE_METADATA_FIELDS)
+# Parsed snapshot manifests kept in memory, at about 4.5 bytes per JSON byte.
+MANIFEST_CACHE_ENTRIES = 2
+MANIFEST_CACHE_JSON_BYTES = 128 * 1024 * 1024
 
 
 def _hash_file(path: Path) -> tuple[str, int]:
@@ -136,6 +141,37 @@ def read_candidate_set(reference: dict, *, allowed_root: str | Path) -> dict:
     return manifest
 
 
+def _read_only(self, *args, **kwargs):
+    raise TypeError("A cached snapshot manifest is read-only; copy it before changing it.")
+
+
+class _FrozenList(list):
+    __slots__ = ()
+    __setitem__ = __delitem__ = __iadd__ = __imul__ = _read_only
+    append = extend = insert = pop = remove = clear = sort = reverse = _read_only
+
+    def __reduce_ex__(self, protocol):
+        return list, (list(self),)  # copy, deepcopy and pickle give a plain list.
+
+
+class _FrozenDict(dict):
+    """Behaves like the parsed JSON object, but one caller cannot change what
+    the next caller of the shared manifest reads."""
+    __slots__ = ()
+    __setitem__ = __delitem__ = __ior__ = _read_only
+    update = setdefault = pop = popitem = clear = _read_only
+
+    def __reduce_ex__(self, protocol):
+        return dict, (dict(self),)
+
+
+def _frozen_object(value: dict) -> _FrozenDict:
+    for key, item in value.items():
+        if type(item) is list:
+            value[key] = _FrozenList(item)
+    return _FrozenDict(value)
+
+
 def _lines(image: dict, class_indices: dict[str, int]) -> tuple[list[str], list[dict]]:
     lines, mappings = [], []
     width, height = image["width"], image["height"]
@@ -207,6 +243,9 @@ class CanonicalAnalysis:
         self.store, self.artifacts, self.root = store, artifacts, Path(root).absolute()
         self.root.mkdir(parents=True, exist_ok=True)
         self.operations = HostedOperations(store, artifacts)
+        self._manifests: OrderedDict[str, tuple[int, dict, dict]] = OrderedDict()
+        self._confirmed_counts: dict[str, int] = {}
+        self._manifest_lock, self._manifest_loading = threading.Lock(), threading.Lock()
         with store.transaction() as con:
             con.execute("CREATE TABLE IF NOT EXISTS hosted_analysis_jobs (id TEXT PRIMARY KEY,snapshot_id TEXT NOT NULL REFERENCES hosted_snapshots(id),actor_id TEXT NOT NULL,consumer TEXT NOT NULL,request_json TEXT NOT NULL,state TEXT NOT NULL,result_sha256 TEXT,created_at REAL NOT NULL,updated_at REAL NOT NULL)")
             if "error_json" not in {row[1] for row in con.execute("PRAGMA table_info(hosted_analysis_jobs)")}:
@@ -257,8 +296,12 @@ class CanonicalAnalysis:
         # Materialize descriptors before the capture write transaction. The
         # immutable source set is rechecked inside it; no nested writer locks.
         if not self.store.raw_receipt(actor, operation_id):
-            preview = (self.store.get_snapshot(actor, snapshot_id)['manifest'] if snapshot_id
-                       else self.store.snapshot(actor, dataset_id))
+            if snapshot_id:
+                with self.store.read_connection() as con:
+                    self.store._actor(con, actor, admin=True)
+                    preview = self._manifest(con, snapshot_id)
+            else:
+                preview = self.store.snapshot(actor, dataset_id)
             views = HostedMedia(self.store, self.artifacts).capture_views(preview['images'])
             candidate_views = {}
             candidate_id = parameters.get('candidate_set_id')
@@ -272,19 +315,19 @@ class CanonicalAnalysis:
         def run(con):
             if snapshot_id is None:
                 manifest = self.store._snapshot(con, dataset_id)
-                captured_id = _id("snapshot")
-                con.execute("INSERT INTO hosted_snapshots VALUES (?,?,?,?,?,?,?)", (captured_id, dataset_id, manifest["revision"], consumer, _json(manifest), actor.user_id, self.store.clock()))
+                captured_id, manifest_json = _id("snapshot"), _json(manifest)
+                con.execute("INSERT INTO hosted_snapshots VALUES (?,?,?,?,?,?,?)", (captured_id, dataset_id, manifest["revision"], consumer, manifest_json, actor.user_id, self.store.clock()))
             else:
                 row = con.execute("SELECT dataset_id,manifest_json FROM hosted_snapshots WHERE id=?", (snapshot_id,)).fetchone()
                 if row is None or row["dataset_id"] != dataset_id:
                     raise DomainError("snapshot_not_found", 404)
-                captured_id, manifest = snapshot_id, json.loads(row["manifest_json"])
+                captured_id, manifest_json, manifest = snapshot_id, row["manifest_json"], self._manifest(con, snapshot_id)
             job_id, now = _id("analysis"), self.store.clock()
             if any(image['id'] not in views or views[image['id']]['source_sha256'] != image['media_hash']
                    for image in manifest['images']):
                 raise DomainError('analysis_media_capture_changed', 409)
             request = {**payload, "snapshot_id": captured_id, "dataset_revision": manifest["revision"], "class_version": manifest["class_version"], "settings_version": manifest.get("settings_version", 0),
-                       "snapshot_sha256": hashlib.sha256(_json(manifest).encode()).hexdigest(), "settings": manifest.get("settings", {}),
+                       "snapshot_sha256": hashlib.sha256(manifest_json.encode()).hexdigest(), "settings": manifest.get("settings", {}),
                        "media_policy": MEDIA_VIEW_POLICY, "working_media": {image['id']: views[image['id']] for image in manifest['images']},
                        "candidate_working_media": candidate_views}
             con.execute("INSERT INTO hosted_analysis_jobs(id,snapshot_id,actor_id,consumer,request_json,state,result_sha256,created_at,updated_at) VALUES (?,?,?,?,?,'captured',NULL,?,?)", (job_id, captured_id, actor.user_id, consumer, _json(request), now, now))
@@ -350,47 +393,113 @@ class CanonicalAnalysis:
             validate_working_view(stream, view, source_sha256=original.sha256, source_size_bytes=original.size_bytes)
         return view
 
-    def _job(self, con: sqlite3.Connection, job_id: str) -> tuple[dict, dict, dict]:
-        row = con.execute("SELECT j.*,s.manifest_json FROM hosted_analysis_jobs j JOIN hosted_snapshots s ON s.id=j.snapshot_id WHERE j.id=?", (job_id,)).fetchone()
+    def _frozen(self, con: sqlite3.Connection, snapshot_id: str) -> tuple[int, dict, dict]:
+        """(JSON size, manifest, images by ID) of one immutable snapshot.
+
+        Parsing a large manifest takes seconds and holds the GIL, and a single
+        page asks for it many times. The parsed value is shared and read-only.
+        """
+        def cached():
+            with self._manifest_lock:
+                if snapshot_id in self._manifests:
+                    self._manifests.move_to_end(snapshot_id)
+                return self._manifests.get(snapshot_id)
+        entry = cached()
+        if entry is not None:
+            return entry
+        # Parallel thumbnails wait for one parse instead of each doing it.
+        with self._manifest_loading:
+            entry = cached()
+            if entry is not None:
+                return entry
+            row = con.execute("SELECT manifest_json FROM hosted_snapshots WHERE id=?", (snapshot_id,)).fetchone()
+            if row is None:
+                raise DomainError("snapshot_not_found", 404)
+            manifest = json.loads(row[0], object_hook=_frozen_object)
+            entry = (len(row[0]), manifest, {image["id"]: image for image in manifest["images"]})
+            with self._manifest_lock:
+                self._manifests[snapshot_id] = entry
+                while len(self._manifests) > 1 and (len(self._manifests) > MANIFEST_CACHE_ENTRIES
+                        or sum(item[0] for item in self._manifests.values()) > MANIFEST_CACHE_JSON_BYTES):
+                    self._manifests.popitem(last=False)
+            return entry
+
+    def _manifest(self, con: sqlite3.Connection, snapshot_id: str) -> dict:
+        return self._frozen(con, snapshot_id)[1]
+
+    def _confirmed_count(self, con: sqlite3.Connection, snapshot_id: str) -> int:
+        count = self._confirmed_counts.get(snapshot_id)
+        if count is None:
+            count = con.execute("SELECT json_array_length(manifest_json,'$.images') FROM hosted_snapshots WHERE id=?", (snapshot_id,)).fetchone()[0]
+            self._confirmed_counts[snapshot_id] = count
+        return count
+
+    def _job_row(self, con: sqlite3.Connection, job_id: str) -> dict:
+        """The job with its dataset and revision, without the two large
+        documents (captured request and snapshot manifest)."""
+        row = con.execute("SELECT j.id,j.snapshot_id,j.actor_id,j.consumer,j.state,j.result_sha256,j.created_at,j.updated_at,j.error_json,"
+                          "s.dataset_id,s.revision AS dataset_revision FROM hosted_analysis_jobs j JOIN hosted_snapshots s ON s.id=j.snapshot_id WHERE j.id=?", (job_id,)).fetchone()
         if row is None:
             raise DomainError("analysis_not_found", 404)
         job = dict(row)
-        manifest, request = json.loads(job.pop("manifest_json")), json.loads(job.pop("request_json"))
-        error = job.pop("error_json", None)
+        error = job.pop("error_json")
         job["error"] = json.loads(error) if error else None
-        return job, manifest, request
+        return job
+
+    @staticmethod
+    def _request(con: sqlite3.Connection, job_id: str, *, working_media=True) -> dict:
+        """The captured request, optionally without its per-image media maps."""
+        value = "request_json" if working_media else "json_remove(request_json,'$.working_media','$.candidate_working_media')"
+        return json.loads(con.execute(f"SELECT {value} FROM hosted_analysis_jobs WHERE id=?", (job_id,)).fetchone()[0])
+
+    def _job(self, con: sqlite3.Connection, job_id: str) -> tuple[dict, dict, dict]:
+        """Job, shared read-only manifest and the caller's own request."""
+        job = self._job_row(con, job_id)
+        return job, self._manifest(con, job["snapshot_id"]), self._request(con, job_id)
 
     def mark_terminal(self, actor: Actor, job_id: str, state: str, error: dict | str | None, operation_id: str) -> dict:
         if state not in {"failed", "interrupted", "cancelled"} or len(_json(error).encode()) > 1024 * 1024:
             raise DomainError("analysis_terminal_state_invalid", 422)
         def run(con):
-            job, _, _ = self._job(con, job_id)
+            job = self._job_row(con, job_id)
             if job["state"] != "captured":
                 raise DomainError("analysis_already_terminal", 409)
             con.execute("UPDATE hosted_analysis_jobs SET state=?,error_json=?,updated_at=? WHERE id=?", (state, _json(error), self.store.clock(), job_id))
             return {"job_id": job_id, "snapshot_id": job["snapshot_id"], "state": state, "error": error}
         return self.store._command(actor, operation_id, "analysis_terminal", {"job_id": job_id, "state": state, "error": error}, run, admin=True)
 
-    def status(self, actor: Actor, job_id: str) -> dict:
+    def _state(self, con: sqlite3.Connection, actor: Actor, job_id: str) -> dict:
+        self.store._actor(con, actor, admin=True)
+        job = self._job_row(con, job_id)
+        current = con.execute("SELECT revision FROM hosted_datasets WHERE id=?", (job["dataset_id"],)).fetchone()
+        archived = con.execute("SELECT 1 FROM hosted_archived_datasets WHERE dataset_id=?", (job["dataset_id"],)).fetchone()
+        return {**job, "stale": current is None or current[0] != job["dataset_revision"] or bool(archived)}
+
+    def state(self, actor: Actor, job_id: str) -> dict:
+        """``status`` without the captured request and the confirmed count:
+        the authority and staleness check repeated around every result read."""
         with self.store.read_connection() as con:
-            self.store._actor(con, actor, admin=True)
-            job, manifest, request = self._job(con, job_id)
-            current = con.execute("SELECT revision FROM hosted_datasets WHERE id=?", (manifest["dataset_id"],)).fetchone()
-            archived = con.execute("SELECT 1 FROM hosted_archived_datasets WHERE dataset_id=?", (manifest["dataset_id"],)).fetchone()
-            return {**job, "request": request, "dataset_id": manifest["dataset_id"], "dataset_revision": manifest["revision"],
-                    "confirmed_count": len(manifest["images"]),
-                    "stale": current is None or current[0] != manifest["revision"] or bool(archived)}
+            return self._state(con, actor, job_id)
+
+    def status(self, actor: Actor, job_id: str, *, working_media=True) -> dict:
+        """``working_media=False`` leaves the per-image media maps out of
+        ``request``; they are several megabytes for a large dataset."""
+        with self.store.read_connection() as con:
+            job = self._state(con, actor, job_id)
+            return {**job, "request": self._request(con, job_id, working_media=working_media),
+                    "confirmed_count": self._confirmed_count(con, job["snapshot_id"])}
 
     def image_reference(self, actor: Actor, job_id: str, image_id: str) -> ArtifactRef:
         """Authorize historical media through this job's frozen populations."""
         with self.store.read_connection() as con:
             self.store._actor(con, actor, admin=True)
-            job, manifest, request = self._job(con, job_id)
-            image = next((row for row in manifest["images"] if row["id"] == image_id), None)
-            candidate_id = request.get("parameters", {}).get("candidate_set_id")
-            if image is None and job["consumer"] == "ingestion" and isinstance(candidate_id, str):
+            job = self._job_row(con, job_id)
+            image = self._frozen(con, job["snapshot_id"])[2].get(image_id)
+            candidate_id = (self._request(con, job_id, working_media=False).get("parameters", {}).get("candidate_set_id")
+                            if image is None and job["consumer"] == "ingestion" else None)
+            if isinstance(candidate_id, str):
                 row = con.execute("SELECT dataset_id,manifest_json FROM hosted_ingestion_candidates WHERE id=?", (candidate_id,)).fetchone()
-                if row and row["dataset_id"] == manifest["dataset_id"]:
+                if row and row["dataset_id"] == job["dataset_id"]:
                     candidates = json.loads(row["manifest_json"])
                     image = next((row for row in candidates["images"] if row["id"] == image_id), None)
             if image is None:
@@ -556,7 +665,7 @@ class CanonicalAnalysis:
         """
         with self.store.read_connection() as con:
             self.store._actor(con, actor, admin=True)
-            job, _, request = self._job(con, job_id)
+            job, request = self._job_row(con, job_id), self._request(con, job_id)
         wrapped = {"job_id": job_id, "snapshot_id": job["snapshot_id"], "request": request, "result": result, "artifacts": artifacts or []}
         with self.artifacts.exclusive():
             retained = []
@@ -566,7 +675,7 @@ class CanonicalAnalysis:
                 retained.append(reference)
             reference = self.artifacts.put_bytes(_json(wrapped).encode())
             def run(con):
-                current, _, _ = self._job(con, job_id)
+                current = self._job_row(con, job_id)
                 if current["state"] != "captured":
                     raise DomainError("analysis_already_terminal", 409)
                 for ref in [*retained, reference]:
@@ -579,7 +688,7 @@ class CanonicalAnalysis:
     def result_reference(self, actor: Actor, job_id: str) -> ArtifactRef:
         with self.store.read_connection() as con:
             self.store._actor(con, actor, admin=True)
-            job, _, _ = self._job(con, job_id)
+            job = self._job_row(con, job_id)
             row = con.execute("SELECT size_bytes FROM hosted_artifact_references WHERE kind='analysis_result' AND owner_id=? AND sha256=?", (job_id, job["result_sha256"])).fetchone()
             if row is None:
                 raise DomainError("analysis_result_unavailable", 409)
@@ -660,7 +769,7 @@ class CanonicalAnalysis:
                     "dataset_id": manifest["dataset_id"], "snapshot_id": job["snapshot_id"], "revision": manifest["revision"]}
             reference = self.artifacts.put_bytes(_json(wrapped).encode())
             def run(con):
-                current, _, _ = self._job(con, job_id)
+                current = self._job_row(con, job_id)
                 if current["state"] != "captured":
                     raise DomainError("analysis_already_terminal", 409)
                 for item in [*retained, reference.as_dict()]:

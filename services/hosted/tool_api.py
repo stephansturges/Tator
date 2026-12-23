@@ -826,7 +826,7 @@ class ToolController:
                 raise DomainError("tool_dataset_mismatch", 409)
             if context.operation == "dqe_review":
                 parent_id = context.model_config.get("parent_analysis", {}).get("job_id")
-                parent = self.analysis.status(actor, parent_id)
+                parent = self.analysis.state(actor, parent_id)
                 if parent["stale"] or parent["snapshot_id"] != context.annotation_version:
                     raise DomainError("analysis_snapshot_stale", 409)
             return True
@@ -1426,7 +1426,7 @@ class ToolController:
                 raise DomainError("analysis_result_unavailable", 409)
             context = json.loads(binding["context_json"])
             self.auth.require_admin(actor)
-            self.analysis.status(actor, binding["job_id"])
+            self.analysis.state(actor, binding["job_id"])
             return {"request_id": request_id, "analysis_job_id": binding["job_id"],
                     "context": {key: context[key] for key in ("dataset_id", "image_id", "annotation_version", "ownership_generation", "editor_id", "operation")},
                     "result": json.loads(binding["publication_json"])}

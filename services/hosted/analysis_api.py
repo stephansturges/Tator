@@ -3,6 +3,7 @@ import json
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 from .analysis_views import AnalysisViews
 from .errors import DomainError
 from .types import MutationContext
@@ -29,7 +30,8 @@ def install_analysis_api(app, store, artifacts, actor_dependency, admin_dependen
     router = APIRouter(prefix="/api/hosted/analysis", tags=["hosted analysis"])
 
     def job_status(identity, job_id):
-        result = analysis.status(identity, job_id)
+        # The page reads no per-image media map, and the list has 50 of these.
+        result = analysis.status(identity, job_id, working_media=False)
         # Recover a running task after navigation without relying on a browser
         # variable. Request control remains restricted to its initiating user.
         with store.read_connection() as con:
@@ -185,7 +187,9 @@ def _install_pruning(app, admin_dependency, analysis):
     scope = ContextVar("hosted_pruning_scope")
 
     async def bind(hosted_job_id: str, identity=Depends(admin_dependency)):
-        analysis.status(identity, hosted_job_id)
+        # Off the event loop, but this function itself must stay async: a value
+        # set in a worker thread would not reach the endpoint.
+        await run_in_threadpool(analysis.state, identity, hosted_job_id)
         token = scope.set((identity, hosted_job_id))
         try:
             yield
@@ -196,7 +200,7 @@ def _install_pruning(app, admin_dependency, analysis):
         def __init__(self):
             self.actor, self.hosted_id = scope.get()
             self.service = facade.service(self.actor, self.hosted_id)
-            self.dataset_id = analysis.status(self.actor, self.hosted_id)["dataset_id"]
+            self.dataset_id = analysis.state(self.actor, self.hosted_id)["dataset_id"]
             self.adapter = SimpleNamespace(capabilities=self.capabilities,
                 api=SimpleNamespace(_get_dataset_salad_profiles=lambda: self,
                     _list_local_salad_heads=lambda: self.snapshot()["heads"]), guard=self.service.adapter.guard)

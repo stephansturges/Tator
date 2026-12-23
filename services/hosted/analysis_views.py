@@ -21,7 +21,7 @@ class AnalysisViews:
         self.session_provider = None
 
     def metadata(self, actor, job_id):
-        status = self.analysis.status(actor, job_id)
+        status = self.analysis.state(actor, job_id)
         with self.store.read_connection() as con:
             self.store._actor(con, actor, admin=True)
             row = con.execute("SELECT payload_json FROM hosted_analysis_views WHERE job_id=?", (job_id,)).fetchone()
@@ -63,7 +63,7 @@ class AnalysisViews:
                 result = function(path, *args, **kwargs)
         except SessionStoreError as error:
             raise DomainError(error.detail, error.status_code) from error
-        return {**result, "hosted_job_id": job_id, "stale": self.analysis.status(actor, job_id)["stale"]}
+        return {**result, "hosted_job_id": job_id, "stale": self.analysis.state(actor, job_id)["stale"]}
 
     def graph(self, actor, job_id, **filters):
         from services.class_analysis_session_store import get_class_analysis_graph_payload
@@ -79,15 +79,16 @@ class AnalysisViews:
         point = result["point"]
         with self.store.read_connection() as con:
             self.store._actor(con, actor, admin=True)
-            _, manifest, _ = self.analysis._job(con, job_id)
+            job = self.analysis._job_row(con, job_id)
+            images = self.analysis._frozen(con, job["snapshot_id"])[2]
         # The frozen export uses globally unique hosted IDs as basenames.
         identifier = Path(point.get("image_relpath", "")).stem
-        image = next((row for row in manifest["images"] if row["id"] == identifier), None)
+        image = images.get(identifier)
         ordinal = point.get("label_line_index")
         if image is None or type(ordinal) is not int or not 0 <= ordinal < len(image["annotations"]["objects"]):
             raise DomainError("analysis_point_identity_unavailable", 409)
         obj = image["annotations"]["objects"][ordinal]
-        result["hosted_identity"] = {"dataset_id": manifest["dataset_id"], "image_id": identifier,
+        result["hosted_identity"] = {"dataset_id": job["dataset_id"], "image_id": identifier,
             "version_id": image["version_id"], "object_id": obj["id"], "class_id": obj["class_id"], "bbox": obj["bbox"]}
         return result
 
@@ -100,11 +101,7 @@ class AnalysisViews:
         if type(size) is not int or not 32 <= size <= 1024:
             raise DomainError("analysis_thumbnail_size_invalid", 422)
         identity = self.point(actor, job_id, point_id)["hosted_identity"]
-        with self.store.read_connection() as con:
-            self.store._actor(con, actor, admin=True)
-            _, manifest, _ = self.analysis._job(con, job_id)
-        image = next(row for row in manifest["images"] if row["id"] == identity["image_id"])
-        frozen = self.analysis.image_view(actor, job_id, image['id'])
+        frozen = self.analysis.image_view(actor, job_id, identity["image_id"])
         with self.artifacts.open(HostedMedia.reference(frozen)) as stream:
             if frozen['policy'] == LEGACY_MEDIA_VIEW_POLICY:
                 # Historical thumbnail only: preserve the native pixels of the

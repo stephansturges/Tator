@@ -34,27 +34,43 @@ class DqeReview:
             con.execute('CREATE TABLE IF NOT EXISTS hosted_dqe_images(job_id TEXT NOT NULL,image_id TEXT NOT NULL,version_id TEXT NOT NULL,PRIMARY KEY(job_id,image_id))')
             con.execute('CREATE TABLE IF NOT EXISTS hosted_dqe_batches(id TEXT PRIMARY KEY,job_id TEXT NOT NULL,actor_id TEXT NOT NULL,state TEXT NOT NULL,items_json TEXT NOT NULL,results_json TEXT NOT NULL,created_at REAL NOT NULL)')
     def _state(self, con, job_id):
-        job, manifest, _ = self.analysis._job(con, job_id)
+        """Review state and job row; ``con`` must be a write transaction."""
+        state, job = self._read_state(con, job_id)
+        if state is None:
+            con.execute('INSERT OR IGNORE INTO hosted_dqe_state VALUES(?,0,?)', (job_id, job['dataset_revision']))
+            state, job = self._read_state(con, job_id)
+        return state, job
+    def _read_state(self, con, job_id):
+        job = self.analysis._job_row(con, job_id)
         if job['consumer'] != 'dqe' or job['state'] != 'complete':
             raise DomainError('dqe_result_unavailable', 409)
-        con.execute('INSERT OR IGNORE INTO hosted_dqe_state VALUES(?,0,?)', (job_id, manifest['revision']))
-        return con.execute('SELECT * FROM hosted_dqe_state WHERE job_id=?', (job_id,)).fetchone(), manifest
+        return con.execute('SELECT * FROM hosted_dqe_state WHERE job_id=?', (job_id,)).fetchone(), job
     def state(self, actor, job_id):
-        with self.store.transaction() as con:
+        def read(con, load):
             self.store._actor(con, actor, admin=True)
-            state, manifest = self._state(con, job_id)
-            current = self.store._dataset(con, manifest['dataset_id'])
-            return {**dict(state), 'dataset_id': manifest['dataset_id'], 'source_changed': current['revision'] != state['population_revision']}
+            state, job = load(con, job_id)
+            if state is None:
+                return None
+            current = self.store._dataset(con, job['dataset_id'])
+            return {**dict(state), 'dataset_id': job['dataset_id'], 'source_changed': current['revision'] != state['population_revision']}
+        # Every graph, queue, point and crop read asks for this. Only the first
+        # one has a row to write, so only that one takes the writer lock.
+        with self.store.read_connection() as con:
+            value = read(con, self._read_state)
+        if value is None:
+            with self.store.transaction() as con:
+                value = read(con, self._state)
+        return value
     def _current(self, con, job_id, expected_review_revision=None):
         if expected_review_revision is not None and (type(expected_review_revision) is not int or expected_review_revision < 0):
             raise DomainError('dqe_review_revision_invalid', 422)
-        state, manifest = self._state(con, job_id)
-        current = self.store._dataset(con, manifest['dataset_id'])
+        state, job = self._state(con, job_id)
+        current = self.store._dataset(con, job['dataset_id'])
         if current['revision'] != state['population_revision']:
             raise DomainError('dqe_population_changed', 409, 'Another edit changed this dataset. Run a fresh analysis before applying more corrections.')
         if expected_review_revision is not None and expected_review_revision != state['review_revision']:
             raise DomainError('dqe_review_changed', 409)
-        return state, manifest
+        return state, job
     def _points(self, actor, job_id, actions):
         if not isinstance(actions, list) or not actions or len(actions) > 10000:
             raise DomainError('dqe_actions_invalid', 422)
@@ -90,7 +106,8 @@ class DqeReview:
         # Point lookup is immutable and runs outside the writer transaction.
         mapped = self._points(actor, job_id, actions)
         def run(con):
-            state, manifest = self._current(con, job_id, expected_review_revision)
+            state, job = self._current(con, job_id, expected_review_revision)
+            _, manifest, frozen_images = self.analysis._frozen(con, job['snapshot_id'])
             if batch_id:
                 batch = con.execute('SELECT * FROM hosted_dqe_batches WHERE id=? AND job_id=?', (batch_id, job_id)).fetchone()
                 if batch is None or batch['actor_id'] != actor.user_id or batch['state'] != 'running':
@@ -98,7 +115,7 @@ class DqeReview:
             image = self.store._guard(con, actor, context)
             if image['state'] != 'confirmed' or image['dataset_id'] != manifest['dataset_id']:
                 raise DomainError('dqe_image_not_confirmed', 409)
-            frozen = next((row for row in manifest['images'] if row['id'] == context.image_id), None)
+            frozen = frozen_images.get(context.image_id)
             owned = con.execute('SELECT version_id FROM hosted_dqe_images WHERE job_id=? AND image_id=?', (job_id, context.image_id)).fetchone()
             if frozen is None or (owned[0] if owned else frozen['version_id']) != context.expected_version:
                 raise DomainError('dqe_image_version_changed', 409)
@@ -183,7 +200,7 @@ class DqeReview:
             raise DomainError('dqe_page_invalid', 422)
         with self.store.read_connection() as con:
             self.store._actor(con, actor, admin=True)
-            self.analysis._job(con, job_id)
+            self.analysis._job_row(con, job_id)
             rows = con.execute('SELECT point_id,revision,payload_json FROM hosted_dqe_reviews WHERE job_id=? ORDER BY revision DESC,point_id LIMIT ? OFFSET ?', (job_id, limit, offset)).fetchall()
             return {'rows': [{'point_id': row[0], 'revision': row[1], **json.loads(row[2])} for row in rows]}
     @contextmanager
@@ -247,7 +264,7 @@ class DqeReview:
             raise DomainError('dqe_page_invalid', 422)
         with self.store.read_connection() as con:
             self.store._actor(con, actor, admin=True)
-            self.analysis._job(con, job_id)
+            self.analysis._job_row(con, job_id)
             rows = con.execute('SELECT id,state,items_json,results_json,created_at FROM hosted_dqe_batches WHERE job_id=? AND actor_id=? ORDER BY created_at DESC,id LIMIT ? OFFSET ?', (job_id, actor.user_id, limit, offset)).fetchall()
             return {'batches': [{'batch_id': row[0], 'state': row[1], 'image_count': len(json.loads(row[2])),
                                  'completed_count': sum(item['state'] == 'complete' for item in json.loads(row[3]).values()), 'created_at': row[4]} for row in rows]}
@@ -262,7 +279,7 @@ class DqeReview:
         if len(replacements) != len(supplied):
             raise DomainError('dqe_batch_duplicate_image', 422)
         def run(con):
-            _, manifest = self._current(con, job_id)
+            _, job = self._current(con, job_id)
             row = con.execute('SELECT * FROM hosted_dqe_batches WHERE id=? AND job_id=? AND actor_id=?', (batch_id, job_id, actor.user_id)).fetchone()
             if row is None:
                 raise DomainError('dqe_batch_not_found', 404)
@@ -290,7 +307,7 @@ class DqeReview:
                 results.pop(key, None)
             state = 'complete' if len(results) == len(items) else 'queued'
             con.execute('UPDATE hosted_dqe_batches SET items_json=?,results_json=?,state=? WHERE id=?', (_json(items), _json(results), state, batch_id))
-            self.store._event(con, actor, manifest['dataset_id'], None, 'dqe_batch_resumed', {'batch_id': batch_id, 'operation_id': operation_id})
+            self.store._event(con, actor, job['dataset_id'], None, 'dqe_batch_resumed', {'batch_id': batch_id, 'operation_id': operation_id})
             return {'batch_id': batch_id, 'state': state, 'completed_count': len(results)}
         return self.store._command(actor, operation_id, 'dqe_resume_batch', {'job_id': job_id, 'batch_id': batch_id, 'contexts': contexts}, run, admin=True)
     def process_batch(self, actor, job_id, batch_id, *, limit=5):

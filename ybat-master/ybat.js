@@ -23904,6 +23904,22 @@ async function cancelRfDetrTrainingJobRequest() {
         }
     }
 
+    // Cancelling the tool also leaves the box as drawn. In polygon mode the box
+    // was only the prompt for a polygon, so it goes.
+    function keepDrawnBoxAfterCancel(context) {
+        if (!context) {
+            return;
+        }
+        if (datasetType === "seg") {
+            removePendingBbox(context);
+            return;
+        }
+        delete pendingApiBboxes[context.uuid];
+        if (bboxes[context.imageName]) {
+            captureAnnotationDirtyStateForImage(context.imageName);
+        }
+    }
+
     function removePendingBbox(context) {
         const info = context || multiPointPendingBboxInfo;
         if (!info) {
@@ -84397,11 +84413,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         const jobHandle = registerSamJob({
             type: "sam-bbox",
             imageName,
-            cleanup: () => {
-                if (placeholderContext) {
-                    removePendingBbox(placeholderContext);
-                }
-            },
+            cleanup: () => keepDrawnBoxAfterCancel(placeholderContext),
         });
         try {
             const bodyFields = {
@@ -84471,8 +84483,11 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
                 console.debug("Updated SAM bounding box:", nextGeometry);
             } else {
                 console.warn("Invalid 'bbox' field returned from sam_bbox. Full response:", result);
-                if (placeholderContext) {
-                    removePendingBbox(placeholderContext);
+                if (localRefine) {
+                    delete pendingApiBboxes[returnedUUID];
+                    setSamStatus("Magic Tweak kept the original bbox because SAM found no object in it.", { variant: "warn", duration: 4500 });
+                } else {
+                    keepDrawnBoxAfterToolFailure(placeholderContext, "SAM", "SAM found no object in it");
                 }
                 return false;
             }
@@ -84632,11 +84647,11 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             const sourceImageObject = sourceImageRecord?.object
                 || ((currentImage && currentImage.name === requestImageName) ? currentImage.object : null);
             if (!requestImageName || !sourceImageObject) {
-                setSamStatus("Auto class prediction skipped: source image is not available.", { variant: "warn", duration: 3000 });
-                removePendingBbox({
-                    uuid: bbox?.uuid || null,
-                    imageName: requestImageName,
-                });
+                keepDrawnBoxAfterToolFailure(
+                    { uuid: bbox?.uuid || null, imageName: requestImageName },
+                    "Auto class",
+                    "the source image is not available",
+                );
                 return;
             }
             const cropWidth = Math.max(1, Math.round(Number(bbox?.width) || 0));
@@ -84707,10 +84722,11 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             console.debug("autoPredictNewCrop =>", data);
             if (!data.uuid) {
                 alert("Auto mode error: you probably don't have a trained .pkl file for CLIP!");
-                removePendingBbox({
-                    uuid: bbox?.uuid || null,
-                    imageName: requestImageName,
-                });
+                keepDrawnBoxAfterToolFailure(
+                    { uuid: bbox?.uuid || null, imageName: requestImageName },
+                    "Auto class",
+                    "the classifier returned no result",
+                );
                 return;
             }
             const predictedClass = resolveClipAutoPrediction(data);
@@ -84780,11 +84796,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         const jobHandle = registerSamJob({
             type: "sam-bbox-auto",
             imageName,
-            cleanup: () => {
-                if (placeholderContext) {
-                    removePendingBbox(placeholderContext);
-                }
-            },
+            cleanup: () => keepDrawnBoxAfterCancel(placeholderContext),
         });
         try {
             const useFallback = document.getElementById("useFallbackDilate")?.checked;
@@ -84818,9 +84830,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             }
             if (!result.uuid || !result.bbox || result.bbox.length < 4) {
                 alert("Auto mode error: missing 'uuid' or invalid 'bbox' in /sam_bbox_auto response.");
-                if (placeholderContext) {
-                    removePendingBbox(placeholderContext);
-                }
+                keepDrawnBoxAfterToolFailure(placeholderContext, "SAM auto box", "the reply had no usable box");
                 return false;
             }
             const returnedUUID = result.uuid;

@@ -314,7 +314,7 @@ class DatasetEdrAdapter:
         with tempfile.TemporaryDirectory(prefix="hosted-edr-") as directory:
             root = Path(directory)
             image_path, label_path = root / "image.png", root / "image.txt"
-            self.image.save(image_path)
+            self.image.save(image_path, compress_level=1)  # Read back once, then deleted.
             label_lines = []
             bindings = self.config.get("class_bindings") or {}
             ids = {entry["id"]: label for label, entry in bindings.items() if entry}

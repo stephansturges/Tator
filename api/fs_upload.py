@@ -1,7 +1,7 @@
 """APIRouter for filesystem upload endpoints."""
 
 
-from typing import Any, Callable, Type
+from typing import Any, Callable
 
 from fastapi import APIRouter, File, UploadFile
 

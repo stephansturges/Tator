@@ -19,7 +19,6 @@ from typing import (
     Dict,
     Tuple,
     Any,
-    Literal,
     Sequence,
     Mapping,
     MutableMapping,
@@ -110,7 +109,6 @@ from starlette.background import BackgroundTask
 from models.schemas import (
     Base64Payload,
     PredictResponse,
-    BboxModel,
     CropImage,
     CropZipRequest,
     PointPrompt,
@@ -183,8 +181,6 @@ from models.schemas import (
     PrepassRecipeRequest,
     PrepassRecipeResponse,
     AgentApplyImageRequest,
-    AgentApplyChainStep,
-    AgentCascadeDedupeConfig,
     AgentApplyImageChainRequest,
     AgentRecipeExportRequest,
     AgentCascadeSaveRequest,
@@ -236,7 +232,6 @@ from utils.coco import (
 from utils.image import (
     _slice_image_sahi,
     _decode_image_base64_impl,
-    _image_path_for_label_impl,
 )
 from utils.labels import (
     _read_labelmap_lines,
@@ -289,7 +284,6 @@ from services.prepass_config import (
 from services.prepass_recipes import (
     _write_prepass_recipe_meta,
     _load_prepass_recipe_meta,
-    _parse_agent_recipe_schema_version as _parse_agent_recipe_schema_version_impl,
     _classify_agent_recipe_mode as _classify_agent_recipe_mode_impl,
     _validate_agent_recipe_structure as _validate_agent_recipe_structure_impl,
     _save_exemplar_crop_impl as _save_exemplar_crop_impl,
@@ -408,7 +402,6 @@ from services.qwen_mlx import (
     select_qwen_platform,
 )
 from services.qwen_mtplx import (
-    MtplxRuntimeHandle,
     is_mtplx_runtime_handle,
     mtplx_model_is_local,
     mtplx_model_path,
@@ -432,14 +425,9 @@ from services.agent_model_catalog import (
     is_agent_mlx_model_id,
 )
 from services.qwen_generation import (
-    _BASE_LOGITS_PROCESSOR,
-    ThinkingEffortProcessor,
-    ImmediateActionBiasProcessor,
     _resolve_qwen_max_seq_len,
-    _qwen_estimate_vision_tokens,
     _qwen_effective_input_len,
     _qwen_supports_presence_penalty,
-    _qwen_find_end_think_token_id,
     _qwen_build_thinking_effort_processor,
     _qwen_build_immediate_action_processor,
     _qwen_append_logits_processor,
@@ -518,7 +506,6 @@ from services.class_analysis_patch_refinement import (
     PAIR_PROBE_VIEW_CONTRACT as CLASS_ANALYSIS_PAIR_PROBE_VIEW_CONTRACT,
     MIN_PAIR_PROBE_EVAL_SOURCES_PER_CLASS as CLASS_ANALYSIS_MIN_PAIR_PROBE_EVAL_SOURCES_PER_CLASS,
     MIN_PAIR_PROBE_FIT_SOURCES_PER_CLASS as CLASS_ANALYSIS_MIN_PAIR_PROBE_FIT_SOURCES_PER_CLASS,
-    MIN_PAIR_PROBE_METRIC_FRACTION as CLASS_ANALYSIS_MIN_PAIR_PROBE_METRIC_FRACTION,
     REFINEMENT_DECISION_CONTRACT as CLASS_ANALYSIS_REFINEMENT_DECISION_CONTRACT,
     REFINEMENT_SCHEMA as CLASS_ANALYSIS_REFINEMENT_SCHEMA,
     SOURCE_EXCLUSION_CONTRACT as CLASS_ANALYSIS_SOURCE_EXCLUSION_CONTRACT,
@@ -538,12 +525,9 @@ from services.class_analysis_patch_refinement import (
     bbox_overlap_geometry as _class_analysis_patch_bbox_overlap_geometry,
     build_overlap_index as _class_analysis_patch_build_overlap_index,
     build_frequent_overlap_prior as _class_analysis_build_frequent_overlap_prior,
-    frequent_overlap_cohort_specifications as _class_analysis_frequent_overlap_cohort_specifications,
     frequent_overlap_triage_cohort_specifications as _class_analysis_frequent_overlap_triage_cohort_specifications,
-    frequent_overlap_evidence_multiplier as _class_analysis_frequent_overlap_evidence_multiplier,
     frequent_overlap_fit_source_digest as _class_analysis_frequent_overlap_fit_source_digest,
     frequent_overlap_fit_query_key as _class_analysis_frequent_overlap_fit_query_key,
-    frequent_overlap_wilson_lower_bound as _class_analysis_frequent_overlap_wilson_lower_bound,
     overlap_annotation_selection_key as _class_analysis_patch_overlap_annotation_selection_key,
     dinov3_spatial_token_offset as _class_analysis_dinov3_spatial_token_offset,
     infer_square_grid as _class_analysis_infer_square_grid,
@@ -551,7 +535,6 @@ from services.class_analysis_patch_refinement import (
     rasterize_box_fractions as _class_analysis_rasterize_box_fractions,
     score_candidate as _class_analysis_patch_score_candidate,
     select_within_class_outlier_candidates as _class_analysis_select_within_class_outliers,
-    strip_torch_dinov3_special_tokens as _class_analysis_strip_torch_dinov3_special_tokens,
     unresolved_evidence as _class_analysis_unresolved_refinement_evidence,
     validate_mlx_patch_tokens as _class_analysis_validate_mlx_patch_tokens,
 )
@@ -579,7 +562,6 @@ from services.class_analysis_session_store import (
     get_class_analysis_review_queue_payload,
     get_class_analysis_same_class_overlap_candidates,
     get_class_analysis_session_identity_summary,
-    get_class_analysis_session_source_identities,
     ensure_class_analysis_session_store_validated,
     heartbeat_class_analysis_evidence_lease,
     heartbeat_class_analysis_evidence_worker,
@@ -621,7 +603,6 @@ from services.class_analysis_selector_v6 import (
     load_default_selector_model as _class_analysis_load_default_selector_model_v6,
     score_selector_candidates as _class_analysis_score_selector_candidates_v6,
     upgrade_legacy_v6_selector_payload as _class_analysis_upgrade_legacy_v6_selector_payload,
-    validate_selector_model_artifact as _class_analysis_validate_selector_model_artifact_v6,
 )
 from services.clip_runtime import (
     _suspend_clip_backbone_impl as _suspend_clip_backbone_impl,
@@ -664,7 +645,6 @@ from services.datasets import (
     _convert_yolo_dataset_to_coco_impl as _convert_yolo_dataset_to_coco_impl,
     _convert_qwen_dataset_to_coco_impl as _convert_qwen_dataset_to_coco_impl,
     _convert_coco_dataset_to_yolo_impl as _convert_coco_dataset_to_yolo_impl,
-    _resolve_sam3_dataset_meta_impl as _resolve_sam3_dataset_meta_impl,
     _load_coco_index_impl as _load_coco_index_impl,
 )
 
@@ -849,7 +829,6 @@ from services.auto_labeling import (
     AUTO_LABEL_TARGET_MODE_SEGMENTATION,
     AUTO_LABEL_WINDOW_MODE_FULL,
     adjust_falcon_candidate_score as _auto_label_adjust_falcon_candidate_score,
-    AUTO_LABEL_WINDOW_MODE_PLANNER,
     AUTO_LABEL_WINDOW_MODE_QUADRANTS,
     bbox_iou_xyxy as _auto_label_bbox_iou_xyxy,
     build_falcon_query_tiers as _auto_label_build_falcon_query_tiers,
@@ -857,7 +836,6 @@ from services.auto_labeling import (
     build_quadrant_windows as _auto_label_build_quadrant_windows,
     derive_mask_component_candidates as _auto_label_derive_mask_component_candidates,
     infer_dataset_annotation_mode as _infer_dataset_annotation_mode_impl,
-    mask_bbox_xyxy as _auto_label_mask_bbox_xyxy,
     mask_iou as _auto_label_mask_iou,
     parse_yolo_label_line as _auto_label_parse_yolo_label_line,
     polygon_mask_from_yolo_line as _auto_label_polygon_mask_from_yolo_line,
@@ -880,8 +858,6 @@ from services.qwen import (
     _collapse_whitespace as _collapse_whitespace_impl,
     _extract_caption_from_text as _extract_caption_from_text_impl,
     _caption_needs_english_rewrite as _caption_needs_english_rewrite_impl,
-    _caption_starts_generic as _caption_starts_generic_impl,
-    _caption_missing_labels as _caption_missing_labels_impl,
     _caption_count_conflicts as _caption_count_conflicts_impl,
     _caption_missing_exact_counts as _caption_missing_exact_counts_impl,
     _caption_repair_count_text_artifacts as _caption_repair_count_text_artifacts_impl,
@@ -1006,7 +982,6 @@ from sklearn.metrics import silhouette_score
 from sklearn.neighbors import NearestNeighbors
 from utils.embedding_recipe import (
     apply_size_bias_residualizer,
-    covariate_row as _embedding_covariate_row,
     covariates_from_records as _embedding_covariates_from_records,
     crop_bounds as _embedding_crop_bounds,
     embedding_view_specs as _embedding_view_specs,
@@ -1282,14 +1257,7 @@ DATASET_CHUNK_UPLOAD_MAX_BYTES = _env_int(
 DATASET_CHUNK_UPLOAD_QUOTA_BYTES = _env_int(
     "DATASET_CHUNK_UPLOAD_QUOTA_BYTES", 100 * 1024 * 1024 * 1024
 )
-CLIP_DATASET_CHUNK_MAX_BYTES = _env_int("CLIP_DATASET_CHUNK_MAX_BYTES", 10 * 1024 * 1024 * 1024)
-CLIP_DATASET_UPLOAD_QUOTA_BYTES = _env_int(
-    "CLIP_DATASET_UPLOAD_QUOTA_BYTES", 100 * 1024 * 1024 * 1024
-)
 QWEN_DATASET_CHUNK_MAX_BYTES = _env_int("QWEN_DATASET_CHUNK_MAX_BYTES", 10 * 1024 * 1024 * 1024)
-QWEN_DATASET_UPLOAD_QUOTA_BYTES = _env_int(
-    "QWEN_DATASET_UPLOAD_QUOTA_BYTES", 100 * 1024 * 1024 * 1024
-)
 DATA_INGESTION_UPLOAD_MAX_BYTES = _env_int(
     "DATA_INGESTION_UPLOAD_MAX_BYTES", 10 * 1024 * 1024 * 1024
 )
@@ -1355,7 +1323,6 @@ def _joblib_load(path: Any) -> Any:
 
 SAM_PRELOAD_MAX_BYTES = _env_int("SAM_PRELOAD_MAX_BYTES", 2 * 1024 * 1024 * 1024)
 MAX_RESPONSE_DETECTIONS = _env_int("MAX_RESPONSE_DETECTIONS", 5000)
-MAX_RESPONSE_MASKS = _env_int("MAX_RESPONSE_MASKS", 2000)
 MASK_ENCODE_MAX_BYTES = _env_int("MASK_ENCODE_MAX_BYTES", 64 * 1024 * 1024)
 AGENT_MINING_CACHE_MAX_BYTES = _env_int("AGENT_MINING_CACHE_MAX_BYTES", 80 * 1024 * 1024 * 1024)
 AGENT_MINING_CACHE_TTL_HOURS = _env_int(
@@ -1479,29 +1446,6 @@ QWEN_CAPTION_MIN_DETERMINISTIC_RECOVERY_RATE_EVENTS = _env_int(
 )
 QWEN_WINDOW_DEFAULT_SIZE = _env_int("QWEN_WINDOW_SIZE", 672)
 QWEN_WINDOW_DEFAULT_OVERLAP = _env_float("QWEN_WINDOW_OVERLAP", 0.2)
-
-# Rough VRAM estimates (GB) for Qwen3 training defaults (batch=1, default pixel budget).
-# These are approximate and should be treated as guidance, not a hard guarantee.
-QWEN_VRAM_ESTIMATE_GB = {
-    "official_lora": {
-        "2B": 12.0,
-        "4B": 20.0,
-        "8B": 96.0,
-        "27B": 160.0,
-        "32B": 192.0,
-    },
-    "trl_qlora": {
-        "2B": 8.0,
-        "4B": 10.0,
-        "8B": 16.0,
-        "27B": 40.0,
-        "32B": 48.0,
-    },
-}
-QWEN_VRAM_THINKING_SCALE = 1.08
-QWEN_VRAM_PIXEL_BASE = 451584
-QWEN_VRAM_PIXEL_SCALE_MIN = 0.6
-QWEN_VRAM_PIXEL_SCALE_MAX = 1.6
 
 
 def _is_qwen_moe_model_id(model_id: str) -> bool:
@@ -4497,7 +4441,6 @@ def _resolve_hf_cached_model_file(repo_id: str, filename: str) -> Optional[str]:
 
 
 SAM3_MODEL_ID = os.environ.get("SAM3_MODEL_ID", "facebook/sam3")
-SAM3_PROCESSOR_ID = os.environ.get("SAM3_PROCESSOR_ID", SAM3_MODEL_ID)
 SAM3_CHECKPOINT_PATH = os.environ.get("SAM3_CHECKPOINT_PATH") or _resolve_hf_cached_model_file(
     SAM3_MODEL_ID, "sam3.pt"
 )
@@ -5341,9 +5284,6 @@ class PredictorManager:
 
 
 predictor_manager = PredictorManager()
-
-# 5) Threading lock for SAM usage:
-sam_lock = threading.Lock()
 
 job_store: Dict[str, List["CropImage"]] = {}
 
@@ -8275,25 +8215,6 @@ def _ensure_qwen_ready_for_caption(
 
 
 ## NOTE: caption prompt helpers call *_impl directly to avoid wrapper drift.
-
-
-_CAPTION_GENERIC_OPENERS = (
-    "an overhead view",
-    "overhead view",
-    "from a high angle",
-    "a high-angle image",
-    "a bird's-eye view",
-    "overhead view",
-)
-
-_QWEN_THINKING_REASONING_RE = re.compile(
-    r"(?:\bgot it\b|\blet'?s\b|\bfirst\b|\bsecond\b|\bthird\b|\bstep\b|\bi need\b|\bnow\b|\bthe task\b)",
-    re.IGNORECASE,
-)
-_QWEN_CAPTION_META_RE = re.compile(
-    r"(authoritative|as indicated|label hint|bounding box|bbox|coordinates|hinted|counts are provided)",
-    re.IGNORECASE,
-)
 
 
 ## NOTE: caption cleanup/merge helpers call *_impl directly to avoid wrapper drift.
@@ -11942,20 +11863,6 @@ def _classifier_crop_for_head(
         "embedding_views": view_metadata,
     }
     return (tuple(views) if len(views) > 1 else views[0]), record
-
-
-def _encode_pil_batch_for_active(images: Sequence[Image.Image]) -> Optional[np.ndarray]:
-    head = _active_classifier_head_for_inference()
-    if not isinstance(head, dict):
-        head = {
-            "encoder_type": active_encoder_type or "clip",
-            "normalize_embeddings": active_head_normalize_embeddings,
-            "embedding_center_values": (active_classifier_meta or {}).get(
-                "embedding_center_values"
-            ),
-            "embedding_std_values": (active_classifier_meta or {}).get("embedding_std_values"),
-        }
-    return _encode_pil_batch_for_head(images, head=head)
 
 
 def _encode_classifier_xyxy_for_active(
@@ -16799,7 +16706,7 @@ CLASS_ANALYSIS_REFINEMENT_V33_CAPTURE_GROUP_CONTRACT = (
 CLASS_ANALYSIS_REFINEMENT_V33_FREQUENT_OVERLAP_FIT_ELIGIBILITY_CONTRACT = (
     "exclude-stage1-rough-labels-both-directed-roles-v1"
 )
-from utils.capture_metadata import CAPTURE_METADATA_FIELDS, portable_capture_metadata
+from utils.capture_metadata import portable_capture_metadata
 from utils.run_split import (
     capture_identities as _run_split_capture_identities,
     describe_run_split,
@@ -16807,8 +16714,6 @@ from utils.run_split import (
     sidecar_declared_split as _run_split_sidecar_declared_split,
     split_unsplit_pool as _run_split_unsplit_pool,
 )
-
-CLASS_ANALYSIS_CAPTURE_METADATA_FIELDS = CAPTURE_METADATA_FIELDS
 
 
 def _class_analysis_capture_metadata(
@@ -16911,10 +16816,6 @@ try:
 except ClassAnalysisStoragePolicyError:
     CLASS_ANALYSIS_CACHE_MAX_BYTES = CLASS_ANALYSIS_DEFAULT_GENERATED_DATA_BUDGET_BYTES
 CLASS_ANALYSIS_STORAGE_POLICY_LOCK = threading.RLock()
-CLASS_ANALYSIS_CACHE_STALE_TEMP_SECONDS = max(
-    60,
-    _env_int("TATOR_CLASS_ANALYSIS_CACHE_STALE_TEMP_SECONDS", 60 * 60),
-)
 CLASS_ANALYSIS_EXACT_NEIGHBOR_LIMIT = max(
     2,
     _env_int("TATOR_CLASS_ANALYSIS_EXACT_NEIGHBOR_LIMIT", 50_000),
@@ -18752,7 +18653,6 @@ _init_storage_root(PREPASS_RECIPE_ROOT)
 EDR_PACKAGES_ROOT = UPLOAD_ROOT / "edr_packages"
 _init_storage_root(EDR_PACKAGES_ROOT)
 PREPASS_RECIPE_META = "prepass.meta.json"
-PREPASS_RECIPE_ASSETS = "assets"
 PREPASS_RECIPE_SCHEMA_VERSION = 1
 PREPASS_RECIPE_TMP_ROOT = UPLOAD_ROOT / "tmp_prepass_recipes"
 _init_storage_root(PREPASS_RECIPE_TMP_ROOT)
@@ -19072,7 +18972,6 @@ def _purge_directory(root: Path, *, fail_detail: Optional[str] = None) -> int:
     return removed
 
 
-_TERMINAL_JOB_STATUSES = {"succeeded", "completed", "failed", "cancelled"}
 _DESTRUCTIVE_DELETE_ACTIVE_STATUSES = {"queued", "running", "cancelling"}
 
 
@@ -101513,7 +101412,6 @@ def list_sam3_dataset_classes(dataset_id: str):
 ## NOTE: run dir/meta helpers use *_impl directly to avoid wrapper drift.
 
 
-_yolo_labels_have_polygons = _yolo_labels_have_polygons_impl
 _convert_coco_dataset_to_yolo = functools.partial(
     _convert_coco_dataset_to_yolo_impl,
     load_sam3_meta_fn=lambda dataset_dir: {},

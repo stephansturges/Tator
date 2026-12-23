@@ -1,7 +1,7 @@
 """APIRouter for CLIP classifier training endpoints."""
 
 
-from typing import Any, Callable, List, Optional, Type
+from typing import Any, Callable, List, Optional
 
 from fastapi import APIRouter, File, Form, UploadFile
 

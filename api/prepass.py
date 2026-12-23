@@ -4,7 +4,6 @@
 from typing import Any, Callable, Type
 
 from fastapi import APIRouter, File, Request, UploadFile
-from fastapi.responses import FileResponse
 
 
 def build_prepass_router(

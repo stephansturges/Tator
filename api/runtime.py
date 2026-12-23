@@ -1,7 +1,7 @@
 """APIRouter for runtime control endpoints."""
 
 
-from typing import Any, Callable
+from typing import Callable
 
 from fastapi import APIRouter
 

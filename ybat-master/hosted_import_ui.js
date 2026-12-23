@@ -224,6 +224,6 @@
     document.getElementById("datasetChoice").addEventListener("change", refresh);
     window.addEventListener("tator:hosted-dataset", refresh);
     window.addEventListener("tator:hosted-view", refresh);
-    setInterval(refresh, 3000);
+    setInterval(() => { if (!document.hidden) refresh(); }, 3000);
     refresh();
 })();

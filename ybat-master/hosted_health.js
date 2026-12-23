@@ -24,7 +24,8 @@
             server = { ...server, state: "down", status: 0, ms: null, failures: server.failures + 1 };
         } finally {
             clearTimeout(abort); inFlight = false; render();
-            timer = setTimeout(poll, server.state === "up" ? POLL_MS : RETRY_MS);
+            // A hidden tab asks nothing; returning to it checks at once.
+            timer = document.hidden ? null : setTimeout(poll, server.state === "up" ? POLL_MS : RETRY_MS);
         }
     }
     // Problems, most severe first; each is {level, label, detail}.
@@ -56,9 +57,13 @@
             const first = problems[0];
             const level = first ? first.level : server.state === "checking" ? "checking" : "ok";
             const label = first ? first.label + (problems.length > 1 ? ` (+${problems.length - 1})` : "") : level === "checking" ? "Checking the server…" : "Server healthy";
+            const summary = problems.length ? problems.map(item => `${item.label}: ${item.detail}`).join("\n") : "The server is answering, its database and assistance tools are ready.";
+            // Most ticks change nothing: leave the page, and a screen reader, alone.
+            const drawn = `${level}\n${label}\n${summary}`;
+            if (mount.drawn === drawn) continue;
+            mount.drawn = drawn;
             mount.root.dataset.level = level;
             mount.text.textContent = label;
-            const summary = problems.length ? problems.map(item => `${item.label}: ${item.detail}`).join("\n") : "The server is answering, its database and assistance tools are ready.";
             mount.button.title = summary;
             mount.button.setAttribute("aria-label", `Server health: ${label}`);
             mount.details.replaceChildren(...(problems.length ? problems : [{ label: "Server healthy", detail: "The server is answering, and its database and assistance tools are ready." }]).map(item => {

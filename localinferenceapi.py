@@ -20209,9 +20209,15 @@ def _annotation_source_label_path(
 
 
 def _annotation_overlay_label_path(
-    entry: Dict[str, Any], split: str, image_relpath: Path, *, ensure: bool = True
+    entry: Dict[str, Any],
+    split: str,
+    image_relpath: Path,
+    *,
+    ensure: bool = True,
+    overlay_root: Optional[Path] = None,
 ) -> Path:
-    overlay_root = _dataset_overlay_root_from_entry(entry, ensure=ensure)
+    if overlay_root is None:
+        overlay_root = _dataset_overlay_root_from_entry(entry, ensure=ensure)
     return overlay_root / "labels" / split / image_relpath.with_suffix(".txt")
 
 
@@ -20261,8 +20267,10 @@ def _annotation_overlay_text_path(
     *,
     split: Optional[str] = None,
     ensure: bool = True,
+    overlay_root: Optional[Path] = None,
 ) -> Path:
-    overlay_root = _dataset_overlay_root_from_entry(entry, ensure=ensure)
+    if overlay_root is None:
+        overlay_root = _dataset_overlay_root_from_entry(entry, ensure=ensure)
     if _annotation_uses_split_text_path(split, entry.get("yolo_layout")):
         return overlay_root / "text_labels" / str(split) / _annotation_text_relpath(image_relpath)
     return overlay_root / "text_labels" / _annotation_text_relpath(image_relpath)
@@ -20274,8 +20282,10 @@ def _annotation_overlay_text_path_legacy(
     *,
     split: Optional[str] = None,
     ensure: bool = True,
+    overlay_root: Optional[Path] = None,
 ) -> Path:
-    overlay_root = _dataset_overlay_root_from_entry(entry, ensure=ensure)
+    if overlay_root is None:
+        overlay_root = _dataset_overlay_root_from_entry(entry, ensure=ensure)
     if _annotation_uses_split_text_path(split, entry.get("yolo_layout")):
         return overlay_root / "text_labels" / str(split) / _annotation_legacy_text_name(image_relpath)
     return overlay_root / "text_labels" / _annotation_legacy_text_name(image_relpath)
@@ -20318,10 +20328,17 @@ def _annotation_write_text_within_root(path: Path, root: Path, text: str) -> Non
 
 
 def _annotation_effective_label_payload(
-    entry: Dict[str, Any], split: str, image_relpath: Path
+    entry: Dict[str, Any],
+    split: str,
+    image_relpath: Path,
+    *,
+    overlay_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    overlay_root = _dataset_overlay_root_from_entry(entry, ensure=False)
-    overlay_path = _annotation_overlay_label_path(entry, split, image_relpath, ensure=False)
+    if overlay_root is None:
+        overlay_root = _dataset_overlay_root_from_entry(entry, ensure=False)
+    overlay_path = _annotation_overlay_label_path(
+        entry, split, image_relpath, ensure=False, overlay_root=overlay_root
+    )
     overlay_text = _annotation_read_text_within_root(overlay_path, overlay_root)
     if overlay_text is not None:
         return {
@@ -20452,26 +20469,35 @@ def _annotation_image_source_identity(
 
 
 def _annotation_effective_text_label(
-    entry: Dict[str, Any], image_relpath: Path, split: Optional[str] = None
+    entry: Dict[str, Any],
+    image_relpath: Path,
+    split: Optional[str] = None,
+    *,
+    overlay_root: Optional[Path] = None,
 ) -> str:
-    overlay_root = _dataset_overlay_root_from_entry(entry, ensure=False)
+    if overlay_root is None:
+        overlay_root = _dataset_overlay_root_from_entry(entry, ensure=False)
     layout = str(entry.get("yolo_layout") or "flat")
     overlay_paths: List[Path] = []
     if _annotation_uses_split_text_path(split, layout):
         overlay_paths.extend(
             [
                 _annotation_overlay_text_path(
-                    entry, image_relpath, split=split, ensure=False
+                    entry, image_relpath, split=split, ensure=False, overlay_root=overlay_root
                 ),
                 _annotation_overlay_text_path_legacy(
-                    entry, image_relpath, split=split, ensure=False
+                    entry, image_relpath, split=split, ensure=False, overlay_root=overlay_root
                 ),
             ]
         )
     overlay_paths.extend(
         [
-            _annotation_overlay_text_path(entry, image_relpath, ensure=False),
-            _annotation_overlay_text_path_legacy(entry, image_relpath, ensure=False),
+            _annotation_overlay_text_path(
+                entry, image_relpath, ensure=False, overlay_root=overlay_root
+            ),
+            _annotation_overlay_text_path_legacy(
+                entry, image_relpath, ensure=False, overlay_root=overlay_root
+            ),
         ]
     )
     for overlay_path in overlay_paths:
@@ -20902,12 +20928,19 @@ def _build_linked_dataset_metadata(
 def _annotation_manifest_for_entry_unlocked(entry: Dict[str, Any]) -> Dict[str, Any]:
     rows = _annotation_collect_images(entry)
     manifest_rows: List[Dict[str, Any]] = []
+    # Validate the overlay folder once per scan instead of several times per
+    # image. Each file read still checks that the file stays inside it.
+    overlay_root = _dataset_overlay_root_from_entry(entry, ensure=False)
     for row in rows:
         split = _annotation_normalise_split(row.get("split"))
         image_relpath = _annotation_normalise_image_relpath(row.get("image_relpath"))
-        label_payload = _annotation_effective_label_payload(entry, split, image_relpath)
+        label_payload = _annotation_effective_label_payload(
+            entry, split, image_relpath, overlay_root=overlay_root
+        )
         label_lines = list(label_payload.get("label_lines") or [])
-        text_label = _annotation_effective_text_label(entry, image_relpath, split)
+        text_label = _annotation_effective_text_label(
+            entry, image_relpath, split, overlay_root=overlay_root
+        )
         image_width: Optional[int] = None
         image_height: Optional[int] = None
         image_path = row.get("image_path")

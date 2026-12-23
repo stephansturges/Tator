@@ -40,6 +40,9 @@ from .pruning_components import RetainedComponents, recover_retained_components
 READ_METHODS = frozenset({"status", "result", "review", "review_snapshot", "families", "family_members",
                           "comparison", "recipe_lab", "recipe_lab_compare", "crop", "thumbnail",
                           "settings_preview_status", "export_status", "download"})
+# Replies the review page shows images from; each carries their original names.
+NAMED_METHODS = frozenset({"review", "review_snapshot", "review_mutation", "families", "family_members",
+                           "comparison", "recipe_lab", "recipe_lab_compare", "recipe_lab_pair"})
 # The hosted job whose read is being served in this request context.
 _INSPECTING = ContextVar("hosted_pruning_inspecting", default=None)
 
@@ -233,6 +236,20 @@ class HostedPruningService(PruningService):
             value.update(available=False, reason=read_json(reason)['reason'] if reason.is_file() else
                 'Raw object components were not retained by this analysis. Run this recipe again to enable comparisons.')
         return value
+    def image_names(self, value):
+        """Original file names of every image a reply mentions (frozen files are named by hosted ID)."""
+        snapshot = self.completed_snapshots.load(self.directory(self.hosted_native_id))
+        names, pending = {}, [value]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, dict):
+                pending.extend(item.keys())
+                pending.extend(item.values())
+            elif isinstance(item, (list, tuple)):
+                pending.extend(item)
+            elif isinstance(item, str) and item in snapshot.indices:
+                names[item] = snapshot.images[snapshot.indices[item]].get("image_name")
+        return {key: name for key, name in names.items() if name}
     def _run_settings_preview(self, *args):
         try:
             return super()._run_settings_preview(*args)
@@ -404,6 +421,8 @@ class HostedPruning:
             with self._job_lock(job_id):
                 with service.adapter.guard():
                     value = getattr(service, method)(service.hosted_native_id, *args, **kwargs)
+                    if method in NAMED_METHODS:
+                        value = {**value, "image_names": service.image_names(value)}
                 # Reads can reconcile cross-analysis Keep events; retain that state.
                 if method not in {"thumbnail", "crop", "download", "status"}:
                     self.checkpoint(job_id, service)

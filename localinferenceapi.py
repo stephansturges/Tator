@@ -114111,7 +114111,8 @@ def yolo_predict_windowed(payload: YoloWindowedRequest):
         }
         if fallback_device is not None:
             kwargs["device"] = fallback_device
-        return model.predict(crop_img, **kwargs)
+        with YOLO_INFER_LOCK:
+            return model.predict(crop_img, **kwargs)
 
     for tile, start in zip(slices, starts, strict=False):
         offset_x, offset_y = float(start[0]), float(start[1])

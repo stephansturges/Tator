@@ -6878,10 +6878,8 @@ const sam3TrainState = {
 				        searchMode: null,
 				        stepsOptions: null,
 				        howItWorksDetails: null,
-				        stepsAdvancedDetails: null,
 				        stepsMaxSteps: null,
 				        stepsMaxSeedsPerStep: null,
-		    stepsGlobalPreset: null,
 	        stepsBudgetBadge: null,
 	        stepsBudgetText: null,
 	        stepsBudgetFill: null,
@@ -6891,22 +6889,6 @@ const sam3TrainState = {
 	        stepsPromptPrefilterMode: null,
 	        stepsPromptBgDrop: null,
 	        stepsPromptBgDropMode: null,
-	        stepsGlobalEvalCap1: null,
-	        stepsGlobalEvalCap2: null,
-	        stepsGlobalEvalCap3: null,
-		        stepsGlobalMaxTrials: null,
-			        stepsGlobalKeepRatio: null,
-			        stepsGlobalRounds: null,
-			        stepsGlobalMutationsPerRound: null,
-			        stepsGlobalMaxStepsMutated: null,
-			        stepsGlobalEnableOrdering: null,
-			        stepsGlobalEnableMaxResults: null,
-		        stepsTier1Optimize: null,
-		        stepsTier1EvalCap: null,
-		        stepsTier1MaxTrials: null,
-	        stepsTier2Optimize: null,
-	        stepsTier2EvalCap: null,
-	        stepsTier2MaxTrials: null,
 	        stepsRefinePromptSubset: null,
 	        stepsRefineMaxIters: null,
 	        stepsRefineTopK: null,
@@ -6996,8 +6978,6 @@ const sam3TrainState = {
 			        cacheRefreshNeedsRefresh: false,
 			        lastRenderedLogKey: null,
 			    };
-
-			    let agentStepsGlobalPresetLock = false;
 
     let promptHelperInitialized = false;
     let agentMiningUiInitialized = false;
@@ -48405,7 +48385,7 @@ async function cancelRfDetrTrainingJobRequest() {
 		                        const hint = document.createElement("div");
 		                        hint.className = "training-help";
 		                        hint.textContent =
-                            "Tip: if this misses, enable Tier‑1 or the Global optimizer to tune the step knobs (visual score + candidates/step + IoUs); CLIP thresholds alone may not remove FPs introduced by visual expansion.";
+                            "Tip: if this misses, raise the visual expansion score or lower the candidates per step; CLIP thresholds alone may not remove FPs introduced by visual expansion.";
 		                        block.appendChild(hint);
 		                    }
 		                    const debugObj = summary.debug && typeof summary.debug === "object" ? summary.debug : null;
@@ -48434,101 +48414,6 @@ async function cancelRfDetrTrainingJobRequest() {
 		                    }
 		                    body.appendChild(block);
 		                }
-
-	                const globalOpt =
-	                    summary.global_optimizer && typeof summary.global_optimizer === "object" ? summary.global_optimizer : null;
-	                if (globalOpt && globalOpt.enabled) {
-	                    const block = document.createElement("div");
-	                    block.className = "training-subsection";
-	                    const title = document.createElement("div");
-	                    title.className = "training-subsection__title";
-	                    title.textContent = "Global optimizer";
-	                    block.appendChild(title);
-
-	                    const bits = [];
-	                    const caps = Array.isArray(globalOpt.eval_caps) ? globalOpt.eval_caps : [];
-	                    if (caps.length) bits.push(`budgets: ${caps.join(", ")}`);
-	                    if (Number.isFinite(globalOpt.keep_ratio)) bits.push(`keep: ${Number(globalOpt.keep_ratio).toFixed(2)}`);
-	                    if (Number.isFinite(globalOpt.max_trials)) bits.push(`trials: ${Number(globalOpt.max_trials)}`);
-	                    if (Number.isFinite(globalOpt.rounds)) bits.push(`rounds: ${Number(globalOpt.rounds)}`);
-	                    if (Number.isFinite(globalOpt.mutations_per_round))
-	                        bits.push(`variants/round: ${Number(globalOpt.mutations_per_round)}`);
-	                    if (globalOpt.enable_ordering) bits.push("order: on");
-	                    if (globalOpt.enable_max_results) bits.push("max dets: tuned");
-	                    if (globalOpt.selected_mutation && typeof globalOpt.selected_mutation === "object") {
-	                        const op = typeof globalOpt.selected_mutation.op === "string" ? globalOpt.selected_mutation.op : "";
-	                        if (op) bits.push(`picked: ${op}`);
-	                    }
-	                    const line = document.createElement("div");
-	                    line.className = "training-help";
-	                    line.textContent = bits.filter(Boolean).join(" • ");
-	                    block.appendChild(line);
-	                    body.appendChild(block);
-	                }
-
-	                const tier1 = summary.tier1_tuning && typeof summary.tier1_tuning === "object" ? summary.tier1_tuning : null;
-	                if (tier1 && tier1.enabled) {
-	                    const block = document.createElement("div");
-	                    block.className = "training-subsection";
-	                    const title = document.createElement("div");
-	                    title.className = "training-subsection__title";
-                    title.textContent = "Tier-1 grid search";
-	                    block.appendChild(title);
-
-	                    const base = tier1.base && typeof tier1.base === "object" ? tier1.base : {};
-	                    const sel = tier1.selected && typeof tier1.selected === "object" ? tier1.selected : {};
-                    const expandTxt =
-                        Number.isFinite(base.expand_threshold) && Number.isFinite(sel.expand_threshold)
-                            ? `visual_thr: ${Number(base.expand_threshold).toFixed(3)} → ${Number(sel.expand_threshold).toFixed(3)}`
-                            : Number.isFinite(sel.expand_threshold)
-                            ? `visual_thr: ${Number(sel.expand_threshold).toFixed(3)}`
-                            : "";
-                    const seedsTxt =
-                        Number.isFinite(base.max_visual_seeds) && Number.isFinite(sel.max_visual_seeds)
-                            ? `candidates: ${Number(base.max_visual_seeds)} → ${Number(sel.max_visual_seeds)}`
-                            : Number.isFinite(sel.max_visual_seeds)
-                            ? `candidates: ${Number(sel.max_visual_seeds)}`
-                            : "";
-	                    const capTxt = Number.isFinite(tier1.eval_cap) ? `eval_cap: ${Number(tier1.eval_cap)}` : "";
-	                    const trialsTxt = Number.isFinite(tier1.max_trials) ? `trials: ${Number(tier1.max_trials)}` : "";
-	                    const line = document.createElement("div");
-	                    line.className = "training-help";
-	                    line.textContent = [expandTxt, seedsTxt, capTxt, trialsTxt].filter(Boolean).join(" • ");
-	                    block.appendChild(line);
-	                    body.appendChild(block);
-	                }
-
-	                const tier2 = summary.tier2_tuning && typeof summary.tier2_tuning === "object" ? summary.tier2_tuning : null;
-	                if (tier2 && tier2.enabled) {
-	                    const block = document.createElement("div");
-	                    block.className = "training-subsection";
-	                    const title = document.createElement("div");
-	                    title.className = "training-subsection__title";
-	                    title.textContent = "Tier-2 tuning";
-	                    block.appendChild(title);
-
-	                    const base = tier2.base && typeof tier2.base === "object" ? tier2.base : {};
-	                    const sel = tier2.selected && typeof tier2.selected === "object" ? tier2.selected : {};
-                    const seedTxt =
-                        Number.isFinite(base.seed_dedupe_iou) && Number.isFinite(sel.seed_dedupe_iou)
-                            ? `cand_iou: ${Number(base.seed_dedupe_iou).toFixed(3)} → ${Number(sel.seed_dedupe_iou).toFixed(3)}`
-                            : Number.isFinite(sel.seed_dedupe_iou)
-                            ? `cand_iou: ${Number(sel.seed_dedupe_iou).toFixed(3)}`
-                            : "";
-	                    const outTxt =
-	                        Number.isFinite(base.dedupe_iou) && Number.isFinite(sel.dedupe_iou)
-	                            ? `out_iou: ${Number(base.dedupe_iou).toFixed(3)} → ${Number(sel.dedupe_iou).toFixed(3)}`
-	                            : Number.isFinite(sel.dedupe_iou)
-	                            ? `out_iou: ${Number(sel.dedupe_iou).toFixed(3)}`
-	                            : "";
-	                    const capTxt = Number.isFinite(tier2.eval_cap) ? `eval_cap: ${Number(tier2.eval_cap)}` : "";
-	                    const trialsTxt = Number.isFinite(tier2.max_trials) ? `trials: ${Number(tier2.max_trials)}` : "";
-	                    const line = document.createElement("div");
-	                    line.className = "training-help";
-	                    line.textContent = [seedTxt, outTxt, capTxt, trialsTxt].filter(Boolean).join(" • ");
-	                    block.appendChild(line);
-	                    body.appendChild(block);
-	                }
 
 	                const refine =
 	                    summary.prompt_subset_refinement && typeof summary.prompt_subset_refinement === "object"
@@ -49234,65 +49119,6 @@ async function cancelRfDetrTrainingJobRequest() {
         }
 	    }
 
-	    function getAgentStepsGlobalPreset() {
-	        const raw = agentElements.stepsGlobalPreset ? String(agentElements.stepsGlobalPreset.value || "").trim() : "";
-	        const preset = raw ? raw.toLowerCase() : "off";
-	        return ["off", "fast", "balanced", "best", "custom"].includes(preset) ? preset : "off";
-	    }
-
-	    function markAgentStepsGlobalPresetCustom() {
-	        if (agentStepsGlobalPresetLock) return;
-	        if (!agentElements.stepsGlobalPreset) return;
-	        const preset = getAgentStepsGlobalPreset();
-	        if (preset !== "off" && preset !== "custom") {
-	            agentElements.stepsGlobalPreset.value = "custom";
-	        }
-	    }
-
-		    function applyAgentStepsGlobalPreset(presetRaw) {
-		        if (!agentElements.stepsGlobalPreset) return;
-		        const preset = String(presetRaw || "").trim().toLowerCase();
-		        const key = ["off", "fast", "balanced", "best", "custom"].includes(preset) ? preset : "off";
-		        agentStepsGlobalPresetLock = true;
-	        try {
-	            agentElements.stepsGlobalPreset.value = key;
-			            if (key === "fast") {
-			                if (agentElements.stepsGlobalEvalCap1) agentElements.stepsGlobalEvalCap1.value = "25";
-			                if (agentElements.stepsGlobalEvalCap2) agentElements.stepsGlobalEvalCap2.value = "100";
-			                if (agentElements.stepsGlobalEvalCap3) agentElements.stepsGlobalEvalCap3.value = "300";
-			                if (agentElements.stepsGlobalMaxTrials) agentElements.stepsGlobalMaxTrials.value = "16";
-			                if (agentElements.stepsGlobalKeepRatio) agentElements.stepsGlobalKeepRatio.value = "0.4";
-			                if (agentElements.stepsGlobalRounds) agentElements.stepsGlobalRounds.value = "1";
-			                if (agentElements.stepsGlobalMutationsPerRound) agentElements.stepsGlobalMutationsPerRound.value = "12";
-			                if (agentElements.stepsGlobalMaxStepsMutated) agentElements.stepsGlobalMaxStepsMutated.value = "1";
-			            } else if (key === "balanced") {
-		                if (agentElements.stepsGlobalEvalCap1) agentElements.stepsGlobalEvalCap1.value = "50";
-		                if (agentElements.stepsGlobalEvalCap2) agentElements.stepsGlobalEvalCap2.value = "200";
-		                if (agentElements.stepsGlobalEvalCap3) agentElements.stepsGlobalEvalCap3.value = "1000";
-		                if (agentElements.stepsGlobalMaxTrials) agentElements.stepsGlobalMaxTrials.value = "36";
-		                if (agentElements.stepsGlobalKeepRatio) agentElements.stepsGlobalKeepRatio.value = "0.5";
-		                if (agentElements.stepsGlobalRounds) agentElements.stepsGlobalRounds.value = "2";
-		                if (agentElements.stepsGlobalMutationsPerRound) agentElements.stepsGlobalMutationsPerRound.value = "24";
-		                if (agentElements.stepsGlobalMaxStepsMutated) agentElements.stepsGlobalMaxStepsMutated.value = "2";
-			            } else if (key === "best") {
-			                if (agentElements.stepsGlobalEvalCap1) agentElements.stepsGlobalEvalCap1.value = "100";
-			                if (agentElements.stepsGlobalEvalCap2) agentElements.stepsGlobalEvalCap2.value = "500";
-			                if (agentElements.stepsGlobalEvalCap3) agentElements.stepsGlobalEvalCap3.value = "2000";
-			                if (agentElements.stepsGlobalMaxTrials) agentElements.stepsGlobalMaxTrials.value = "64";
-			                if (agentElements.stepsGlobalKeepRatio) agentElements.stepsGlobalKeepRatio.value = "0.6";
-			                if (agentElements.stepsGlobalRounds) agentElements.stepsGlobalRounds.value = "3";
-			                if (agentElements.stepsGlobalMutationsPerRound) agentElements.stepsGlobalMutationsPerRound.value = "40";
-			                if (agentElements.stepsGlobalMaxStepsMutated) agentElements.stepsGlobalMaxStepsMutated.value = "3";
-			            }
-			        } finally {
-			            agentStepsGlobalPresetLock = false;
-			        }
-			        if (agentElements.stepsAdvancedDetails && agentElements.stepsAdvancedDetails.tagName === "DETAILS") {
-			            agentElements.stepsAdvancedDetails.open = key !== "off";
-			        }
-			        updateAgentStepsComputeEstimate();
-			    }
-
 		    function formatCompactCount(value) {
 		        if (!Number.isFinite(value)) {
 		            return "—";
@@ -49332,53 +49158,10 @@ async function cancelRfDetrTrainingJobRequest() {
 		        return ids.length ? ids : null;
 		    }
 
-			    function estimateAgentGlobalOptimizerImageEvals({ valImages, evalCaps, keepRatio, rounds, maxTrials, mutationsPerRound }) {
-			        const parsed = [];
-			        for (const cap of evalCaps || []) {
-			            const b = parseInt(String(cap || "").trim(), 10);
-			            if (!Number.isFinite(b) || b <= 0) continue;
-			            parsed.push(b);
-			        }
-			        const budgets = Array.from(new Set(parsed)).sort((a, b) => a - b);
-			        if (!budgets.length) {
-			            return { imageEvals: 0, budgets: [], invalidBudgets: true };
-			        }
-
-		        const valN = Number.isFinite(valImages) && valImages > 0 ? Math.max(1, Math.floor(valImages)) : null;
-		        const keep = Number.isFinite(keepRatio) ? Math.max(0.0, Math.min(1.0, keepRatio)) : 0.5;
-		        const roundsI = Number.isFinite(rounds) ? Math.max(1, Math.floor(rounds)) : 1;
-		        const maxTrialsI = Number.isFinite(maxTrials) ? Math.max(1, Math.floor(maxTrials)) : 1;
-		        const mutationsI = Number.isFinite(mutationsPerRound) ? Math.max(1, Math.floor(mutationsPerRound)) : 1;
-
-		        let candidatesPerRound = 1;
-		        if (maxTrialsI > 1) {
-		            const maxMut = Math.max(1, Math.min(mutationsI, maxTrialsI - 1));
-		            candidatesPerRound = 1 + maxMut;
-		        }
-
-		        let total = 0;
-		        for (let r = 0; r < roundsI; r += 1) {
-		            let active = Math.max(1, candidatesPerRound);
-		            for (let s = 0; s < budgets.length; s += 1) {
-		                const budgetCap = budgets[s];
-		                const effBudget = valN !== null ? Math.min(budgetCap, valN) : budgetCap;
-		                total += active * effBudget;
-		                if (s < budgets.length - 1) {
-		                    active = Math.max(1, Math.ceil(active * keep));
-		                }
-		            }
-		        }
-			        return { imageEvals: total, budgets, invalidBudgets: false };
-			    }
-
 		    function updateAgentStepsComputeEstimate() {
 		        if (!agentElements.stepsBudgetText || !agentElements.stepsBudgetFill || !agentElements.stepsBudgetBadge) return;
 		        const meta = getAgentSelectedDatasetMeta();
-		        const isSteps = (agentElements.searchMode ? String(agentElements.searchMode.value || "").trim() : "steps") === "steps";
 		        const hasHead = !!(agentElements.clipHeadSelect && agentElements.clipHeadSelect.value);
-		        const preset = getAgentStepsGlobalPreset();
-		        const globalRequested = preset !== "off";
-		        const globalEnabled = !!(isSteps && hasHead && globalRequested);
 
 		        const evalCountRaw = readNumberInput(agentElements.evalImageCount, { integer: true });
 		        const evalCount = Number.isFinite(evalCountRaw) ? Math.max(1, Math.min(50000, evalCountRaw)) : null;
@@ -49459,30 +49242,8 @@ async function cancelRfDetrTrainingJobRequest() {
 
 	        const baseUnitsPerClass = sampleImages * perImageUnits * speedFactor;
 
-		        const evalCap1 = readNumberInput(agentElements.stepsGlobalEvalCap1, { integer: true });
-		        const evalCap2 = readNumberInput(agentElements.stepsGlobalEvalCap2, { integer: true });
-		        const evalCap3 = readNumberInput(agentElements.stepsGlobalEvalCap3, { integer: true });
-		        const maxTrials = readNumberInput(agentElements.stepsGlobalMaxTrials, { integer: true });
-		        const keepRatio = readNumberInput(agentElements.stepsGlobalKeepRatio, { integer: false });
-		        const rounds = readNumberInput(agentElements.stepsGlobalRounds, { integer: true });
-		        const mutations = readNumberInput(agentElements.stepsGlobalMutationsPerRound, { integer: true });
-
-		        const globalEstimate = globalEnabled
-		            ? estimateAgentGlobalOptimizerImageEvals({
-		                  valImages: sampleImages,
-		                  evalCaps: [evalCap1, evalCap2, evalCap3],
-		                  keepRatio,
-		                  rounds,
-		                  maxTrials,
-		                  mutationsPerRound: mutations,
-		              })
-		            : { imageEvals: 0, budgets: [], invalidBudgets: false };
-
-	        const globalUnitsPerClass =
-	            globalEnabled && !globalEstimate.invalidBudgets ? globalEstimate.imageEvals * perImageUnits * speedFactor : 0;
-		        const totalUnitsPerClass = baseUnitsPerClass + globalUnitsPerClass;
-		        const totalUnitsAllClasses = classCount !== null ? totalUnitsPerClass * classCount : null;
-		        const displayUnits = totalUnitsAllClasses !== null ? totalUnitsAllClasses : totalUnitsPerClass;
+		        const totalUnitsAllClasses = classCount !== null ? baseUnitsPerClass * classCount : null;
+		        const displayUnits = totalUnitsAllClasses !== null ? totalUnitsAllClasses : baseUnitsPerClass;
 
 		        const pct = Math.max(0, Math.min(100, 15 * Math.log10(displayUnits + 1)));
 		        agentElements.stepsBudgetFill.style.width = `${pct.toFixed(1)}%`;
@@ -49491,12 +49252,7 @@ async function cancelRfDetrTrainingJobRequest() {
 		        let badgeBg = "#dcfce7";
 		        let badgeFg = "#166534";
 		        let fillBg = "linear-gradient(90deg, #16a34a 0%, #86efac 100%)";
-			        if (globalEnabled && globalEstimate.invalidBudgets) {
-			            badge = "Invalid";
-			            badgeBg = "#fee2e2";
-			            badgeFg = "#991b1b";
-			            fillBg = "linear-gradient(90deg, #94a3b8 0%, #cbd5e1 100%)";
-		        } else if (pct >= 75) {
+		        if (pct >= 75) {
 		            badge = "Very high";
 		            badgeBg = "#fee2e2";
 		            badgeFg = "#991b1b";
@@ -49535,44 +49291,7 @@ async function cancelRfDetrTrainingJobRequest() {
             speedBits.push(`est. ${(speedFactor * 100).toFixed(0)}% base work`);
             lines.push(`Speed helpers: ${speedBits.join(" • ")}`);
         }
-				        const globalLine = globalRequested
-				            ? globalEnabled
-				                ? globalEstimate.invalidBudgets
-				                    ? "Global optimizer: invalid Stage caps."
-				                    : `Global optimizer: +${formatCompactCount(globalUnitsPerClass)} work (per class)`
-				                : !isSteps
-				                  ? "Global optimizer: only available in Multi-step mode."
-				                  : !hasHead
-				                    ? "Global optimizer: requires a pretrained CLIP head."
-			                    : "Global optimizer: off"
-			            : "Global optimizer: off";
-			        lines.push(globalLine);
-			        if (globalRequested) {
-			            const breadthBits = [];
-			            breadthBits.push(`trials=${Number.isFinite(maxTrials) ? Math.max(1, Math.floor(maxTrials)) : "?"}`);
-			            breadthBits.push(`rounds=${Number.isFinite(rounds) ? Math.max(1, Math.floor(rounds)) : "?"}`);
-			            breadthBits.push(`variants/round=${Number.isFinite(mutations) ? Math.max(1, Math.floor(mutations)) : "?"}`);
-			            const maxStepsMutated = readNumberInput(agentElements.stepsGlobalMaxStepsMutated, { integer: true });
-			            breadthBits.push(`max step changes=${Number.isFinite(maxStepsMutated) ? Math.max(1, Math.floor(maxStepsMutated)) : "?"}`);
-			            lines.push(`Breadth: ${breadthBits.join(" • ")}`);
-
-			            if (globalEstimate.invalidBudgets) {
-			                lines.push("Depth: invalid stage caps");
-			            } else {
-			                const depthBits = [];
-			                const cap1 = Number.isFinite(evalCap1) ? Math.max(1, Math.floor(evalCap1)) : "?";
-			                const cap2 = Number.isFinite(evalCap2) ? Math.max(1, Math.floor(evalCap2)) : "?";
-			                const cap3 = Number.isFinite(evalCap3) ? Math.max(1, Math.floor(evalCap3)) : "?";
-			                depthBits.push(`caps=[${cap1}, ${cap2}, ${cap3}]`);
-			                depthBits.push(`keep=${Number.isFinite(keepRatio) ? Math.max(0.1, Math.min(0.9, keepRatio)).toFixed(2) : "?"}`);
-			                lines.push(`Depth: ${depthBits.join(" • ")}`);
-			            }
-			        }
-			        lines.push(
-			            `Work (per class): ${formatCompactCount(totalUnitsPerClass)} (base ${formatCompactCount(baseUnitsPerClass)} + global ${formatCompactCount(
-			                globalUnitsPerClass
-			            )})`
-			        );
+		        lines.push(`Work (per class): ${formatCompactCount(baseUnitsPerClass)}`);
 		        if (totalUnitsAllClasses !== null) {
 		            lines.push(`All classes (~${classCount}): ${formatCompactCount(totalUnitsAllClasses)} work`);
 		        }
@@ -49582,59 +49301,12 @@ async function cancelRfDetrTrainingJobRequest() {
 		    function syncAgentStepsOptimizationControls() {
 		        const mode = agentElements.searchMode ? String(agentElements.searchMode.value || "").trim() : "steps";
 		        const isSteps = mode === "steps";
-		        const hasHead = !!(agentElements.clipHeadSelect && agentElements.clipHeadSelect.value);
-		        const allowGlobal = isSteps && hasHead;
-	        const reason = !isSteps ? "Only available in Multi-step mode." : !hasHead ? "Requires a pretrained CLIP head." : "";
-	        const preset = getAgentStepsGlobalPreset();
-	        const globalEnabled = !!(allowGlobal && preset !== "off");
-	        if (agentElements.stepsGlobalPreset) {
-	            agentElements.stepsGlobalPreset.disabled = !isSteps;
-	            agentElements.stepsGlobalPreset.title = !isSteps ? "Only available in Multi-step mode." : "";
-	        }
-
-		        const globalFields = [
-		            agentElements.stepsGlobalEvalCap1,
-		            agentElements.stepsGlobalEvalCap2,
-		            agentElements.stepsGlobalEvalCap3,
-	            agentElements.stepsGlobalMaxTrials,
-	            agentElements.stepsGlobalKeepRatio,
-	            agentElements.stepsGlobalRounds,
-	            agentElements.stepsGlobalMutationsPerRound,
-	            agentElements.stepsGlobalMaxStepsMutated,
-		            agentElements.stepsGlobalEnableOrdering,
-		            agentElements.stepsGlobalEnableMaxResults,
-		        ];
-	        globalFields.forEach((el) => {
-	            if (!el) return;
-	            el.disabled = !globalEnabled;
-	        });
-
-        const allowTier1 = isSteps && hasHead;
-        if (agentElements.stepsTier1Optimize) {
-            agentElements.stepsTier1Optimize.disabled = !allowTier1 || globalEnabled;
-            agentElements.stepsTier1Optimize.title = globalEnabled ? "Disabled because Global optimization is enabled." : reason;
-            if (globalEnabled) agentElements.stepsTier1Optimize.checked = false;
-        }
-        const enabled = !!(allowTier1 && agentElements.stepsTier1Optimize && agentElements.stepsTier1Optimize.checked);
-        if (agentElements.stepsTier1EvalCap) agentElements.stepsTier1EvalCap.disabled = !enabled;
-        if (agentElements.stepsTier1MaxTrials) agentElements.stepsTier1MaxTrials.disabled = !enabled;
-
-        const allowTier2 = isSteps && hasHead;
-        if (agentElements.stepsTier2Optimize) {
-            agentElements.stepsTier2Optimize.disabled = !allowTier2 || globalEnabled;
-            agentElements.stepsTier2Optimize.title = globalEnabled ? "Disabled because Global optimization is enabled." : reason;
-            if (globalEnabled) agentElements.stepsTier2Optimize.checked = false;
-        }
-        const enabled2 = !!(allowTier2 && agentElements.stepsTier2Optimize && agentElements.stepsTier2Optimize.checked);
-        if (agentElements.stepsTier2EvalCap) agentElements.stepsTier2EvalCap.disabled = !enabled2;
-        if (agentElements.stepsTier2MaxTrials) agentElements.stepsTier2MaxTrials.disabled = !enabled2;
 
         const allowRefine = isSteps;
         const refineReason = !isSteps ? "Only available in Multi-step mode." : "";
         if (agentElements.stepsRefinePromptSubset) {
-            agentElements.stepsRefinePromptSubset.disabled = !allowRefine || globalEnabled;
-            agentElements.stepsRefinePromptSubset.title = globalEnabled ? "Disabled because Global optimization is enabled." : refineReason;
-            if (globalEnabled) agentElements.stepsRefinePromptSubset.checked = false;
+            agentElements.stepsRefinePromptSubset.disabled = !allowRefine;
+            agentElements.stepsRefinePromptSubset.title = refineReason;
         }
 	        const refineEnabled = !!(allowRefine && agentElements.stepsRefinePromptSubset && agentElements.stepsRefinePromptSubset.checked);
 	        if (agentElements.stepsRefineMaxIters) agentElements.stepsRefineMaxIters.disabled = !refineEnabled;
@@ -49772,35 +49444,6 @@ async function cancelRfDetrTrainingJobRequest() {
         const stepsMaxSteps = Number.isFinite(stepsMaxStepsRaw) ? Math.max(1, Math.min(50, stepsMaxStepsRaw)) : 6;
         const stepsMaxSeedsRaw = readNumberInput(agentElements.stepsMaxSeedsPerStep, { integer: true });
         const stepsMaxSeedsPerStep = Number.isFinite(stepsMaxSeedsRaw) ? Math.max(0, Math.min(500, stepsMaxSeedsRaw)) : 10;
-			        const stepsGlobalPreset = getAgentStepsGlobalPreset();
-			        const stepsGlobalOptimizeRaw = stepsGlobalPreset !== "off";
-		        const stepsGlobalCap1Raw = readNumberInput(agentElements.stepsGlobalEvalCap1, { integer: true });
-		        const stepsGlobalCap1 = Number.isFinite(stepsGlobalCap1Raw) ? Math.max(1, Math.min(50000, stepsGlobalCap1Raw)) : 50;
-		        const stepsGlobalCap2Raw = readNumberInput(agentElements.stepsGlobalEvalCap2, { integer: true });
-		        const stepsGlobalCap2 = Number.isFinite(stepsGlobalCap2Raw) ? Math.max(1, Math.min(50000, stepsGlobalCap2Raw)) : 200;
-		        const stepsGlobalCap3Raw = readNumberInput(agentElements.stepsGlobalEvalCap3, { integer: true });
-		        const stepsGlobalCap3 = Number.isFinite(stepsGlobalCap3Raw) ? Math.max(1, Math.min(50000, stepsGlobalCap3Raw)) : 1000;
-		        const stepsGlobalEvalCaps = [stepsGlobalCap1, stepsGlobalCap2, stepsGlobalCap3];
-		        const stepsGlobalMaxTrialsRaw = readNumberInput(agentElements.stepsGlobalMaxTrials, { integer: true });
-		        const stepsGlobalMaxTrials = Number.isFinite(stepsGlobalMaxTrialsRaw)
-		            ? Math.max(1, Math.min(4096, stepsGlobalMaxTrialsRaw))
-		            : 36;
-		        const stepsGlobalKeepRatioRaw = readNumberInput(agentElements.stepsGlobalKeepRatio, { integer: false });
-		        const stepsGlobalKeepRatio = Number.isFinite(stepsGlobalKeepRatioRaw)
-		            ? Math.max(0.1, Math.min(0.9, stepsGlobalKeepRatioRaw))
-		            : 0.5;
-			        const stepsGlobalRoundsRaw = readNumberInput(agentElements.stepsGlobalRounds, { integer: true });
-			        const stepsGlobalRounds = Number.isFinite(stepsGlobalRoundsRaw) ? Math.max(1, Math.min(20, stepsGlobalRoundsRaw)) : 2;
-			        const stepsGlobalMutationsRaw = readNumberInput(agentElements.stepsGlobalMutationsPerRound, { integer: true });
-			        const stepsGlobalMutationsPerRound = Number.isFinite(stepsGlobalMutationsRaw)
-			            ? Math.max(1, Math.min(10000, stepsGlobalMutationsRaw))
-			            : 24;
-			        const stepsGlobalMaxStepsMutatedRaw = readNumberInput(agentElements.stepsGlobalMaxStepsMutated, { integer: true });
-			        const stepsGlobalMaxStepsMutated = Number.isFinite(stepsGlobalMaxStepsMutatedRaw)
-			            ? Math.max(1, Math.min(10, stepsGlobalMaxStepsMutatedRaw))
-			            : 2;
-			        const stepsGlobalEnableOrdering = !!(agentElements.stepsGlobalEnableOrdering && agentElements.stepsGlobalEnableOrdering.checked);
-			        const stepsGlobalEnableMaxResults = !!(agentElements.stepsGlobalEnableMaxResults && agentElements.stepsGlobalEnableMaxResults.checked);
 
 		        const evalCountRaw = readNumberInput(agentElements.evalImageCount, { integer: true });
 		        const evalImageCount = Number.isFinite(evalCountRaw) ? Math.max(1, Math.min(50000, evalCountRaw)) : 100;
@@ -49876,29 +49519,6 @@ async function cancelRfDetrTrainingJobRequest() {
 	            return null;
 	        }
 
-	        const stepsTier1Optimize = !!(agentElements.stepsTier1Optimize && agentElements.stepsTier1Optimize.checked);
-	        const stepsTier1EvalCapRaw = readNumberInput(agentElements.stepsTier1EvalCap, { integer: true });
-	        const stepsTier1EvalCap = Number.isFinite(stepsTier1EvalCapRaw)
-	            ? Math.max(10, Math.min(50000, stepsTier1EvalCapRaw))
-	            : 200;
-	        const stepsTier1MaxTrialsRaw = readNumberInput(agentElements.stepsTier1MaxTrials, { integer: true });
-	        const stepsTier1MaxTrials = Number.isFinite(stepsTier1MaxTrialsRaw)
-	            ? Math.max(1, Math.min(256, stepsTier1MaxTrialsRaw))
-	            : 9;
-	        const stepsOptimizeGlobal = !!(stepsGlobalOptimizeRaw && searchMode === "steps" && hasClipHead);
-	        const stepsOptimizeTier1 = !!(stepsTier1Optimize && searchMode === "steps" && hasClipHead && !stepsOptimizeGlobal);
-
-	        const stepsTier2Optimize = !!(agentElements.stepsTier2Optimize && agentElements.stepsTier2Optimize.checked);
-	        const stepsTier2EvalCapRaw = readNumberInput(agentElements.stepsTier2EvalCap, { integer: true });
-	        const stepsTier2EvalCap = Number.isFinite(stepsTier2EvalCapRaw)
-	            ? Math.max(10, Math.min(50000, stepsTier2EvalCapRaw))
-	            : 200;
-	        const stepsTier2MaxTrialsRaw = readNumberInput(agentElements.stepsTier2MaxTrials, { integer: true });
-	        const stepsTier2MaxTrials = Number.isFinite(stepsTier2MaxTrialsRaw)
-	            ? Math.max(1, Math.min(256, stepsTier2MaxTrialsRaw))
-	            : 12;
-	        const stepsOptimizeTier2 = !!(stepsTier2Optimize && searchMode === "steps" && hasClipHead && !stepsOptimizeGlobal);
-
 	        const stepsRefinePromptSubset = !!(agentElements.stepsRefinePromptSubset && agentElements.stepsRefinePromptSubset.checked);
 	        const stepsRefineMaxItersRaw = readNumberInput(agentElements.stepsRefineMaxIters, { integer: true });
 	        const stepsRefineMaxIters = Number.isFinite(stepsRefineMaxItersRaw)
@@ -49906,7 +49526,7 @@ async function cancelRfDetrTrainingJobRequest() {
 	            : 6;
 	        const stepsRefineTopKRaw = readNumberInput(agentElements.stepsRefineTopK, { integer: true });
         const stepsRefineTopK = Number.isFinite(stepsRefineTopKRaw) ? Math.max(1, Math.min(50, stepsRefineTopKRaw)) : 6;
-        const stepsEnableRefine = !!(stepsRefinePromptSubset && searchMode === "steps" && !stepsOptimizeGlobal);
+        const stepsEnableRefine = !!(stepsRefinePromptSubset && searchMode === "steps");
 
         const stepsHardNegExport = !!(
             hasClipHead &&
@@ -50000,15 +49620,6 @@ async function cancelRfDetrTrainingJobRequest() {
 			            search_mode: searchMode,
 			            steps_max_steps_per_recipe: stepsMaxSteps,
 			            steps_max_visual_seeds_per_step: stepsMaxSeedsPerStep,
-			            steps_optimize_global: stepsOptimizeGlobal,
-			            steps_optimize_global_eval_caps: stepsGlobalEvalCaps,
-			            steps_optimize_global_max_trials: stepsGlobalMaxTrials,
-			            steps_optimize_global_keep_ratio: stepsGlobalKeepRatio,
-			            steps_optimize_global_rounds: stepsGlobalRounds,
-			            steps_optimize_global_mutations_per_round: stepsGlobalMutationsPerRound,
-			            steps_optimize_global_max_steps_mutated: stepsGlobalMaxStepsMutated,
-			            steps_optimize_global_enable_max_results: stepsGlobalEnableMaxResults,
-			            steps_optimize_global_enable_ordering: stepsGlobalEnableOrdering,
 			            steps_seed_eval_floor: stepsSeedEvalFloor,
 			            steps_seed_eval_max_results: stepsSeedEvalMaxResults,
                     steps_early_stop: stepsEarlyStop,
@@ -50017,12 +49628,6 @@ async function cancelRfDetrTrainingJobRequest() {
                     steps_prompt_prefilter_mode: stepsPromptPrefilterMode,
                     steps_prompt_bg_drop: stepsPromptBgDrop,
                     steps_prompt_bg_drop_mode: stepsPromptBgDropMode,
-                    steps_optimize_tier1: stepsOptimizeTier1,
-		            steps_optimize_tier1_eval_cap: stepsTier1EvalCap,
-		            steps_optimize_tier1_max_trials: stepsTier1MaxTrials,
-		            steps_optimize_tier2: stepsOptimizeTier2,
-		            steps_optimize_tier2_eval_cap: stepsTier2EvalCap,
-			            steps_optimize_tier2_max_trials: stepsTier2MaxTrials,
 			            steps_refine_prompt_subset: stepsEnableRefine,
 			            steps_refine_prompt_subset_max_iters: stepsRefineMaxIters,
 			            steps_refine_prompt_subset_top_k: stepsRefineTopK,
@@ -50443,10 +50048,8 @@ async function cancelRfDetrTrainingJobRequest() {
 				        agentElements.searchMode = document.getElementById("agentSearchMode");
 				        agentElements.stepsOptions = document.getElementById("agentStepsOptions");
 				        agentElements.howItWorksDetails = document.getElementById("agentMiningHowItWorks");
-				        agentElements.stepsAdvancedDetails = document.getElementById("agentStepsAdvancedDetails");
 				        agentElements.stepsMaxSteps = document.getElementById("agentStepsMaxSteps");
 				        agentElements.stepsMaxSeedsPerStep = document.getElementById("agentStepsMaxSeedsPerStep");
-		        agentElements.stepsGlobalPreset = document.getElementById("agentStepsGlobalPreset");
 		        agentElements.stepsBudgetBadge = document.getElementById("agentStepsBudgetBadge");
 	        agentElements.stepsBudgetText = document.getElementById("agentStepsBudgetText");
 	        agentElements.stepsBudgetFill = document.getElementById("agentStepsBudgetFill");
@@ -50456,22 +50059,6 @@ async function cancelRfDetrTrainingJobRequest() {
         agentElements.stepsPromptPrefilterMode = document.getElementById("agentStepsPromptPrefilterMode");
         agentElements.stepsPromptBgDrop = document.getElementById("agentStepsPromptBgDrop");
         agentElements.stepsPromptBgDropMode = document.getElementById("agentStepsPromptBgDropMode");
-        agentElements.stepsGlobalEvalCap1 = document.getElementById("agentStepsGlobalEvalCap1");
-	        agentElements.stepsGlobalEvalCap2 = document.getElementById("agentStepsGlobalEvalCap2");
-	        agentElements.stepsGlobalEvalCap3 = document.getElementById("agentStepsGlobalEvalCap3");
-	        agentElements.stepsGlobalMaxTrials = document.getElementById("agentStepsGlobalMaxTrials");
-		        agentElements.stepsGlobalKeepRatio = document.getElementById("agentStepsGlobalKeepRatio");
-		        agentElements.stepsGlobalRounds = document.getElementById("agentStepsGlobalRounds");
-		        agentElements.stepsGlobalMutationsPerRound = document.getElementById("agentStepsGlobalMutationsPerRound");
-		        agentElements.stepsGlobalMaxStepsMutated = document.getElementById("agentStepsGlobalMaxStepsMutated");
-		        agentElements.stepsGlobalEnableOrdering = document.getElementById("agentStepsGlobalEnableOrdering");
-		        agentElements.stepsGlobalEnableMaxResults = document.getElementById("agentStepsGlobalEnableMaxResults");
-	        agentElements.stepsTier1Optimize = document.getElementById("agentStepsTier1Optimize");
-	        agentElements.stepsTier1EvalCap = document.getElementById("agentStepsTier1EvalCap");
-	        agentElements.stepsTier1MaxTrials = document.getElementById("agentStepsTier1MaxTrials");
-	        agentElements.stepsTier2Optimize = document.getElementById("agentStepsTier2Optimize");
-	        agentElements.stepsTier2EvalCap = document.getElementById("agentStepsTier2EvalCap");
-	        agentElements.stepsTier2MaxTrials = document.getElementById("agentStepsTier2MaxTrials");
 	        agentElements.stepsRefinePromptSubset = document.getElementById("agentStepsRefinePromptSubset");
 	        agentElements.stepsRefineMaxIters = document.getElementById("agentStepsRefineMaxIters");
 		        agentElements.stepsRefineTopK = document.getElementById("agentStepsRefineTopK");
@@ -50534,34 +50121,7 @@ async function cancelRfDetrTrainingJobRequest() {
         if (agentElements.clipHeadAutoTune) agentElements.clipHeadAutoTune.addEventListener("change", syncAgentClipHeadControls);
         if (agentElements.clipHeadTuneMargin) agentElements.clipHeadTuneMargin.addEventListener("change", syncAgentClipHeadControls);
         if (agentElements.clipHeadBgAutoTune) agentElements.clipHeadBgAutoTune.addEventListener("change", syncAgentClipHeadControls);
-		        if (agentElements.stepsGlobalPreset) {
-		            agentElements.stepsGlobalPreset.addEventListener("change", () => {
-		                applyAgentStepsGlobalPreset(agentElements.stepsGlobalPreset.value);
-		                syncAgentStepsOptimizationControls();
-		            });
-		        }
-		        const markCustomAndUpdateBudget = () => {
-		            markAgentStepsGlobalPresetCustom();
-		            updateAgentStepsComputeEstimate();
-		        };
 		        const updateBudget = () => updateAgentStepsComputeEstimate();
-			        [
-			            agentElements.stepsGlobalEvalCap1,
-			            agentElements.stepsGlobalEvalCap2,
-			            agentElements.stepsGlobalEvalCap3,
-		            agentElements.stepsGlobalMaxTrials,
-		            agentElements.stepsGlobalKeepRatio,
-		            agentElements.stepsGlobalRounds,
-			            agentElements.stepsGlobalMutationsPerRound,
-			            agentElements.stepsGlobalMaxStepsMutated,
-			        ].forEach((el) => {
-			            if (!el) return;
-			            el.addEventListener("input", markCustomAndUpdateBudget);
-			        });
-		        [agentElements.stepsGlobalEnableOrdering, agentElements.stepsGlobalEnableMaxResults].forEach((el) => {
-		            if (!el) return;
-		            el.addEventListener("change", markCustomAndUpdateBudget);
-		        });
 	        if (agentElements.stepsMaxSteps) agentElements.stepsMaxSteps.addEventListener("input", updateBudget);
 	        if (agentElements.stepsMaxSeedsPerStep) agentElements.stepsMaxSeedsPerStep.addEventListener("input", updateBudget);
         if (agentElements.stepsEarlyStop) agentElements.stepsEarlyStop.addEventListener("change", updateBudget);
@@ -50578,8 +50138,6 @@ async function cancelRfDetrTrainingJobRequest() {
         if (agentElements.stepsHardNegExport) agentElements.stepsHardNegExport.addEventListener("change", syncAgentClipHeadControls);
         if (agentElements.evalImageCount) agentElements.evalImageCount.addEventListener("input", updateBudget);
 		        if (agentElements.classesInput) agentElements.classesInput.addEventListener("input", updateBudget);
-		        if (agentElements.stepsTier1Optimize) agentElements.stepsTier1Optimize.addEventListener("change", syncAgentStepsOptimizationControls);
-		        if (agentElements.stepsTier2Optimize) agentElements.stepsTier2Optimize.addEventListener("change", syncAgentStepsOptimizationControls);
 		        if (agentElements.stepsRefinePromptSubset)
 		            agentElements.stepsRefinePromptSubset.addEventListener("change", syncAgentStepsOptimizationControls);
         const syncPrecisionLabel = () => {
@@ -50628,7 +50186,6 @@ async function cancelRfDetrTrainingJobRequest() {
                 }
             });
 	        }
-		        applyAgentStepsGlobalPreset(getAgentStepsGlobalPreset());
 		        syncAgentClipHeadControls();
 		        loadAgentClipClassifiers().catch((err) => console.warn("Agent CLIP classifier load failed", err));
 			        const syncSearchModeUi = () => {

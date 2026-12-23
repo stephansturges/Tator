@@ -101126,44 +101126,9 @@ def _estimate_steps_speed_factor(payload: AgentMiningRequest, *, allow_prefilter
         seeds = 0
     if seeds > 0:
         factor += min(3.0, float(seeds) * 0.06)
-    if bool(getattr(payload, "steps_optimize_global", False)):
-        factor *= 1.25
     if allow_prefilter and bool(getattr(payload, "steps_prompt_prefilter", False)):
         factor *= 0.85
     return float(max(0.5, min(factor, 5.0)))
-
-
-def _estimate_agent_global_optimizer_image_evals(
-    *,
-    val_images: int,
-    eval_caps: Sequence[int],
-    keep_ratio: float,
-    rounds: int,
-    max_trials: int,
-    mutations_per_round: int,
-) -> Tuple[int, List[int], bool]:
-    budgets: List[int] = []
-    for cap in eval_caps or []:
-        try:
-            val = int(cap)
-        except Exception:
-            continue
-        if val > 0:
-            budgets.append(val)
-    budgets = sorted(set(budgets))
-    if not budgets:
-        return 0, [], True
-    max_images = max(1, int(val_images))
-    budgets = [min(max_images, b) for b in budgets]
-    keep = float(max(0.1, min(0.9, keep_ratio)))
-    total = 0
-    stage_trials = max(1, min(int(max_trials), int(mutations_per_round)))
-    for _ in range(max(1, int(rounds))):
-        active = float(stage_trials)
-        for budget in budgets:
-            total += int(max(1, round(active)) * int(budget))
-            active = max(1.0, active * keep)
-    return int(total), budgets, False
 
 
 def _resolve_steps_prompt_prefilter_config(
@@ -101432,73 +101397,6 @@ def _resolve_steps_early_stop_config(
         "precision_margin": float(cfg["precision_margin"]),
         "target_precision": float(target_precision) if target_precision is not None else None,
     }
-
-
-def _tune_steps_global_optimizer_image_first(
-    *,
-    cat_id: int,
-    steps: Sequence[Dict[str, Any]],
-    seed_stats: Sequence[Dict[str, Any]],
-    val_ids: Sequence[int],
-    images: Dict[int, Dict[str, Any]],
-    gt_by_image_cat: Dict[int, Dict[int, List[List[float]]]],
-    payload: AgentMiningRequest,
-    clip_head: Dict[str, Any],
-    clip_head_target_index: int,
-    workers: Optional[Sequence[_Sam3GreedyEvalWorker]],
-    log_fn: Optional[Callable[[str], None]],
-    cancel_event: Optional[threading.Event],
-) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    if callable(log_fn):
-        try:
-            log_fn("[steps] Global optimization fallback active (passthrough)")
-        except Exception:
-            pass
-    return list(steps or []), {"enabled": True, "strategy": "passthrough"}
-
-
-def _tune_steps_tier1_knobs_image_first(
-    *,
-    cat_id: int,
-    steps: Sequence[Dict[str, Any]],
-    val_ids: Sequence[int],
-    images: Dict[int, Dict[str, Any]],
-    gt_by_image_cat: Dict[int, Dict[int, List[List[float]]]],
-    payload: AgentMiningRequest,
-    clip_head: Dict[str, Any],
-    clip_head_target_index: int,
-    workers: Optional[Sequence[_Sam3GreedyEvalWorker]],
-    log_fn: Optional[Callable[[str], None]],
-    cancel_event: Optional[threading.Event],
-) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    if callable(log_fn):
-        try:
-            log_fn("[steps] Tier-1 tuning fallback active (passthrough)")
-        except Exception:
-            pass
-    return list(steps or []), {"enabled": True, "strategy": "passthrough"}
-
-
-def _tune_steps_tier2_knobs_image_first(
-    *,
-    cat_id: int,
-    steps: Sequence[Dict[str, Any]],
-    val_ids: Sequence[int],
-    images: Dict[int, Dict[str, Any]],
-    gt_by_image_cat: Dict[int, Dict[int, List[List[float]]]],
-    payload: AgentMiningRequest,
-    clip_head: Dict[str, Any],
-    clip_head_target_index: int,
-    workers: Optional[Sequence[_Sam3GreedyEvalWorker]],
-    log_fn: Optional[Callable[[str], None]],
-    cancel_event: Optional[threading.Event],
-) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    if callable(log_fn):
-        try:
-            log_fn("[steps] Tier-2 tuning fallback active (passthrough)")
-        except Exception:
-            pass
-    return list(steps or []), {"enabled": True, "strategy": "passthrough"}
 
 
 def _tune_clip_head_for_selected_steps_image_first(
@@ -102721,52 +102619,6 @@ def _build_steps_recipe_step_list_from_selected_stats(
     return prompts, steps
 
 
-def _normalize_steps_for_head_tuning(
-    steps: Sequence[Dict[str, Any]], *, payload: AgentMiningRequest
-) -> List[Dict[str, Any]]:
-    normalized: List[Dict[str, Any]] = []
-    for step in steps or []:
-        if not step.get("enabled", True):
-            continue
-        prompt = step.get("prompt")
-        if not prompt:
-            continue
-        normalized.append(
-            {
-                "prompt": prompt,
-                "seed_threshold": float(step.get("seed_threshold", payload.seed_threshold)),
-                "expand_threshold": float(step.get("expand_threshold", payload.expand_threshold)),
-                "max_visual_seeds": int(
-                    step.get("max_visual_seeds", payload.steps_max_visual_seeds_per_step)
-                ),
-                "seed_dedupe_iou": float(step.get("seed_dedupe_iou", payload.seed_dedupe_iou)),
-                "dedupe_iou": float(step.get("dedupe_iou", payload.dedupe_iou)),
-                "max_results": int(step.get("max_results", payload.max_results)),
-            }
-        )
-    return normalized
-
-
-def _build_steps_tier2_candidate_grid(
-    *, base_seed_dedupe_iou: float, base_dedupe_iou: float, max_trials: int
-) -> List[Dict[str, Any]]:
-    offsets = [-0.1, 0.0, 0.1]
-    candidates: List[Dict[str, Any]] = []
-    seen = set()
-    for off_seed in offsets:
-        for off_det in offsets:
-            seed_val = max(0.0, min(1.0, float(base_seed_dedupe_iou) + off_seed))
-            det_val = max(0.0, min(1.0, float(base_dedupe_iou) + off_det))
-            key = (round(seed_val, 4), round(det_val, 4))
-            if key in seen:
-                continue
-            seen.add(key)
-            candidates.append({"seed_dedupe_iou": seed_val, "dedupe_iou": det_val})
-    if max_trials:
-        candidates = candidates[: max(1, int(max_trials))]
-    return candidates
-
-
 def _select_steps_from_seed_prompt_stats(
     prompt_stats: Sequence[Dict[str, Any]],
     *,
@@ -102865,117 +102717,6 @@ def _select_steps_from_seed_prompt_stats(
             "max_steps": int(max_steps),
         }
     return chosen, info
-
-
-def _generate_steps_global_mutations(
-    *,
-    base_candidate: Dict[str, Any],
-    seed_stats: Sequence[Dict[str, Any]],
-    payload: AgentMiningRequest,
-    max_mutations: int,
-    target_precision: float,
-    enable_max_results: bool,
-    enable_ordering: bool,
-) -> List[Dict[str, Any]]:
-    base_steps = _normalize_steps_for_head_tuning(
-        base_candidate.get("steps") or [], payload=payload
-    )
-    stats_by_prompt = {
-        str(s.get("prompt") or ""): s for s in seed_stats if str(s.get("prompt") or "")
-    }
-    mutations: List[Dict[str, Any]] = []
-    for prompt in sorted(stats_by_prompt.keys()):
-        stat = stats_by_prompt[prompt]
-        thr = stat.get("seed_threshold_recommended")
-        if thr is None:
-            curve = stat.get("seed_threshold_curve") or []
-            if curve:
-                thr = curve[0].get("threshold")
-        if thr is None:
-            thr = payload.seed_threshold
-        steps = []
-        seen = set()
-        for step in base_steps:
-            if step["prompt"] == prompt:
-                step = {**step, "seed_threshold": float(thr)}
-            if step["prompt"] in seen:
-                continue
-            seen.add(step["prompt"])
-            steps.append(step)
-        if prompt not in seen:
-            steps.append(
-                {
-                    "prompt": prompt,
-                    "seed_threshold": float(thr),
-                    "expand_threshold": float(payload.expand_threshold),
-                    "max_visual_seeds": int(payload.steps_max_visual_seeds_per_step),
-                    "seed_dedupe_iou": float(payload.seed_dedupe_iou),
-                    "dedupe_iou": float(payload.dedupe_iou),
-                    "max_results": int(
-                        payload.max_results if enable_max_results else payload.max_results
-                    ),
-                }
-            )
-        if enable_ordering:
-            steps = sorted(steps, key=lambda s: str(s.get("prompt") or ""))
-        mutations.append({"steps": steps, "sig": f"{prompt}:{float(thr):.6f}"})
-        if max_mutations and len(mutations) >= max_mutations:
-            break
-    return mutations
-
-
-def _successive_halving_search(
-    *,
-    candidates: Sequence[Any],
-    budgets: Sequence[int],
-    evaluator: Any,
-    keep_ratio: float,
-) -> Tuple[Any, List[Dict[str, Any]]]:
-    if not budgets or sorted(budgets) != list(budgets):
-        raise ValueError("budgets must be increasing")
-    history = []
-    current = list(candidates)
-    for budget in budgets:
-        scored = []
-        for cand in current:
-            score, meta = evaluator(cand, budget)
-            scored.append((score, cand, meta))
-        scored.sort(key=lambda row: row[0], reverse=True)
-        keep = max(1, int(len(scored) * keep_ratio))
-        history.append(
-            {
-                "budget": budget,
-                "candidates": [row[1] for row in scored],
-                "scores": [row[0] for row in scored],
-            }
-        )
-        current = [row[1] for row in scored[:keep]]
-    best = current[0] if current else None
-    return best, history
-
-
-def _run_steps_global_successive_halving_rounds(
-    *,
-    base_candidate: Dict[str, Any],
-    budgets: Sequence[int],
-    keep_ratio: float,
-    rounds: int,
-    max_trials: int,
-    mutate: Any,
-    evaluator: Any,
-) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    best = dict(base_candidate)
-    history: List[Dict[str, Any]] = []
-    for round_idx in range(int(rounds)):
-        candidates = mutate(best, round_idx) or []
-        candidates = list(candidates)[:max_trials]
-        best_candidate, stage_history = _successive_halving_search(
-            candidates=candidates, budgets=budgets, evaluator=evaluator, keep_ratio=keep_ratio
-        )
-        if best_candidate is not None:
-            best = best_candidate
-        history.append({"round": round_idx, "history": stage_history, "best": best})
-    return best, history
 
 
 def _refine_steps_prompt_subset_seed_stage(
@@ -103094,93 +102835,12 @@ def _load_clip_head_from_classifier(path: Path) -> Optional[Dict[str, Any]]:
     )
 
 
-def _build_prompt_recipe(
-    candidates: List[Dict[str, Any]],
-    all_gt_keys: set[str],
-    per_image_gt: Dict[int, int],
-    images: Dict[int, Dict[str, Any]],
-    image_ids: List[int],
-    gt_index: Dict[int, List[Tuple[str, Tuple[float, float, float, float]]]],
-) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    return _build_prompt_recipe_impl(
-        candidates, all_gt_keys, per_image_gt, images, image_ids, gt_index
-    )
-
-
 def _build_qwen_caption_prompt(*args: Any, **kwargs: Any) -> Any:
     return _build_qwen_caption_prompt_impl(*args, **kwargs)
 
 
-def _normalize_agent_recipe_execution_plan(recipe_obj: Dict[str, Any]) -> Dict[str, Any]:
-    mode = _classify_agent_recipe_mode_impl(recipe_obj)
-    if mode == "sam3_steps":
-        return {
-            "schema_version": int(recipe_obj.get("schema_version") or 2),
-            "mode": "sam3_steps",
-            "steps": recipe_obj.get("steps") or [],
-        }
-    if mode == "sam3_greedy":
-        return {
-            "schema_version": int(recipe_obj.get("schema_version") or 1),
-            "mode": "sam3_greedy",
-            "text_prompts": recipe_obj.get("text_prompts") or [],
-            "params": recipe_obj.get("params") or {},
-        }
-    return recipe_obj
-
-
 _classify_agent_recipe_mode = _classify_agent_recipe_mode_impl
 _validate_agent_recipe_structure = _validate_agent_recipe_structure_impl
-
-
-def _update_best_clip_head_sweep_summary(
-    *,
-    best_summary: Optional[Dict[str, Any]],
-    best_key: Optional[Tuple[float, float]],
-    total_gt: int,
-    total_images: int,
-    matched: int,
-    fps: int,
-    duplicates: int,
-    preds: int,
-    det_images: int,
-    min_prob: float,
-    margin: float,
-    target_precision: float,
-) -> Tuple[Dict[str, Any], Tuple[float, float]]:
-    precision = matched / preds if preds else 0.0
-    meets = precision >= float(target_precision)
-    key = (float(min_prob), float(margin))
-    summary = {
-        "clip_head_min_prob": float(min_prob),
-        "clip_head_margin": float(margin),
-        "clip_head_meets_target_precision": bool(meets),
-        "matched": int(matched),
-        "fps": int(fps),
-        "duplicates": int(duplicates),
-        "preds": int(preds),
-        "det_images": int(det_images),
-        "precision": float(precision),
-        "total_gt": int(total_gt),
-        "total_images": int(total_images),
-    }
-    if best_summary is None:
-        return summary, key
-    best_meets = bool(best_summary.get("clip_head_meets_target_precision"))
-    if meets and not best_meets:
-        return summary, key
-    if meets == best_meets:
-        if meets:
-            # prefer higher matched, then higher precision
-            if (int(matched), float(precision)) > (
-                int(best_summary.get("matched", 0)),
-                float(best_summary.get("precision", 0.0)),
-            ):
-                return summary, key
-        else:
-            if float(precision) > float(best_summary.get("precision", 0.0)):
-                return summary, key
-    return best_summary, best_key or key
 
 
 @_storage_library_guard
@@ -103532,27 +103192,7 @@ def _run_agent_mining_job(job: AgentMiningJob, payload: AgentMiningRequest) -> N
         )
         speed_factor = _estimate_steps_speed_factor(payload, allow_prefilter=prefilter_allowed)
         base_units_per_class = float(sample_images * per_image_units) * float(speed_factor)
-        global_enabled = bool(getattr(payload, "steps_optimize_global", False)) and bool(clip_head)
-        global_units_per_class = 0.0
-        budgets: List[int] = []
-        invalid_budgets = False
-        if global_enabled:
-            global_images, budgets, invalid_budgets = _estimate_agent_global_optimizer_image_evals(
-                val_images=sample_images,
-                eval_caps=list(getattr(payload, "steps_optimize_global_eval_caps", []) or []),
-                keep_ratio=float(getattr(payload, "steps_optimize_global_keep_ratio", 0.5) or 0.5),
-                rounds=int(getattr(payload, "steps_optimize_global_rounds", 1) or 1),
-                max_trials=int(getattr(payload, "steps_optimize_global_max_trials", 1) or 1),
-                mutations_per_round=int(
-                    getattr(payload, "steps_optimize_global_mutations_per_round", 1) or 1
-                ),
-            )
-            if not invalid_budgets:
-                global_units_per_class = float(global_images * per_image_units) * float(
-                    speed_factor
-                )
-        total_units_per_class = float(base_units_per_class + global_units_per_class)
-        total_units_all = float(total_units_per_class * class_count) if class_count > 0 else None
+        total_units_all = float(base_units_per_class * class_count) if class_count > 0 else None
         compute_estimate_info = {
             "sample_images": sample_images,
             "class_count": class_count,
@@ -103561,22 +103201,15 @@ def _run_agent_mining_job(job: AgentMiningJob, payload: AgentMiningRequest) -> N
             "per_image_units": int(per_image_units),
             "speed_factor": float(speed_factor),
             "base_units_per_class": float(base_units_per_class),
-            "global_units_per_class": float(global_units_per_class),
-            "total_units_per_class": float(total_units_per_class),
+            "total_units_per_class": float(base_units_per_class),
             "total_units_all_classes": (
                 float(total_units_all) if total_units_all is not None else None
             ),
-            "global_optimizer": {
-                "enabled": bool(global_enabled),
-                "eval_caps": budgets,
-                "invalid_budgets": bool(invalid_budgets),
-            },
         }
         _log(
             "Compute estimate: "
             f"sample_images={sample_images} steps={int(payload.steps_max_steps_per_recipe)} candidates/step={int(payload.steps_max_visual_seeds_per_step)} "
-            f"speed_factor={float(speed_factor):.2f} base_units/class={base_units_per_class:.0f} "
-            f"global_units/class={global_units_per_class:.0f} total_units/class={total_units_per_class:.0f}"
+            f"speed_factor={float(speed_factor):.2f} total_units/class={base_units_per_class:.0f}"
             + (
                 f" total_units/all_classes={total_units_all:.0f}"
                 if total_units_all is not None
@@ -103905,62 +103538,8 @@ def _run_agent_mining_job(job: AgentMiningJob, payload: AgentMiningRequest) -> N
                         payload=eval_payload,
                     )
 
-                    tier1_info: Optional[Dict[str, Any]] = None
-                    tier2_info: Optional[Dict[str, Any]] = None
-                    global_info: Optional[Dict[str, Any]] = None
                     summary: Dict[str, Any]
                     if clip_head is not None and head_target_index is not None:
-                        global_enabled = bool(getattr(eval_payload, "steps_optimize_global", False))
-                        if global_enabled:
-                            job.message = f"[steps] Global optimization for {name} ({class_idx}/{total_classes})…"
-                            job.updated_at = time.time()
-                            step_list, global_info = _tune_steps_global_optimizer_image_first(
-                                cat_id=cid,
-                                steps=step_list,
-                                seed_stats=seed_stats,
-                                val_ids=eval_ids,
-                                images=images,
-                                gt_by_image_cat=gt_by_image_cat,
-                                payload=eval_payload,
-                                clip_head=clip_head,
-                                clip_head_target_index=int(head_target_index),
-                                workers=eval_workers,
-                                log_fn=_log,
-                                cancel_event=job.cancel_event,
-                            )
-                        else:
-                            if bool(getattr(eval_payload, "steps_optimize_tier1", False)):
-                                job.message = f"[steps] Tier-1 grid search for {name} ({class_idx}/{total_classes})…"
-                                job.updated_at = time.time()
-                                step_list, tier1_info = _tune_steps_tier1_knobs_image_first(
-                                    cat_id=cid,
-                                    steps=step_list,
-                                    val_ids=eval_ids,
-                                    images=images,
-                                    gt_by_image_cat=gt_by_image_cat,
-                                    payload=eval_payload,
-                                    clip_head=clip_head,
-                                    clip_head_target_index=int(head_target_index),
-                                    workers=eval_workers,
-                                    log_fn=_log,
-                                    cancel_event=job.cancel_event,
-                                )
-                            if bool(getattr(eval_payload, "steps_optimize_tier2", False)):
-                                job.message = f"[steps] Tier-2 tuning for {name} ({class_idx}/{total_classes})…"
-                                job.updated_at = time.time()
-                                step_list, tier2_info = _tune_steps_tier2_knobs_image_first(
-                                    cat_id=cid,
-                                    steps=step_list,
-                                    val_ids=eval_ids,
-                                    images=images,
-                                    gt_by_image_cat=gt_by_image_cat,
-                                    payload=eval_payload,
-                                    clip_head=clip_head,
-                                    clip_head_target_index=int(head_target_index),
-                                    workers=eval_workers,
-                                    log_fn=_log,
-                                    cancel_event=job.cancel_event,
-                                )
                         job.message = (
                             f"[steps] Tuning CLIP head for {name} ({class_idx}/{total_classes})…"
                         )
@@ -103987,12 +103566,6 @@ def _run_agent_mining_job(job: AgentMiningJob, payload: AgentMiningRequest) -> N
                             ),
                             export_hard_negatives=True,
                         )
-                        if tier1_info and isinstance(summary, dict):
-                            summary["tier1_tuning"] = tier1_info
-                        if tier2_info and isinstance(summary, dict):
-                            summary["tier2_tuning"] = tier2_info
-                        if global_info and isinstance(summary, dict):
-                            summary["global_optimizer"] = global_info
                         if refine_info and isinstance(summary, dict):
                             summary["prompt_subset_refinement"] = refine_info
                         if isinstance(summary, dict):
@@ -104069,41 +103642,6 @@ def _run_agent_mining_job(job: AgentMiningJob, payload: AgentMiningRequest) -> N
                                     "min_prob": float(final_min_prob),
                                     "margin": float(final_margin),
                                 }
-                    tuned_expand = float(eval_payload.expand_threshold)
-                    tuned_max_seeds = int(
-                        getattr(eval_payload, "steps_max_visual_seeds_per_step", 5) or 0
-                    )
-                    tuned_seed_iou = float(eval_payload.seed_dedupe_iou)
-                    tuned_out_iou = float(eval_payload.dedupe_iou)
-                    tuned_max_results = int(eval_payload.max_results)
-                    if step_list and isinstance(step_list[0], dict):
-                        try:
-                            if step_list[0].get("expand_threshold") is not None:
-                                tuned_expand = float(step_list[0].get("expand_threshold"))
-                        except Exception:
-                            tuned_expand = float(eval_payload.expand_threshold)
-                        try:
-                            if step_list[0].get("max_visual_seeds") is not None:
-                                tuned_max_seeds = int(step_list[0].get("max_visual_seeds"))
-                        except Exception:
-                            tuned_max_seeds = int(
-                                getattr(eval_payload, "steps_max_visual_seeds_per_step", 5) or 0
-                            )
-                        try:
-                            if step_list[0].get("seed_dedupe_iou") is not None:
-                                tuned_seed_iou = float(step_list[0].get("seed_dedupe_iou"))
-                        except Exception:
-                            tuned_seed_iou = float(eval_payload.seed_dedupe_iou)
-                        try:
-                            if step_list[0].get("dedupe_iou") is not None:
-                                tuned_out_iou = float(step_list[0].get("dedupe_iou"))
-                        except Exception:
-                            tuned_out_iou = float(eval_payload.dedupe_iou)
-                        try:
-                            if step_list[0].get("max_results") is not None:
-                                tuned_max_results = int(step_list[0].get("max_results"))
-                        except Exception:
-                            tuned_max_results = int(eval_payload.max_results)
                     optimizer = {
                         "algorithm": "sam3_steps_v2",
                         "version": 1,
@@ -104129,81 +103667,6 @@ def _run_agent_mining_job(job: AgentMiningJob, payload: AgentMiningRequest) -> N
                             "strategy": "curve_candidates",
                             "max_candidates_per_prompt": 6,
                         },
-                        "global_optimizer": (
-                            global_info
-                            if isinstance(global_info, dict)
-                            else {
-                                "enabled": False,
-                                "requested": bool(
-                                    getattr(eval_payload, "steps_optimize_global", False)
-                                ),
-                                "eval_caps": list(
-                                    getattr(eval_payload, "steps_optimize_global_eval_caps", [])
-                                    or []
-                                ),
-                                "max_trials": int(
-                                    getattr(eval_payload, "steps_optimize_global_max_trials", 0)
-                                    or 0
-                                ),
-                                "keep_ratio": float(
-                                    getattr(eval_payload, "steps_optimize_global_keep_ratio", 0.0)
-                                    or 0.0
-                                ),
-                                "rounds": int(
-                                    getattr(eval_payload, "steps_optimize_global_rounds", 0) or 0
-                                ),
-                                "mutations_per_round": int(
-                                    getattr(
-                                        eval_payload, "steps_optimize_global_mutations_per_round", 0
-                                    )
-                                    or 0
-                                ),
-                                "enable_ordering": bool(
-                                    getattr(
-                                        eval_payload, "steps_optimize_global_enable_ordering", False
-                                    )
-                                ),
-                                "enable_max_results": bool(
-                                    getattr(
-                                        eval_payload,
-                                        "steps_optimize_global_enable_max_results",
-                                        False,
-                                    )
-                                ),
-                            }
-                        ),
-                        "tier1": (
-                            tier1_info
-                            if isinstance(tier1_info, dict)
-                            else {
-                                "enabled": False,
-                                "requested": bool(
-                                    getattr(eval_payload, "steps_optimize_tier1", False)
-                                ),
-                                "eval_cap": int(
-                                    getattr(eval_payload, "steps_optimize_tier1_eval_cap", 0) or 0
-                                ),
-                                "max_trials": int(
-                                    getattr(eval_payload, "steps_optimize_tier1_max_trials", 0) or 0
-                                ),
-                            }
-                        ),
-                        "tier2": (
-                            tier2_info
-                            if isinstance(tier2_info, dict)
-                            else {
-                                "enabled": False,
-                                "requested": bool(
-                                    getattr(eval_payload, "steps_optimize_tier2", False)
-                                ),
-                                "eval_cap": int(
-                                    getattr(eval_payload, "steps_optimize_tier2_eval_cap", 0) or 0
-                                ),
-                                "max_trials": int(
-                                    getattr(eval_payload, "steps_optimize_tier2_max_trials", 0) or 0
-                                ),
-                            }
-                        ),
                         "prompt_subset_refinement": (
                             refine_info
                             if isinstance(refine_info, dict)
@@ -104248,14 +103711,16 @@ def _run_agent_mining_job(job: AgentMiningJob, payload: AgentMiningRequest) -> N
                             "negative_strength": 0.0,
                             "similarity_score": 0.0,
                             "seed_threshold": float(eval_payload.seed_threshold),
-                            "expand_threshold": float(tuned_expand),
-                            "max_visual_seeds": int(tuned_max_seeds),
-                            "seed_dedupe_iou": float(tuned_seed_iou),
-                            "dedupe_iou": float(tuned_out_iou),
+                            "expand_threshold": float(eval_payload.expand_threshold),
+                            "max_visual_seeds": int(
+                                getattr(eval_payload, "steps_max_visual_seeds_per_step", 5) or 0
+                            ),
+                            "seed_dedupe_iou": float(eval_payload.seed_dedupe_iou),
+                            "dedupe_iou": float(eval_payload.dedupe_iou),
                             "mask_threshold": float(eval_payload.mask_threshold),
                             "min_size": int(eval_payload.min_size),
                             "simplify_epsilon": float(eval_payload.simplify_epsilon),
-                            "max_results": int(tuned_max_results),
+                            "max_results": int(eval_payload.max_results),
                             "clip_head_background_guard": bool(
                                 getattr(eval_payload, "clip_head_background_guard", False)
                             ),
@@ -104387,7 +103852,7 @@ def _run_agent_mining_job(job: AgentMiningJob, payload: AgentMiningRequest) -> N
             "config": model_dump_compat(eval_payload),
             "note": "Agent mining completed (steps mode).",
         }
-        if compute_estimate_info and total_units_per_class:
+        if compute_estimate_info and base_units_per_class:
             runtime_sec = max(0.0, float(time.time() - start_ts))
             total_units = compute_estimate_info.get(
                 "total_units_all_classes"

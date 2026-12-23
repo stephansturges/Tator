@@ -4036,45 +4036,12 @@
 			                                <ul style="margin: 6px 0 0 18px;">
 			                                    <li><strong>Default (no extra tuning):</strong> candidate curves → greedy prompt selection → full pipeline → CLIP thresholds tuned to match your cleanliness.</li>
 			                                    <li><strong>Refine prompt subset:</strong> quick “try a few swaps” pass (text-candidate stage only; no extra full SAM runs). Use when the chosen prompts look “obviously wrong”.</li>
-			                                    <li><strong>Tier‑1 grid search:</strong> small search over <code>visual_expansion_score</code> (SAM3) + <code>candidates/step</code> (shared across steps). Good first knob search if Global is off.</li>
-			                                    <li><strong>Tier‑2 IoU search:</strong> small search over de‑dupe overlaps (IoU) (shared across steps). Helps duplicates / false positives.</li>
-			                                    <li><strong>Global optimizer (best quality):</strong> tries many full recipe variants and keeps the best (slowest, most thorough).</li>
-			                                </ul>
-			                                <div class="training-help" style="margin-top: 8px; color: #475569;">
-			                                    Note: when the Global optimizer is on, Tier‑1 and Tier‑2 are ignored (Global already tunes those knobs).
-			                                </div>
-			                                <div style="font-weight: 600; margin: 12px 0 6px;">Global optimizer: what knobs it can change</div>
-			                                <div>
-			                                    A <strong>trial</strong> is a full per-class recipe (ordered steps + per-step settings). We create new trials by making small changes to the current best:
-			                                    <ul style="margin: 6px 0 0 18px;">
-			                                        <li><strong>Prompt subset:</strong> add / drop / swap a step’s prompt.</li>
-			                                        <li><strong>Per-step text threshold:</strong> how strict the text prompt must be before a box becomes a candidate.</li>
-			                                        <li><strong>Per-step visual expansion score (SAM3)</strong> and <strong>candidates per image</strong> (how many candidates we expand).</li>
-			                                        <li><strong>Per-step de-dupe overlap (IoU):</strong> candidate de-dupe and output de-dupe.</li>
-			                                        <li><strong>Optional:</strong> step order and per-step max dets/image.</li>
-			                                    </ul>
-			                                    Each trial is scored by running the <em>real</em> steps pipeline on the same (repeatable) subset of sampled images, then sweeping CLIP thresholds to match your cleanliness target.
-			                                </div>
-			                                <div style="font-weight: 600; margin: 12px 0 6px;">Breadth vs depth (simple mental model)</div>
-			                                <ul style="margin: 6px 0 0 18px;">
-			                                    <li><strong>Breadth (“exploration”):</strong> try more recipe ideas. Increase when results feel “stuck”.</li>
-			                                    <li><strong>Depth (“reliability”):</strong> test each idea on more sampled images. Increase when results feel noisy or unstable.</li>
-			                                    <li><strong>Rule of thumb:</strong> if you raise breadth a lot, add some depth too.</li>
-			                                </ul>
-			                                <div style="font-weight: 600; margin: 12px 0 6px;">Global optimizer controls (what they mean)</div>
-			                                <ul style="margin: 6px 0 0 18px;">
-			                                    <li><strong>Stage‑1/2/3 eval cap:</strong> how many sampled images we use per stage (bigger = more reliable, slower). Stage‑1 ranks quickly; Stage‑2/3 re-test the best candidates.</li>
-			                                    <li><strong>Max trials:</strong> how many candidate recipe configs we consider per round (higher = more thorough, slower).</li>
-			                                    <li><strong>Keep ratio:</strong> how aggressively we prune candidates each stage (0.5 keeps the top half).</li>
-			                                    <li><strong>Rounds</strong> + <strong>Variants per round:</strong> how long we keep exploring around the current best recipe.</li>
-			                                    <li><strong>Tune step order</strong> / <strong>Tune max dets/image:</strong> optional extra dimensions the optimizer is allowed to change.</li>
 			                                </ul>
 			                                <div style="font-weight: 600; margin: 12px 0 6px;">How to influence results (practical)</div>
 			                                <ul style="margin: 6px 0 0 18px;">
 			                                    <li><strong>Cleaner / fewer FPs:</strong> raise “Recipe cleanliness”. Expect lower coverage.</li>
 			                                    <li><strong>More coverage:</strong> lower “Recipe cleanliness”, increase Max recipe steps, and consider lowering Candidate curve floor (lets per-step thresholds go below the base).</li>
-			                                    <li><strong>More thorough search:</strong> set “Search budget” to Balanced/Best and increase Max trials / Rounds / Variants per round (slower).</li>
-			                                    <li><strong>Faster runs:</strong> reduce “Eval images”; lower Stage‑3 eval cap; lower Max trials.</li>
+			                                    <li><strong>Faster runs:</strong> reduce “Eval images” or Max recipe steps.</li>
 			                                </ul>
 			                                <div style="margin-top: 12px; color: #64748b;">
 			                                    Note: we no longer generate the old crop-bank recipe style; new recipes are schema‑v2 multi-step and always embed a pretrained CLIP head. Imported legacy recipes can still be applied for backward compatibility.
@@ -4135,28 +4102,10 @@
 						                                </div>
 						                                <div class="training-subsection" style="margin-top: 10px;">
 						                                    <div class="training-subsection__title">Search budget</div>
-						                                    <div class="training-grid" style="margin-top: 4px;">
-						                                        <div>
-							                                            <label for="agentStepsGlobalPreset">Global optimizer preset<span class="help-icon" title="Sets a good starting point for the Global optimizer.&#10;&#10;Off: no global optimizer (fastest).&#10;Fast/Balanced/Best: enable the optimizer and set both:&#10;- Breadth (how many recipe ideas we try)&#10;- Depth (how carefully we score each idea)&#10;Custom: keep your current numbers.&#10;&#10;How it works (successive halving): start with many candidates → test quickly on Stage‑1 images → keep the best fraction → retest on Stage‑2/3 to pick a winner.">?</span></label>
-						                                            <select id="agentStepsGlobalPreset">
-						                                                <option value="off" selected>Off (fastest)</option>
-						                                                <option value="fast">Fast</option>
-						                                                <option value="balanced">Balanced (recommended)</option>
-						                                                <option value="best">Best (slowest)</option>
-						                                                <option value="custom">Custom</option>
-						                                            </select>
-							                                            <div class="training-help" style="margin-top: 6px; color: #64748b;">
-							                                                Global optimizer runs a small “tournament” (successive halving). Use <strong>Breadth</strong> to explore more ideas and <strong>Depth</strong> to make comparisons more reliable.
-							                                            </div>
-						                                            <div class="training-help" style="margin-top: 6px; color: #64748b;">
-						                                                Tip: changing any advanced optimizer fields below will switch “Search budget” to Custom.
-						                                            </div>
-						                                        </div>
-						                                    </div>
 						                                    <div class="training-help" style="margin-top: 10px; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 12px; background: #f8fafc;">
 						                                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px;">
 						                                            <div style="font-weight: 700; color: #0f172a;">
-						                                                Compute estimate<span class="help-icon" title="Rough, relative compute estimate (not seconds). Updates live as you change settings.&#10;&#10;What it tracks: Sample images × (steps × (1 + candidates/step)), plus extra work from the Global optimizer.&#10;&#10;Global optimizer cost grows with:&#10;- Breadth (trials, rounds, variants/round, max step changes)&#10;- Depth (stage eval caps, keep ratio)&#10;&#10;Real runtime depends on GPU, model, image sizes, caching, and dataset content. Use this to see how cost scales as you turn knobs.">?</span>
+						                                                Compute estimate<span class="help-icon" title="Rough, relative compute estimate (not seconds). Updates live as you change settings.&#10;&#10;What it tracks: Sample images × (steps × (1 + candidates/step)).&#10;&#10;Real runtime depends on GPU, model, image sizes, caching, and dataset content. Use this to see how cost scales as you turn knobs.">?</span>
 						                                            </div>
 						                                            <span id="agentStepsBudgetBadge" class="badge">…</span>
 						                                        </div>
@@ -4210,120 +4159,15 @@
 						                                        </div>
 						                                    </div>
 							                                    <div class="training-help" style="margin-top: 8px; color: #64748b;">
-							                                        Advanced (below): Global optimizer breadth/depth knobs, Tier‑1/Tier‑2, prompt subset refinement, and candidate-curve floors.
+							                                        Advanced (below): prompt subset refinement and candidate-curve floors.
 							                                    </div>
 						                                </div>
 						                            </div>
-											                                <div id="agentStepsAdvancedDetails" style="margin-top: 12px; padding: 12px 14px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
+											                                <div style="margin-top: 12px; padding: 12px 14px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
 											                                    <div style="font-weight: 700; margin-bottom: 6px;">Advanced optimization</div>
 											                                        <div class="training-help" style="color: #475569; margin-bottom: 10px;">
-											                                            Optional knobs for Global optimizer breadth/depth, Tier‑1/Tier‑2 tuning, prompt subset refinement, and candidate-curve floors.
+											                                            Optional knobs for prompt subset refinement and candidate-curve floors.
 											                                        </div>
-							                                        <div style="font-weight: 600; margin-top: 10px;">Global optimizer (successive halving)</div>
-							                                        <div class="training-help" style="margin-top: 6px; color: #475569;">
-							                                            Tune it with two levers:
-							                                            <strong>Breadth</strong> = try more recipe ideas • <strong>Depth</strong> = score each idea more carefully.
-						                                        </div>
-						                                        <div class="two-col-grid" style="margin-top: 10px;">
-						                                            <div class="training-subsection">
-						                                                <div class="training-subsection__title">Breadth (exploration)</div>
-						                                                <div class="training-help">Try more candidates. Helpful when results plateau or prompts look “obviously wrong”.</div>
-						                                                <div class="training-grid" style="margin-top: 8px;">
-						                                                    <div>
-						                                                        <label for="agentStepsGlobalMaxTrials">Max trials<span class="help-icon" title="Breadth.&#10;How many candidate recipes we test in Stage‑1 (per class).&#10;Higher = explores more ideas (slower).&#10;Typical: 16–64.">?</span></label>
-						                                                        <input type="number" id="agentStepsGlobalMaxTrials" min="1" max="4096" value="36" />
-						                                                    </div>
-						                                                    <div>
-						                                                        <label for="agentStepsGlobalRounds">Rounds<span class="help-icon" title="Breadth.&#10;How many times we repeat the tournament around the current best recipe.&#10;More rounds = more chances to improve (slower).&#10;Typical: 1–3.">?</span></label>
-						                                                        <input type="number" id="agentStepsGlobalRounds" min="1" max="20" value="2" />
-						                                                    </div>
-						                                                    <div>
-						                                                        <label for="agentStepsGlobalMutationsPerRound">Variants per round<span class="help-icon" title="Breadth.&#10;How many new recipe variants we generate around the current best per round.&#10;Higher = explores more tweaks (slower).&#10;Typical: 12–40.">?</span></label>
-						                                                        <input type="number" id="agentStepsGlobalMutationsPerRound" min="1" max="10000" value="24" />
-						                                                    </div>
-						                                                    <div>
-						                                                        <label for="agentStepsGlobalMaxStepsMutated">Max steps changed per variant<span class="help-icon" title="Breadth.&#10;How big each candidate change is allowed to be.&#10;1 = tiny, stable tweaks; 2–3 = coordinated changes (more powerful, less predictable).">?</span></label>
-						                                                        <input type="number" id="agentStepsGlobalMaxStepsMutated" min="1" max="10" value="2" />
-												                                    </div>
-												                                </div>
-						                                                <div class="training-help" style="margin-top: 10px;">
-						                                                    <div class="training-field training-field--inline">
-						                                                        <label style="display: inline-flex; align-items: center; gap: 8px;" title="Breadth (optional). Allows the optimizer to swap step order. Usually small effect, but can matter when Max dets/image is small.">
-						                                                            <input type="checkbox" id="agentStepsGlobalEnableOrdering" />
-						                                                            Tune step order
-						                                                        </label>
-						                                                    </div>
-						                                                    <div class="training-field training-field--inline">
-						                                                        <label style="display: inline-flex; align-items: center; gap: 8px;" title="Breadth (optional). Allows the optimizer to tune per-step Max dets/image. Can reduce false positives, but can also miss objects and change runtime.">
-						                                                            <input type="checkbox" id="agentStepsGlobalEnableMaxResults" />
-						                                                            Tune max dets/image
-						                                                        </label>
-						                                                    </div>
-						                                                </div>
-						                                            </div>
-						                                            <div class="training-subsection">
-						                                                <div class="training-subsection__title">Depth (evaluation reliability)</div>
-					                                                <div class="training-help">Score candidates on more sampled images and prune less aggressively.</div>
-						                                                <div class="training-grid" style="margin-top: 8px;">
-						                                                    <div>
-						                                                        <label for="agentStepsGlobalEvalCap1">Stage‑1 eval cap<span class="help-icon" title="Depth.&#10;How many sampled images we use for the first (fast) ranking stage.&#10;Low = fast but noisy rankings.&#10;Typical: 25–100.">?</span></label>
-						                                                        <input type="number" id="agentStepsGlobalEvalCap1" min="1" max="50000" value="50" />
-						                                                    </div>
-						                                                    <div>
-						                                                        <label for="agentStepsGlobalEvalCap2">Stage‑2 eval cap<span class="help-icon" title="Depth.&#10;How many sampled images we use for the second stage.&#10;Higher = more reliable (slower).&#10;Typical: 100–500.">?</span></label>
-						                                                        <input type="number" id="agentStepsGlobalEvalCap2" min="1" max="50000" value="200" />
-						                                                    </div>
-						                                                    <div>
-						                                                        <label for="agentStepsGlobalEvalCap3">Stage‑3 eval cap<span class="help-icon" title="Depth.&#10;How many sampled images we use for the final stage.&#10;Typical: 500–2000.&#10;If your sample is smaller, we automatically use the full sample.">?</span></label>
-						                                                        <input type="number" id="agentStepsGlobalEvalCap3" min="1" max="50000" value="1000" />
-						                                                    </div>
-						                                                    <div>
-						                                                        <label for="agentStepsGlobalKeepRatio">Keep ratio<span class="help-icon" title="Depth.&#10;How many candidates survive each stage. 0.5 keeps the top half.&#10;Higher = safer (less likely to prune a good candidate early), slower.&#10;Lower = faster, riskier.">?</span></label>
-						                                                        <input type="number" id="agentStepsGlobalKeepRatio" step="0.05" min="0.1" max="0.9" value="0.5" />
-						                                                    </div>
-						                                                </div>
-						                                            </div>
-						                                        </div>
-						                                        <div class="training-help" style="margin-top: 6px; color: #64748b;">
-							                                            Note: When “Search budget” is not Off, Tier‑1 and Tier‑2 toggles are ignored.
-						                                        </div>
-					                                        <hr style="margin: 12px 0; border: none; border-top: 1px solid #e2e8f0;" />
-					                                        <label style="display: inline-flex; align-items: center; gap: 8px;" title="Optional (advanced).&#10;When enabled, we try a small grid of candidate settings to improve coverage at your cleanliness target.&#10;This tunes the recipe’s visual expansion score (SAM3) + candidates per step (shared across steps).&#10;Requires a pretrained CLIP head.&#10;Slower than the default.">
-					                                            <input type="checkbox" id="agentStepsTier1Optimize" />
-					                                            Tier‑1 grid search: visual score &amp; candidate count
-					                                        </label>
-					                                        <div class="training-grid" style="margin-top: 10px;">
-					                                            <div>
-					                                            <label for="agentStepsTier1EvalCap">Tier‑1 grid search eval cap (images)<span class="help-icon" title="How many sampled images we use while comparing candidate settings.&#10;Higher = more reliable tuning (slower).&#10;Lower = faster but noisier.&#10;Typical: 100–500.">?</span></label>
-					                                                <input type="number" id="agentStepsTier1EvalCap" min="10" max="50000" value="200" />
-					                                            </div>
-					                                            <div>
-					                                                <label for="agentStepsTier1MaxTrials">Tier‑1 grid search max trials<span class="help-icon" title="How many candidate settings we try during Tier‑1 grid search.&#10;More trials can find better settings but costs time.&#10;Typical: 6–12.">?</span></label>
-					                                                <input type="number" id="agentStepsTier1MaxTrials" min="1" max="256" value="9" />
-					                                            </div>
-					                                        </div>
-					                                        <div class="training-help" style="margin-top: 6px; color: #64748b;">
-					                                            Note: Tier‑1 grid search is only used in Multi-step mode and only when a pretrained CLIP head is selected.
-					                                        </div>
-					                                        <div class="training-help" style="margin-top: 10px;">
-					                                            <label style="display: inline-flex; align-items: center; gap: 8px;" title="Optional (advanced).&#10;When enabled, we try a small number of candidate de-duplication settings to reduce duplicates and false positives at your cleanliness target.&#10;This tunes the candidate de-dupe IoU + output de-dupe IoU for the class (applied across all steps).&#10;Requires a pretrained CLIP head.&#10;Slower than the default.">
-					                                                <input type="checkbox" id="agentStepsTier2Optimize" />
-					                                                Tier‑2 IoU search: de‑dupe overlaps
-					                                            </label>
-					                                            <div class="training-grid" style="margin-top: 10px;">
-					                                                <div>
-					                                                    <label for="agentStepsTier2EvalCap">Tier‑2 IoU search eval cap (images)<span class="help-icon" title="How many sampled images we use while comparing candidate de-dupe settings.&#10;Higher = more reliable tuning (slower).&#10;Lower = faster but noisier.&#10;Typical: 100–500.">?</span></label>
-					                                                    <input type="number" id="agentStepsTier2EvalCap" min="10" max="50000" value="200" />
-					                                                </div>
-					                                                <div>
-					                                                    <label for="agentStepsTier2MaxTrials">Tier‑2 IoU search max trials<span class="help-icon" title="How many candidate de-dupe settings we try during Tier‑2 IoU search.&#10;More trials can find better settings but costs time.&#10;Typical: 6–16.">?</span></label>
-					                                                    <input type="number" id="agentStepsTier2MaxTrials" min="1" max="256" value="12" />
-					                                                </div>
-					                                            </div>
-					                                            <div class="training-help" style="margin-top: 6px; color: #64748b;">
-					                                                Note: Tier‑2 currently applies one set of IoU values per class (shared across all steps).
-					                                            </div>
-					                                        </div>
 					                                        <div class="training-help" style="margin-top: 10px;">
 					                                            <label style="display: inline-flex; align-items: center; gap: 8px;" title="Optional (advanced).&#10;After the initial prompt selection, do a small local search that can add/drop/swap prompt steps.&#10;This is text-candidate stage only (fast) and does not run extra SAM evaluations.&#10;Useful when the greedy selection gets stuck in a suboptimal prompt set.">
 					                                                <input type="checkbox" id="agentStepsRefinePromptSubset" />
@@ -4361,7 +4205,7 @@
 						                                <input type="number" id="agentSeedThreshold" step="0.01" min="0" max="1" value="0.02" />
 			                            </div>
 			                            <div>
-			                                <label for="agentExpandThreshold">Visual expansion score (SAM3)<span class="help-icon" title="Similarity-based search threshold for SAM3’s visual prompt stage.&#10;Higher = fewer but cleaner expansions; lower = more but noisier expansions.&#10;Per-step values can be tuned by Tier‑1 or the Global optimizer; otherwise this base value is used.">?</span></label>
+			                                <label for="agentExpandThreshold">Visual expansion score (SAM3)<span class="help-icon" title="Similarity-based search threshold for SAM3’s visual prompt stage.&#10;Higher = fewer but cleaner expansions; lower = more but noisier expansions.&#10;Every step uses this value.">?</span></label>
 			                                <input type="number" id="agentExpandThreshold" step="0.01" min="0" max="1" value="0.15" />
 			                            </div>
 			                            <div>
@@ -4545,14 +4389,10 @@
 			                                    <li><strong>Max predictors total</strong>: optional cap on total workers.</li>
 			                                    <li><strong>Max recipe steps</strong>: max prompt steps per class.</li>
 			                                    <li><strong>Similarity candidates per step</strong>: how many candidate boxes are expanded per image.</li>
-			                                    <li><strong>Search budget</strong>: enables Global optimizer presets (Off/Fast/Balanced/Best).</li>
+			                                    <li><strong>Search budget</strong>: compute estimate and speed helpers.</li>
 			                                    <li><strong>Compute estimate</strong>: relative cost indicator (not seconds).</li>
 			                                    <li><strong>Early-stop</strong>: stop adding steps when coverage stalls or precision is too low.</li>
 			                                    <li><strong>CLIP prompt prefilter</strong>: drop weak prompts before SAM3 (fast).</li>
-			                                    <li><strong>Global optimizer (breadth)</strong>: trials, rounds, variants, step changes.</li>
-			                                    <li><strong>Global optimizer (depth)</strong>: stage eval caps, keep ratio.</li>
-			                                    <li><strong>Tier‑1 grid search</strong>: tunes visual expansion score + candidates/step.</li>
-			                                    <li><strong>Tier‑2 IoU search</strong>: tunes candidate/output de‑dupe IoUs.</li>
 			                                    <li><strong>Refine prompt subset</strong>: small add/drop/swap search on prompts.</li>
 			                                    <li><strong>Candidate curve floor / max dets</strong>: text-candidate curve controls.</li>
 			                                    <li><strong>Text threshold (candidates)</strong>: score cutoff for text prompt detections.</li>

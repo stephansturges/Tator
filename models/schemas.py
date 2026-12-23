@@ -2462,9 +2462,6 @@ class AgentMiningRequest(BaseModel):
 
     steps_max_steps_per_recipe: int = Field(6, ge=1, le=50)
     steps_max_visual_seeds_per_step: int = Field(10, ge=0, le=500)
-    steps_optimize_tier1: bool = False
-    steps_optimize_tier1_eval_cap: int = Field(200, ge=10, le=50_000)
-    steps_optimize_tier1_max_trials: int = Field(9, ge=1, le=256)
     steps_seed_eval_floor: Optional[float] = Field(None, ge=0.0, le=1.0)
     steps_seed_eval_max_results: Optional[int] = Field(None, ge=1, le=5000)
     steps_early_stop: bool = True
@@ -2473,21 +2470,9 @@ class AgentMiningRequest(BaseModel):
     steps_prompt_prefilter_mode: Literal["conservative", "balanced", "aggressive"] = "balanced"
     steps_prompt_bg_drop: bool = True
     steps_prompt_bg_drop_mode: Literal["conservative", "balanced", "aggressive"] = "balanced"
-    steps_optimize_tier2: bool = False
-    steps_optimize_tier2_eval_cap: int = Field(200, ge=10, le=50_000)
-    steps_optimize_tier2_max_trials: int = Field(12, ge=1, le=256)
     steps_refine_prompt_subset: bool = False
     steps_refine_prompt_subset_max_iters: int = Field(6, ge=0, le=100)
     steps_refine_prompt_subset_top_k: int = Field(6, ge=1, le=50)
-    steps_optimize_global: bool = False
-    steps_optimize_global_eval_caps: List[int] = Field(default_factory=lambda: [50, 200, 1000])
-    steps_optimize_global_max_trials: int = Field(36, ge=1, le=4096)
-    steps_optimize_global_keep_ratio: float = Field(0.5, ge=0.1, le=0.9)
-    steps_optimize_global_rounds: int = Field(2, ge=1, le=20)
-    steps_optimize_global_mutations_per_round: int = Field(24, ge=1, le=10_000)
-    steps_optimize_global_max_steps_mutated: int = Field(2, ge=1, le=10)
-    steps_optimize_global_enable_max_results: bool = False
-    steps_optimize_global_enable_ordering: bool = False
 
     max_workers_per_device: int = Field(1, ge=1, le=8)
     max_workers: Optional[int] = Field(None, ge=1, le=256)

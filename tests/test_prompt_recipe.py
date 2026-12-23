@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from fastapi import HTTPException
 
-from localinferenceapi import _build_prompt_recipe, _load_clip_head_from_classifier, _sample_images_for_category
+from localinferenceapi import _build_prompt_recipe_impl, _load_clip_head_from_classifier, _sample_images_for_category
 
 
 def test_sample_images_for_category_is_deterministic():
@@ -76,7 +76,7 @@ def test_build_prompt_recipe_uses_early_stop_and_counts_fps():
         "recall": 0.66,
         "det_rate": 1.0,
     }
-    recipe, coverage_by_image = _build_prompt_recipe(
+    recipe, coverage_by_image = _build_prompt_recipe_impl(
         [cand_p1, cand_p1_alt, cand_p2],
         all_gt_keys,
         per_image_gt,

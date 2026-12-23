@@ -56,7 +56,6 @@ button.danger{color:var(--danger,var(--warning));border-color:var(--danger,var(-
 :root[data-theme=pipboy] :is(input,select,textarea){caret-color:var(--pip-strong)}
 :root[data-theme=pipboy] #theme{border-color:var(--pip-strong);background:color-mix(in srgb,var(--pip) 18%,transparent);color:var(--pip-strong);box-shadow:inset 0 0 14px color-mix(in srgb,var(--pip) 20%,transparent),0 0 18px color-mix(in srgb,var(--pip) 22%,transparent)}
 /* Workspace layout: dataset name and picker on top, views with counts, dataset actions, then actions for the current view. */
-.visually-hidden{position:absolute!important;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 .hosted-workspace-title{align-items:flex-start}
 .hosted-workspace-title h1{margin-top:.1rem}
 .hosted-title-text{min-width:0}
@@ -81,7 +80,6 @@ button.danger{color:var(--danger,var(--warning));border-color:var(--danger,var(-
 .hosted-class-guidance{border-top:1px solid var(--border);margin-top:12px;padding-top:4px}
 .hosted-glossary{margin:.4rem 0}.hosted-glossary dt{font-weight:650}.hosted-glossary dd{margin:0 0 .5rem;color:var(--muted)}
 .hosted-guidance-context{white-space:pre-wrap;color:var(--text)}
-.hosted-dialog-dataset{display:block;font-size:.8rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);margin-bottom:.2rem}
 #inviteUsername{background:var(--accent-light)}
 @media(max-width:700px){
   main{padding:14px 12px}

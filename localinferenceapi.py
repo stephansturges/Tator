@@ -6412,6 +6412,32 @@ def _run_sam3_text_windowed_inference(
     return detections, fused_masks, warnings
 
 
+def _sam3_keep_best_overlap(
+    output: Any,
+    seed_xyxy: Tuple[float, float, float, float],
+    min_iou: float,
+) -> Optional[Dict[str, Any]]:
+    """Reduce a SAM3 result to the detection that best overlaps the prompt box."""
+    boxes = output.get("boxes") if isinstance(output, Mapping) else None
+    if boxes is None:
+        return None
+    if isinstance(boxes, torch.Tensor):
+        boxes = boxes.detach().float().cpu().numpy()
+    best_idx: Optional[int] = None
+    best_iou = 0.0
+    for idx, box in enumerate(boxes):
+        iou = _sam3_detection_iou_xyxy(seed_xyxy, tuple(float(v) for v in box[:4]))
+        if iou >= min_iou and iou > best_iou:
+            best_idx, best_iou = idx, iou
+    if best_idx is None:
+        return None
+    return {
+        key: output[key][best_idx : best_idx + 1]
+        for key in ("boxes", "scores", "masks", "masks_logits")
+        if output.get(key) is not None
+    }
+
+
 def _run_sam3_visual_inference(
     pil_img: Image.Image,
     bbox_xywh: Tuple[float, float, float, float],
@@ -6425,10 +6451,15 @@ def _run_sam3_visual_inference(
     text_prompt: Optional[str] = None,
     processor_override: Optional[Any] = None,
     state: Optional[Any] = None,
+    seed_min_iou: Optional[float] = None,
 ) -> List[QwenDetection] | Tuple[List[QwenDetection], Optional[List[np.ndarray]]]:
     """
     Run SAM3 with a single positive visual (box) prompt. By default returns detections list;
     callers that need masks should inspect the second element when `return_masks=True`.
+
+    By default the detection that repeats the prompt box is dropped, because callers look for
+    similar objects. With `seed_min_iou` the result is that object only: the one detection that
+    best overlaps the prompt box, or nothing if none overlaps it by at least that IoU.
     """
     if processor_override is not None:
         processor = processor_override
@@ -6465,6 +6496,10 @@ def _run_sam3_visual_inference(
         raise HTTPException(
             status_code=HTTP_500_INTERNAL_SERVER_ERROR, detail=f"sam3_visual_prompt_failed:{exc}"
         ) from exc
+    if seed_min_iou is not None:
+        output = _sam3_keep_best_overlap(output, (x, y, x + w, y + h), float(seed_min_iou))
+        if output is None:
+            return ([], []) if return_masks else []
     masks_arr: Optional[np.ndarray] = None
     mask_logits = None
     if isinstance(output, Mapping):
@@ -6610,7 +6645,7 @@ def _run_sam3_visual_inference(
         aligned_masks = None
     else:
         aligned_masks = collected_masks
-    if detections:
+    if detections and seed_min_iou is None:
         filtered_dets: List[QwenDetection] = []
         filtered_masks: List[np.ndarray] = []
         for det_idx, det in enumerate(detections):
@@ -104200,11 +104235,37 @@ def _suggest_prompts_for_dataset(payload: PromptHelperSuggestRequest) -> Dict[st
     }
 
 
-class _Sam1SegWorker:
+class _SegWorkerBase:
+    """Counts the boxes SAM failed on, so a build can report them."""
+
     def __init__(self, device: torch.device):
         self.device = device
+        self.failed_boxes = 0
+        self.first_error: Optional[str] = None
+        self._failure_lock = threading.Lock()
 
-    def process_image(
+    def _record_failure(self, exc: Exception, boxes: int = 1) -> None:
+        with self._failure_lock:
+            first = self.first_error is None
+            if first:
+                self.first_error = str(exc) or exc.__class__.__name__
+            self.failed_boxes += boxes
+        if first:
+            logger.warning("Segmentation build: SAM failed on a box", exc_info=exc)
+        else:
+            logger.debug("Segmentation build: SAM failed on a box: %s", exc)
+
+
+class _Sam1SegWorker(_SegWorkerBase):
+    # All SAM1 workers share the predictor's "current" slot. Taking turns per image
+    # keeps them from evicting each other's image between two boxes.
+    _image_lock = threading.Lock()
+
+    def process_image(self, **kwargs: Any) -> Dict[str, List[Dict[str, Any]]]:
+        with self._image_lock:
+            return self._process_image(**kwargs)
+
+    def _process_image(
         self,
         *,
         image_id: int,
@@ -104219,6 +104280,8 @@ class _Sam1SegWorker:
     ) -> Dict[str, List[Dict[str, Any]]]:
         np_img = np.asarray(pil_img.convert("RGB"))
         outputs: Dict[str, List[Dict[str, Any]]] = {}
+        # One token per image, so the image is encoded once and not once per box.
+        token = f"seg_builder:{uuid.uuid4().hex}"
         for task in tasks:
             task_id = str(task.get("id") or "")
             bbox = task.get("bbox") or []
@@ -104229,13 +104292,14 @@ class _Sam1SegWorker:
             try:
                 masks, scores, _ = _predict_with_cache(
                     np_img,
-                    token=None,
+                    token=token,
                     variant="sam1",
                     image_name=f"seg_builder_{image_id}",
                     box=box_xyxy,
                     multimask_output=True,
                 )
-            except Exception:
+            except Exception as exc:  # noqa: BLE001
+                self._record_failure(exc)
                 outputs[task_id] = []
                 continue
             dets: List[Dict[str, Any]] = []
@@ -104268,9 +104332,13 @@ class _Sam1SegWorker:
         return
 
 
-class _Sam3SegWorker:
-    def __init__(self, device: torch.device):
-        self.device = device
+class _Sam3SegWorker(_SegWorkerBase):
+    # A detection must overlap the label's box by at least this IoU to count as its mask;
+    # otherwise another object could be saved under this label.
+    MIN_BOX_IOU = 0.3
+    # SAM3 resizes the mask of every candidate above the threshold to full image size.
+    # Without a floor that is all of them, for every box.
+    MIN_SCORE = 0.05
 
     def process_image(
         self,
@@ -104286,23 +104354,37 @@ class _Sam3SegWorker:
         return_masks: bool,
     ) -> Dict[str, List[Dict[str, Any]]]:
         outputs: Dict[str, List[Dict[str, Any]]] = {}
+        if not tasks:
+            return outputs
+        try:
+            _, processor, _ = _ensure_sam3_text_runtime()
+            state = processor.set_image(pil_img)
+        except Exception as exc:  # noqa: BLE001
+            self._record_failure(exc, len(tasks))
+            return {str(task.get("id") or ""): [] for task in tasks}
         for task in tasks:
             task_id = str(task.get("id") or "")
             bbox = task.get("bbox") or []
             if not task_id or not isinstance(bbox, (list, tuple)) or len(bbox) < 4:
                 continue
             try:
+                # Prompts accumulate in the image state; start each box from a clean one.
+                processor.reset_all_prompts(state)
                 dets, masks = _run_sam3_visual_inference(
                     pil_img,
                     (float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])),
-                    threshold=float(min_threshold),
+                    threshold=max(self.MIN_SCORE, float(min_threshold)),
                     mask_threshold=float(mask_threshold),
-                    limit=max(1, int(max_results)),
+                    limit=1,
                     return_masks=True,
                     min_size=float(min_size),
                     simplify_epsilon=float(simplify),
+                    processor_override=processor,
+                    state=state,
+                    seed_min_iou=self.MIN_BOX_IOU,
                 )
-            except Exception:
+            except Exception as exc:  # noqa: BLE001
+                self._record_failure(exc)
                 outputs[task_id] = []
                 continue
             entries: List[Dict[str, Any]] = []
@@ -108903,25 +108985,33 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
             splits = []
             image_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 
-            def _find_image_for_label(
-                labels_dir: Path, images_dir: Path, label_file: Path
-            ) -> Optional[Tuple[Path, Path]]:
-                stem = label_file.stem
-                for ext in image_exts:
-                    candidate = images_dir / f"{stem}{ext}"
-                    if candidate.exists():
-                        try:
-                            rel = candidate.relative_to(images_dir)
-                        except Exception:
-                            rel = Path(candidate.name)
-                        return candidate, rel
-                for candidate in images_dir.rglob(f"{stem}.*"):
+            def _index_images_by_stem(images_dir: Path) -> Dict[str, List[Path]]:
+                index: Dict[str, List[Path]] = {}
+                for candidate in sorted(images_dir.rglob("*")):
                     if candidate.suffix.lower() in image_exts:
-                        try:
-                            rel = candidate.relative_to(images_dir)
-                        except Exception:
-                            rel = Path(candidate.name)
-                        return candidate, rel
+                        index.setdefault(candidate.stem, []).append(
+                            candidate.relative_to(images_dir)
+                        )
+                return index
+
+            def _find_image_for_label(
+                labels_dir: Path,
+                images_dir: Path,
+                label_file: Path,
+                images_by_stem: Dict[str, List[Path]],
+            ) -> Optional[Tuple[Path, Path]]:
+                rel_label = label_file.relative_to(labels_dir)
+                candidates = images_by_stem.get(label_file.stem) or []
+                # Same subfolder first: two folders may hold images with the same name.
+                for rel in candidates:
+                    if rel.parent == rel_label.parent:
+                        return images_dir / rel, rel
+                if len(candidates) == 1:
+                    rel = candidates[0]
+                    if not (labels_dir / rel.with_suffix(".txt")).exists():
+                        return images_dir / rel, rel
+                if candidates:
+                    _seg_job_log(job, f"Skipped {rel_label}: no image in the same subfolder")
                 return None
 
             image_uid = 1
@@ -108931,8 +109021,11 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
                 if not images_dir.exists() or not labels_dir.exists():
                     continue
                 entries = []
+                images_by_stem = _index_images_by_stem(images_dir)
                 for label_file in sorted(labels_dir.rglob("*.txt")):
-                    match = _find_image_for_label(labels_dir, images_dir, label_file)
+                    match = _find_image_for_label(
+                        labels_dir, images_dir, label_file, images_by_stem
+                    )
                     if match is None:
                         continue
                     image_path, rel_path = match
@@ -109019,6 +109112,8 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
                     status_code=HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)
                 ) from exc
             processed = 0
+            total_boxes = 0
+            rectangle_boxes = 0
             simplify_eps = float(request.simplify_epsilon)
             mask_threshold = float(request.mask_threshold)
             min_threshold = float(request.score_threshold)
@@ -109030,7 +109125,7 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
                 _link_or_copy_file(src, dst)
 
             def _process_entry(entry: Dict[str, Any], worker: Any) -> None:
-                nonlocal processed
+                nonlocal processed, total_boxes, rectangle_boxes
                 if job.cancel_event.is_set():
                     return
                 image_path: Path = entry["image_path"]
@@ -109038,6 +109133,8 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
                 split: str = entry["split"]
                 boxes: List[Dict[str, Any]] = entry.get("boxes") or []
                 tasks: List[Dict[str, Any]] = []
+                label_lines: List[str] = []
+                rectangles = 0
                 try:
                     with Image.open(image_path) as im:
                         pil_img = im.convert("RGB")
@@ -109071,7 +109168,6 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
                                 )
                                 or {}
                             )
-                            label_lines = []
                             for task in tasks:
                                 task_id = task["id"]
                                 class_idx = task["class_idx"]
@@ -109095,6 +109191,7 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
                                     polygon = []
                                 if len(polygon) < 3:
                                     polygon = fallback
+                                    rectangles += 1
                                 coords: List[float] = []
                                 for x, y in polygon:
                                     coords.extend(
@@ -109110,7 +109207,7 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
                         dest_labels = (
                             (train_out if split == "train" else val_out)
                             / "labels"
-                            / f"{rel_path.stem}.txt"
+                            / rel_path.with_suffix(".txt")
                         )
                         dest_images = (
                             (train_out if split == "train" else val_out) / "images" / rel_path
@@ -109124,6 +109221,8 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
                         )
                 finally:
                     with progress_lock:
+                        total_boxes += len(tasks)
+                        rectangle_boxes += rectangles
                         processed += 1
                         progress_val = min(1.0, 0.05 + 0.9 * (processed / max(total_images, 1)))
                     _seg_job_update(
@@ -109134,6 +109233,8 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
                     )
 
             # Dispatch over workers
+            failed_boxes = 0
+            first_box_error = None
             try:
                 workers_list = mining_pool.workers if mining_pool is not None else sam1_workers
                 if not workers_list:
@@ -109161,6 +109262,9 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
                         raise RuntimeError(
                             f"segmentation_builder_worker_failed:{len(worker_failures)}:{first}"
                         )
+                for worker in workers_list:
+                    failed_boxes += int(getattr(worker, "failed_boxes", 0) or 0)
+                    first_box_error = first_box_error or getattr(worker, "first_error", None)
             finally:
                 try:
                     if mining_pool is not None:
@@ -109176,6 +109280,20 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
             if job.cancel_event.is_set():
                 _seg_job_update(job, status="cancelled", message="Cancelled", progress=job.progress)
                 return
+            if total_boxes and failed_boxes >= total_boxes:
+                raise RuntimeError(f"segmentation_builder_all_masks_failed:{first_box_error}")
+            maskless_boxes = max(0, rectangle_boxes - failed_boxes)
+            completion_message = "Segmentation build complete."
+            if failed_boxes:
+                completion_message += (
+                    f" SAM failed on {failed_boxes} of {total_boxes} boxes, which kept their"
+                    f" rectangle. First error: {first_box_error}."
+                )
+            if maskless_boxes:
+                completion_message += (
+                    f" No usable mask for {maskless_boxes} of {total_boxes} boxes, which kept"
+                    " their rectangle."
+                )
             _seg_job_log(job, "Converting output to COCO…")
             try:
                 coco_meta = _convert_yolo_dataset_to_coco_impl(output_root)
@@ -109204,7 +109322,7 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
                 job,
                 status="completed",
                 progress=1.0,
-                message="Segmentation build complete.",
+                message=completion_message,
                 result={
                     "planned_metadata": planned_meta,
                     "output_dataset_id": (
@@ -109216,6 +109334,9 @@ def _start_segmentation_build_job(request: SegmentationBuildRequest) -> Segmenta
                     "classes": classes,
                     "train_count": len(next((e for s, e in splits if s == "train"), [])),
                     "val_count": len(next((e for s, e in splits if s == "val"), [])),
+                    "box_count": total_boxes,
+                    "failed_box_count": failed_boxes,
+                    "maskless_box_count": maskless_boxes,
                 },
             )
         except HTTPException as exc:

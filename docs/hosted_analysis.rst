@@ -59,7 +59,8 @@ and attach a whole-image SALAD descriptor in **Analysis presets**. To compare
 the objects in those images as well, the dataset also needs a detector (see
 `Comparing detected objects as well`_). For pruning,
 start a configured pruning task here, then open its completed review page.
-Changing that hosted review's producer recipe requires a new analysis.
+Changing that hosted review's producer recipe requires a new analysis; the page
+links back here with **Start a new pruning analysis**.
 
 See `Hosted workflow <hosted_workflow.rst>`_ for dataset approval and review,
 `SALAD profiles <hosted_salad_profiles.rst>`_ for descriptor management, and

@@ -453,6 +453,11 @@ class PruningService(PlanningMixin):
     def public_image(image):
         return {k:thaw(image[k]) for k in ["image_id","image_relpath","split","width","height","objects","protection_errors", "image_index", "display_id"] if k in image}
 
+    @staticmethod
+    def matches_name(image, query):
+        # Hosted files are named by image ID; image_name is what people know.
+        return query in image['image_relpath'].casefold() or query in str(image.get('image_name') or '').casefold()
+
     def keep(self,job_id,payload):
         # Legacy selectors rewrote result.json outside the revisioned review
         # ledger. All current UI pins use one receipt/CAS/history transaction.
@@ -516,11 +521,16 @@ class PruningService(PlanningMixin):
         directory, _, source, images, ledger, _, _, _ = context
         latest = self.latest_manual_intent(source, images)
         if not latest: return
+        def newer(previous):
+            return {key: field for key, field in latest.items()
+                    if field.get('intent_at', 0) > previous.get(key, {}).get('intent_at', -1)
+                    or field.get('last_keep_at', 0) > previous.get(key, {}).get('last_keep_at', 0)}
+        # Opening a review must not commit when there is nothing to inherit: a
+        # hosted review of an earlier version is readable but cannot commit.
+        if not newer(self.manual_intent_fields(ledger.read())): return
         with ledger.transaction() as state:
             previous = self.manual_intent_fields(state)
-            changed = {key: field for key, field in latest.items()
-                       if field.get('intent_at', 0) > previous.get(key, {}).get('intent_at', -1)
-                       or field.get('last_keep_at', 0) > previous.get(key, {}).get('last_keep_at', 0)}
+            changed = newer(previous)
             if not changed: return
             missed_keeps = {key for key, field in changed.items()
                             if field.get('last_keep_at', 0) > previous.get(key, {}).get('last_keep_at', 0)}
@@ -662,7 +672,7 @@ class PruningService(PlanningMixin):
             if filter_name not in {'all', 'unreviewed', 'approved', 'exceptions'} or sort_name not in {'stable', 'size', 'score'}:
                 raise HTTPException(400, 'Unknown family filter or order')
             if query:
-                family_rows = [row for row in family_rows if query in row['id'].casefold() or any(query in images[i]['image_relpath'].casefold() or query in images[i]['image_id'] for i in row['member_indices'])]
+                family_rows = [row for row in family_rows if query in row['id'].casefold() or any(self.matches_name(images[i], query) or query in images[i]['image_id'] for i in row['member_indices'])]
             if filter_name == 'exceptions': family_rows = [row for row in family_rows if row['exception_reasons']]
             elif filter_name != 'all': family_rows = [row for row in family_rows if any(p['status'] == filter_name for p in row['proposals'])]
             def key(row):
@@ -1291,6 +1301,7 @@ class PruningService(PlanningMixin):
                               'warnings': [f'{crossing} near-duplicate groups still cross source splits'] if crossing else []}
                 # Disk and stream operations use the existing export machinery.
                 plan, retained_manifest,caption_records = [], [],[]
+                def name_of(image): return image.get("image_name") or Path(image["image_relpath"]).name
                 for i in chosen["retained"]:
                     image = images[i]
                     path = Path(image["image_path"])
@@ -1306,7 +1317,7 @@ class PruningService(PlanningMixin):
                         plan.append({"arcname":f"{split}/text_labels/{base}","data":image["text_label"].encode()})
                     for caption in image.get("caption_records",[]):
                         caption_records.append({**caption,"image_name":filename,"image":filename,"image_key":f"{split}/{filename}","split":split})
-                    retained_manifest.append({"image_id":image["image_id"],"source_split":image["split"],"source_path":image["image_relpath"],
+                    retained_manifest.append({"image_id":image["image_id"],"image_name":name_of(image),"source_split":image["split"],"source_path":image["image_relpath"],
                                               "output_path":f"{split}/images/{filename}","sha256":image["image_sha256"],"duplicate_group":result["groups"][i]})
                 if caption_records:
                     plan.append({"arcname":"text_labels/captions.jsonl","data":("\n".join(json.dumps(c,ensure_ascii=False) for c in caption_records)+"\n").encode()})
@@ -1318,7 +1329,8 @@ class PruningService(PlanningMixin):
                             "coverage":{k:v for k,v in chosen.items() if k not in {"retained","removed"}},"thresholds":result["thresholds"],
                             "similarity_recipe":result["similarity_recipe"],
                             "keep_ids":result["keep_ids"],"retained":retained_manifest,"removed":[images[i]["image_id"] for i in chosen["removed"]],
-                            "protected":[{"image_id":images[int(i)]["image_id"],"reasons":r} for i,r in result["protection_reasons"].items()],
+                            "removed_images":[{"image_id":images[i]["image_id"],"image_name":name_of(images[i]),"source_path":images[i]["image_relpath"]} for i in chosen["removed"]],
+                            "protected":[{"image_id":images[int(i)]["image_id"],"image_name":name_of(images[int(i)]),"reasons":r} for i,r in result["protection_reasons"].items()],
                             "splits":{k:v for k,v in splits.items() if k!="assignments"},"coverage_note":result["coverage_note"]}
                 manifest.update(review_revision=chosen['review_revision'], plan_revision=chosen['plan_revision'], plan_digest=chosen['plan_digest'],
                                 approvals=chosen['approval_evidence'], split_policy=chosen['split_policy'], unreviewed_policy='retained')

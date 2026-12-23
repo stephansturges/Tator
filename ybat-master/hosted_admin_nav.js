@@ -46,6 +46,8 @@
             document.getElementById("createDataset")?.focus(); return;
         }
         if (destination === "models") { document.getElementById("hostedTools")?.click(); return; }
+        // Linked from the hosted pruning page: always the server job, never the workbench tab.
+        if (destination === "pruning_job") { await window.TatorHostedAnalysis.open("pruning"); return; }
         if (workbench() && workbenchTabs[destination]) {
             const query = new URLSearchParams({tab: workbenchTabs[destination]});
             if (datasetId()) query.set("dataset", datasetId());
@@ -158,7 +160,7 @@
     window.addEventListener("tator:hosted-workspace", async () => {
         mount();
         const requested = new URLSearchParams(location.search).get("tool");
-        const known = ["profiles", "models", "caption_export", "jobs", ...operations.map(item => item[0]), ...training.map(item => item[0])];
+        const known = ["profiles", "models", "caption_export", "jobs", "pruning_job", ...operations.map(item => item[0]), ...training.map(item => item[0])];
         if (openedLink || !requested) return;
         // The link is handled once; reloading the page afterwards does not reopen it.
         workspace.dropRouteParams?.("tool");

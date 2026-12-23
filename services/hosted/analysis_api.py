@@ -227,7 +227,7 @@ def _install_pruning(app, admin_dependency, analysis):
         def mutate(self, payload, available_heads=None):
             return profiles.mutate(self.actor, self.dataset_id, payload)
         def create(self, payload):
-            raise DomainError("hosted_native_analysis_required", 409, "Start a new pruning analysis from Dataset analysis. This page reviews its frozen result.")
+            raise DomainError("hosted_native_analysis_required", 409, "This page reviews one finished analysis. Use Start a new pruning analysis to run another.")
         def public_settings_preview(self, value):
             return self.service.public_settings_preview(value)
         def __getattr__(self, method):

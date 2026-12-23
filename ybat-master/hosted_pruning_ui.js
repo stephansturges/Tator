@@ -1,4 +1,4 @@
-/* Authenticated hosting adapter; the established pruning controls stay intact. */
+/* Authenticated hosting adapter for reviewing one finished pruning analysis. */
 (async () => {
     "use strict";
     // Follow the theme chosen in the dataset workspace (same stored keys); Dark when nothing is stored.
@@ -11,6 +11,17 @@
     } catch (_error) { /* storage unavailable: the page's own Dark default applies */ }
     const boot = window.TatorPruningBoot, notice = document.getElementById("hostedPruningNotice");
     let context, instance;
+    // The recipe setup is hidden here (see [data-review-only]); its place offers a new server job.
+    const host = document.getElementById("datasetPruning"), part = name => host.querySelector(`[data-pruning="${name}"]`);
+    const node = (tag, cls, text) => { const item = document.createElement(tag); item.className = cls; item.textContent = text; return item; };
+    const start = node("a", "pruning-download", "Start a new pruning analysis"), used = node("details", "pruning-disclosure", "");
+    start.id = "hostedPruningStart"; start.href = "/?" + new URLSearchParams({ dataset: boot.dataset_id, tool: "pruning_job" });
+    document.getElementById("pruningRulesTitle").textContent = "This analysis";
+    for (const id of ["pruningQuantityTitle", "pruningReviewTitle"]) { const title = document.getElementById(id); title.textContent = title.textContent.replace(/^\d+\. /, ""); }
+    used.append(node("summary", "", "Recipe used by this analysis"), part("components"), part("sizeDiagnostics"));
+    part("run").before(start);
+    part("status").after(node("p", "pruning-help", "This page reviews one finished analysis. Its recipe and matching rules are fixed. A new analysis runs as a server job on the images that are confirmed then."), used);
+    part("status").textContent = "Loading the saved review …";
     const base = `/api/hosted/analysis/jobs/${encodeURIComponent(boot.job_id)}`;
     async function scopedFetch(url, options = {}) {
         const target = new URL(url, location.href);
@@ -42,14 +53,11 @@
             checkpoint: async () => {
                 await verify();
                 const current = await json(base);
-                if (current.stale) throw new Error("Confirmed data changed. Start a new analysis to use its compatible cached features.");
+                if (current.stale) throw new Error("The confirmed images changed after this analysis. Start a new pruning analysis to change or export a plan.");
             },
             getRecipe: () => job.request?.settings?.dqe_recipe || {},
-            profileContext: () => context.annotationSource,
-            openDQE: () => { location.assign("/?analysis=" + encodeURIComponent(boot.job_id)); },
-            openIngestionProfiles: () => { location.assign("/?panel=profiles&analysis=" + encodeURIComponent(boot.job_id)); },
         });
         await instance.activate();
-    } catch (error) { notice.textContent = error.message; notice.dataset.error = "true"; }
+    } catch (error) { notice.textContent = error.message; notice.dataset.error = "true"; part("status").textContent = "The saved review did not load."; }
     window.addEventListener("pagehide", () => instance?.destroy(), { once: true });
 })();

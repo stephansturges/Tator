@@ -904,7 +904,7 @@ class PlanningMixin:
         filter_name = payload.get('filter', 'all')
         values = []
         for original in plan['families'].values():
-            if query and not any(query in context[3][i]['image_relpath'].casefold() for i in original['member_indices']) and query not in original['id']: continue
+            if query and not any(self.matches_name(context[3][i], query) for i in original['member_indices']) and query not in original['id']: continue
             if filter_name in {'approved', 'unreviewed'} and not any(row['status'] == filter_name for row in original['proposals']): continue
             if filter_name == 'exceptions' and not original['exception_reasons']: continue
             values.append(original)
@@ -1170,7 +1170,8 @@ class PlanningMixin:
         if payload.get('expected_review_revision') != capture['review_revision']: raise HTTPException(409, 'Review changed')
         active = self._load_active_plan(context, state)
         population = active['families']
-        selected = [payload['family_id']] if payload.get('family_id') else payload.get('family_ids', sorted(population))
+        selected = [payload['family_id']] if payload.get('family_id') else payload.get('family_ids')
+        if selected is None: selected = sorted(population)
         if not isinstance(selected, list) or len(set(selected)) != len(selected) or set(selected) - set(population):
             raise HTTPException(400, 'The captured family population is invalid')
         count = payload.get('keep_count', 1)

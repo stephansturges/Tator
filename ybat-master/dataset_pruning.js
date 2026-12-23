@@ -58,14 +58,14 @@
                 if (profile.review_protocol) card.append(h("p", "pruning-help", profile.review_protocol.reported_scores_visible_before_all_judgments === true ? "Scores were visible before at least one submitted judgment. This review is not score-blinded." : profile.review_protocol.reported_scores_visible_before_all_judgments === false ? "The browser records judgments made before scores were revealed; this is a submitted review, not an independent blindness audit." : "Score exposure was not recorded; this is submitted review, with no independent blindness audit."));
                 card.append(h("strong", "", gates ? `Saved cutoffs · object ${pct(gates.object_threshold)}, scene ${pct(gates.scene_threshold)}, index ${pct(gates.index_threshold)}` : "Review saved; more evidence needed"), h("p", "pruning-help", profile.reason || profile.qualification));
                 if (profile.variant) card.append(h("p", "pruning-help", `C-RADIO correction ${pct(profile.variant.alpha)} · share ${pct(profile.variant.cradio_weight)}`));
-                if (profile.available && profile.draft_config) {
+                if (profile.available && profile.draft_config && !io.reviewOnly) {
                     const apply = btn("Use this recipe and its cutoffs in setup", () => {
                         if (blocked() || !io.contextIsCurrent(io.state.context)) return;
                         io.applyConfig({ ...profile.draft_config, calibration_profile: profile.reference, threshold_qualification: "diagnostic_calibrated" });
                         io.notify("Recipe and its saved cutoffs copied to setup. Analyze the draft to recompute families; removal approvals are separate.");
                         saved();
                     }); apply.dataset.labApply = ""; card.append(apply);
-                } else if (gates) card.append(h("p", "pruning-help", "This profile is unavailable for the current source or saved feature recipe."));
+                } else if (gates && !(io.reviewOnly && profile.available)) card.append(h("p", "pruning-help", "This profile is unavailable for the current source or saved feature recipe."));
                 profiles.append(card);
             }
         }
@@ -165,7 +165,7 @@
                 const profile = data.profile;
                 meta.profiles = [...meta.profiles.filter(p => p.profile_id !== profile.profile_id), { ...profile, available: profile.status === "diagnostic_calibrated", variant: data.variant }];
                 comparison = null; renderProfiles(); renderOutcome(); renderList();
-                status.textContent = profile.status === "diagnostic_calibrated" ? "Saved diagnostic cutoffs for this exact recipe. Use the profile button to copy the complete recipe into setup, or fit another variant before comparing." : profile.reason;
+                status.textContent = profile.status === "diagnostic_calibrated" ? `Saved diagnostic cutoffs for this exact recipe. ${io.reviewOnly ? "Fit" : "Use the profile button to copy the complete recipe into setup, or fit"} another variant before comparing.` : profile.reason;
                 saved();
             } catch (error) { if (current(ticket, scope) && error.name !== "AbortError") status.textContent = error.message; }
             finally { if (ticket === sequence) { busy = false; io.state.busy = false; io.controls(); sync(); io.onSettled?.(); } }
@@ -219,8 +219,10 @@
         if (host.pruningInstance) return host.pruningInstance;
         const names = ["source", "run", "reconnect", "cancel", "status", "work", "chart", "slider", "count", "percent", "summary", "coverage", "cache", "review", "page", "keep", "export", "exportStatus", "download", "split", "splitPolicy", "exportPreview", "mode", "sceneComponents", "sceneCard", "objectCard", "objectRecipe", "objectAdjustment", "objectAdvanced", "openDQE", "inheritance", "components", "sizeDiagnostics", "recipeSummary", "changeImpact", "draftBadge", "activeRecipe", "objectWeight", "weightLabel", "objectThreshold", "sceneThreshold", "indexThreshold", "sceneRequirement", "negativeThreshold", "rarityScale", "neighborK", "scopeHelp", "rulePreset", "scaleProtection", "bulkCount", "bulkScope", "bulkPreview", "bulkUndo", "search", "filter", "sort", "sentinel", "loadMore"];
         names.push("policyStrict", "policyBudget", "policyHelp", "planBadge", "planObjectWeight", "planWeightLabel", "groupControl", "weightControl", "lossGroupRange", "lossGroupCap", "lossPercentRange", "lossPercentCap", "planStatus", "planProgress", "applyPlan", "discardPlan", "recalculatePlan", "lossSummary", "classWarning", "impactView", "familyView", "impactHelp", "familyToolbar", "impact");
+        // A hosted page reviews one finished analysis and hides the recipe setup.
+        const reviewOnly = !!host.closest("[data-review-only]");
         const el = Object.fromEntries(names.map(k => [k, host.querySelector(`[data-pruning="${k}"]`)]));
-        const state = { context: null, jobId: "", result: null, capabilities: null, profiles: null, plan: null, review: null, removed: 0, next: null, offset: 0, serial: 0, operation: 0, controller: null, busy: false, exporting: false, reviewPending: false, checkpointing: false, externalRefreshing: false, recoveryRequired: false, pending: null, exportId: "", exportBinding: null, preview: null, timer: null, familyTimer: null, initialized: false, families: new Map(), familyNodes: new Map(), familyDrafts: new Map(), noteDrafts: new Map(), listSignature: "", sceneRows: [], objectRows: [], preparation: {}, generation: "", lastBatch: "", dialog: null, dialogContext: null, calibrationProfile: null, calibrationDraft: "", savedLab: null };
+        const state = { context: null, jobId: "", result: null, capabilities: null, profiles: null, plan: null, review: null, removed: 0, next: null, offset: 0, serial: 0, operation: 0, controller: null, busy: false, exporting: false, reviewPending: false, checkpointing: false, externalRefreshing: false, recoveryRequired: false, pending: null, exportId: "", exportBinding: null, preview: null, timer: null, familyTimer: null, initialized: false, families: new Map(), familyNodes: new Map(), familyDrafts: new Map(), noteDrafts: new Map(), listSignature: "", sceneRows: [], objectRows: [], preparation: {}, generation: "", lastBatch: "", dialog: null, dialogContext: null, calibrationProfile: null, calibrationDraft: "", savedLab: null, names: new Map() };
         state.planning = { active: null, draft: null, preview: null, dirty: false, pending: false, sequence: 0, timer: null, error: "", view: "impact", rows: [], next: null, listSequence: 0, loading: false };
         let recipeLab = null;
         const current = c => state.context === c && signature(cleanContext(adapters.context())) === signature(c);
@@ -441,6 +443,8 @@
             const response = await (adapters.fetch || fetch)(`${context.apiRoot}/dataset_pruning${path}`, { ...options, signal, headers: { ...(options.headers || {}), ...(context.backendId ? { "X-Tator-Backend-Id": context.backendId } : {}) } });
             const body = await response.json().catch(() => ({}));
             if (!current(context)) throw new DOMException("The dataset or backend changed.", "AbortError");
+            // A hosted server names its files by image ID and sends the original names beside them.
+            for (const [id, name] of Object.entries(body.image_names || {})) state.names.set(id, name);
             if (!response.ok) { const error = new Error(typeof body.detail === "string" ? body.detail : body.detail?.message || body.message || `Pruning request failed (${response.status}).`); error.status = response.status; error.detail = body.detail; throw error; }
             return body;
         }
@@ -739,7 +743,7 @@
             const activeConfig = r.resolved_config || r.config || r.recipe.config || {};
             const activeDemoBound = (r.recipe.qualification || r.qualification || "").startsWith("exact raw demo feature binding");
             const activeBudgeted = state.planning.active?.policy === "budgeted_coverage";
-            el.activeRecipe.textContent = activeBudgeted ? `Saved features · source revision ${r.source_revision ?? state.context.revision}. Removal needs a direct retained scene match ≥ ${pct(activeConfig.scene_threshold ?? .92)} (${pct(activeConfig.negative_scene_threshold ?? .94)} between explicit negatives). Objects can match different retained images; uncovered appearances must fit both loss ceilings.` : `Active analysis ${state.jobId} · source revision ${r.source_revision ?? state.context.revision} · ${activeConfig.evidence_mode || "compound"} · ${activeConfig.object_recipe || r.recipe.object?.name || "resolved object recipe"} · ${activeConfig.object_adjustment || "recorded adjustment policy"} · thresholds ${activeDemoBound ? "raw-demo starting settings" : "unqualified for this feature space"}. Setup changes above do not change these results until analyzed.`;
+            el.activeRecipe.textContent = activeBudgeted ? `Saved features · source revision ${r.source_revision ?? state.context.revision}. Removal needs a direct retained scene match ≥ ${pct(activeConfig.scene_threshold ?? .92)} (${pct(activeConfig.negative_scene_threshold ?? .94)} between explicit negatives). Objects can match different retained images; uncovered appearances must fit both loss ceilings.` : `Active analysis ${state.jobId} · source revision ${r.source_revision ?? state.context.revision} · ${activeConfig.evidence_mode || "compound"} · ${activeConfig.object_recipe || r.recipe.object?.name || "resolved object recipe"} · ${activeConfig.object_adjustment || "recorded adjustment policy"} · thresholds ${activeDemoBound ? "raw-demo starting settings" : "unqualified for this feature space"}.${reviewOnly ? "" : " Setup changes above do not change these results until analyzed."}`;
             const requiredScene = (activeConfig.evidence_mode || "compound") !== "objects_only" && (activeConfig.scene_requirement || "required") === "required";
             if (!activeBudgeted) el.activeRecipe.append(document.createTextNode(` ${requiredScene ? `Whole-image scene similarity must reach ${pct(activeConfig.scene_threshold ?? .92)} even when objects are very close; retrieval skips pairs below ${pct(r.similarity_recipe?.pair_scene_prefilter ?? Math.min(.65, activeConfig.scene_threshold ?? .92, activeConfig.negative_scene_threshold ?? .94))}. Choose optional scene coverage to explore matching objects against different backgrounds.` : "Whole-image scene similarity is not a removal gate; object coverage remains independently checked."}`));
             if (r.retrieval?.length) el.cache.append(document.createTextNode(` ${activeBudgeted ? "Original analysis discovery: " : ""}${r.retrieval.map(v => `${v.route || v.component || "Object route"}: ${v.version || v.method || "recorded retrieval"}, ${number(v.query_count ?? v.rows)} queries, ${number(v.zero_cross_image_queries ?? 0)} with no cross-image candidates`).join(". ")}. ${activeBudgeted ? "Coverage planning resolves direct matches from the frozen cached features separately." : "Retrieval recall is separate from the final redundancy score."}`));
@@ -755,7 +759,10 @@
             const values = Object.values(snapshot?.batches || {}).filter(v => !v.undone && ["bulk_commit", "apply_plan", "pin", "confirm_plan"].includes(v.action)).sort((a, b) => (a.at || 0) - (b.at || 0));
             return values.at(-1)?.batch_id || "";
         }
+        const fileName = image => state.names.get(idOf(image)) || image.image_relpath || idOf(image);
+        const baseName = value => String(value).split("/").pop();
         function imageLabel(id) {
+            if (state.names.has(id)) { const name = baseName(state.names.get(id)); return name.length > 32 ? `${name.slice(0, 14)}…${name.slice(-16)}` : name; }
             for (const family of state.families.values()) { const image = (family.members || []).find(v => idOf(v) === id); if (image) { if (image.display_id !== undefined) return `#${image.display_id}`; if (image.image_index !== undefined) return `#${image.image_index + 1}`; const name = String(image.image_relpath || id).split("/").pop(); return name.length > 24 ? `${name.slice(0, 20)}…` : name; } }
             return String(id).slice(0, 12);
         }
@@ -832,7 +839,7 @@
         const ids = value => new Set(Array.isArray(value) ? value.map(v => typeof v === "string" ? v : v.image_id) : Object.entries(value || {}).filter(([, field]) => field === true || field?.value === true).map(([id]) => id));
         function thumbnail(image, context, caption, compact = false) {
             const figure = h("figure"), frame = h("div", "pruning-image"), img = h("img");
-            img.alt = `${caption}: ${image.image_relpath || idOf(image)}`; img.loading = "lazy"; img.decoding = "async";
+            img.alt = `${caption}: ${fileName(image)}`; img.loading = "lazy"; img.decoding = "async";
             img.src = `${context.apiRoot}/dataset_pruning/jobs/${encodeURIComponent(state.jobId)}/images/${encodeURIComponent(idOf(image))}`;
             frame.style.aspectRatio = `${image.width || 1} / ${image.height || 1}`;
             const svg = document.createElementNS(NS, "svg"); svg.setAttribute("viewBox", "0 0 1000 1000"); svg.setAttribute("preserveAspectRatio", "none"); svg.setAttribute("aria-hidden", "true");
@@ -842,9 +849,9 @@
                 for (const [k, v] of Object.entries({ x: (x - w / 2) * 1000, y: (y - height / 2) * 1000, width: w * 1000, height: height * 1000, fill: "none", stroke: "#65d8ff", "stroke-width": compact ? 5 : 3 })) rect.setAttribute(k, v);
                 const title = document.createElementNS(NS, "title"); title.textContent = `${className(object.class_id)} · label row ${object.label_row ?? object.row ?? "recorded"}`; rect.append(title); svg.append(rect);
             }
-            const label = image.display_id !== undefined ? `#${image.display_id}` : image.image_index !== undefined ? `#${image.image_index + 1}` : imageLabel(idOf(image));
+            const label = state.names.has(idOf(image)) ? baseName(fileName(image)) : image.display_id !== undefined ? `#${image.display_id}` : image.image_index !== undefined ? `#${image.image_index + 1}` : imageLabel(idOf(image));
             const detail = h("figcaption", "", `${caption} · ${label} · ${(image.objects || []).length} objects`);
-            detail.title = `${image.image_relpath || idOf(image)} · ${idOf(image)}`;
+            detail.title = `${fileName(image)} · ${idOf(image)}`;
             frame.append(img, svg); figure.append(frame, detail); return figure;
         }
         function renderImpactCards(context) {
@@ -854,7 +861,7 @@
                 if (!candidate || !idOf(candidate)) continue;
                 const id = idOf(candidate), witnessId = witness ? idOf(witness) : row.witness_id;
                 const card = h("article", "pruning-impact-card"); card.dataset.candidateId = id;
-                const label = candidate.display_id !== undefined ? `#${candidate.display_id}` : candidate.image_index !== undefined ? `#${candidate.image_index + 1}` : String(candidate.image_relpath || id).split("/").pop();
+                const label = state.names.has(id) ? baseName(fileName(candidate)) : candidate.display_id !== undefined ? `#${candidate.display_id}` : candidate.image_index !== undefined ? `#${candidate.image_index + 1}` : baseName(fileName(candidate));
                 const restorationMeasured = finiteNumber(row.restored_appearance_groups) || finiteNumber(row.restored_objects);
                 const heading = h("div", "pruning-section-heading"); heading.append(h("h4", "", label), h("span", "pruning-badge", restorationMeasured && finiteNumber(row.restoration_rank) ? `Restoration rank ${number(row.restoration_rank)}` : "Strict duplicate review")); card.append(heading);
                 const frames = h("div", "pruning-impact-frames");
@@ -931,7 +938,7 @@
             const draw = (tag, attrs, text) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); if (text !== undefined) n.textContent = text; svg.append(n); return n; };
             const markerId = `pruningArrow${family.id}`, defs = document.createElementNS(NS, "defs"), marker = document.createElementNS(NS, "marker"), arrow = document.createElementNS(NS, "path"); for (const [k, v] of Object.entries({ id: markerId, viewBox: "0 0 10 10", refX: 8, refY: 5, markerWidth: 5, markerHeight: 5, orient: "auto-start-reverse" })) marker.setAttribute(k, v); arrow.setAttribute("d", "M 0 0 L 10 5 L 0 10 z"); arrow.setAttribute("fill", "#779baa"); marker.append(arrow); defs.append(marker); svg.append(defs);
             for (const e of family.graph?.edges || []) { const left = map.get(e.candidate_id), right = map.get(e.witness_id); if (!left || !right) continue; const distance = Math.max(.001, Math.hypot(right[0] - left[0], right[1] - left[1])), dx = (right[0] - left[0]) / distance, dy = (right[1] - left[1]) / distance; const line = draw("line", { x1: left[0] + dx * 8, y1: left[1] + dy * 8, x2: right[0] - dx * 10, y2: right[1] - dy * 10, "marker-end": `url(#${markerId})`, stroke: keepers.has(e.witness_id) ? "#77b89f" : "#d2dce5", "stroke-width": keepers.has(e.witness_id) ? 2 : 1 }); const title = document.createElementNS(NS, "title"); title.textContent = `${imageLabel(e.candidate_id)} → ${imageLabel(e.witness_id)} · ${pct(e.combined)} · weakest object ${pct(e.minimum_object_appearance)}`; line.append(title); }
-            for (const image of members) { const id = idOf(image), point = map.get(id); const n = draw("circle", { cx: point[0], cy: point[1], r: keepers.has(id) ? 8 : 5, fill: keepers.has(id) ? "#28835c" : "#8094ab", stroke: pins.has(id) || hard.has(id) ? "#c58c21" : "#fff", "stroke-width": pins.has(id) || hard.has(id) ? 3 : 1, tabindex: 0 }); n.setAttribute("role", "button"); n.setAttribute("aria-label", `Inspect ${image.image_relpath || id}`); const open = () => memberDetails(family, image); n.addEventListener("click", open); n.addEventListener("keydown", event => { if (["Enter", " "].includes(event.key)) { event.preventDefault(); open(); } }); }
+            for (const image of members) { const id = idOf(image), point = map.get(id); const n = draw("circle", { cx: point[0], cy: point[1], r: keepers.has(id) ? 8 : 5, fill: keepers.has(id) ? "#28835c" : "#8094ab", stroke: pins.has(id) || hard.has(id) ? "#c58c21" : "#fff", "stroke-width": pins.has(id) || hard.has(id) ? 3 : 1, tabindex: 0 }); n.setAttribute("role", "button"); n.setAttribute("aria-label", `Inspect ${fileName(image)}`); const open = () => memberDetails(family, image); n.addEventListener("click", open); n.addEventListener("keydown", event => { if (["Enter", " "].includes(event.key)) { event.preventDefault(); open(); } }); }
             draw("text", { x: 170, y: 220, "text-anchor": "middle", class: "pruning-chart-label" }, positioned ? "Feature layout · direct coverage edges" : "Coverage graph · layout is not feature distance"); return svg;
         }
         function familyCurve(family) {
@@ -1194,7 +1201,7 @@
             if (state.review?.pins?.[idOf(image)]?.note) n.append(h("p", "pruning-help", `Independent Keep note: ${state.review.pins[idOf(image)].note}`));
             appendHistory(n, idOf(image));
             n.append(h("p", "pruning-help", "Original dimensions and object occupancy remain useful protection evidence even when size is corrected out of similarity. Detail/focus is a proxy, not a pose or training-value judgment."));
-            const other = select((family.members || []).filter(v => idOf(v) !== idOf(image)).map(v => [idOf(v), v.image_relpath || idOf(v)]));
+            const other = select((family.members || []).filter(v => idOf(v) !== idOf(image)).map(v => [idOf(v), fileName(v)]));
             n.append(field("Compare this candidate with", other), button("Compare exact bboxes", () => comparison(idOf(image), other.value)));
         }
         function appendHistory(container, imageId) {
@@ -1517,7 +1524,7 @@
             finally { if (current(context)) { state.externalRefreshing = false; state.reviewPending = false; controls(); if (state.externalRefreshNeeded) refreshExternal(context); } }
         }
         root.addEventListener("storage", onStorage);
-        recipeLab = root.TatorPruningRecipeLab?.create({ host, state, contextIsCurrent: current, request, mutation, applyConfig, config, remember, controls, thumbnail, assetURL, className, notify: message, onSettled: () => { if (state.externalRefreshNeeded) refreshExternal(state.context); } });
+        recipeLab = root.TatorPruningRecipeLab?.create({ host, state, reviewOnly, contextIsCurrent: current, request, mutation, applyConfig, config, remember, controls, thumbnail, assetURL, className, notify: message, onSettled: () => { if (state.externalRefreshNeeded) refreshExternal(state.context); } });
         const instance = { activate: () => restore(), refresh: () => restore(true), openProfiles, destroy: () => { cancelSettingsPreview(); for (const value of state.familyDrafts.values()) clearTimeout(value.timer); clearInterval(watcher); clearTimeout(state.timer); clearTimeout(state.familyTimer); observer?.disconnect(); state.controller?.abort(); document.removeEventListener("click", externalClick); root.removeEventListener("pagehide", onHide); root.removeEventListener("storage", onStorage); state.dialog?.remove(); delete host.pruningInstance; } };
         host.pruningInstance = instance; el.sceneComponents.append(h("p", "pruning-help", "Connect a backend to load available whole-image backbones and compatible SALAD profiles.")); el.objectAdvanced.append(h("p", "pruning-help", "Component controls appear after the backend recipe capabilities are loaded.")); renderSource(); controls(); return instance;
     }

@@ -920,11 +920,8 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
                 raise DomainError("analysis_consumer_mismatch", 409)
         except DomainError as error:
             return page_refusal(request, error)
-        bootstrap = json.dumps({"job_id": job, "user_id": identity.user_id,
+        bootstrap = json.dumps({"job_id": job, "dataset_id": status["dataset_id"], "user_id": identity.user_id,
             "csrf": auth.session_csrf(request.cookies[COOKIE]), "instance_id": auth.instance_id}).replace("<", "\\u003c")
-        source = (WEB_ROOT / "tator.html").read_text()
-        start = source.index('<main id="datasetPruning"')
-        panel = source[start:source.index("</main>", start) + len("</main>")]
         # Return to the same dataset and the analysis result this page was
         # opened from, not to whichever dataset the workspace shows first.
         back = {"dataset": status["dataset_id"], "analysis": job}
@@ -948,7 +945,8 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
             '<script src="/dataset_pruning.js" defer></script><script src="/hosted_pruning_ui.js" defer></script>'
             f'</head><body><header class="hosted-header"><a class="hosted-brand" href="{escape("/?" + urlencode(back))}">← Dataset workspace</a>'
             f'<span>{escape(version)}</span></header><p id="hostedPruningNotice" role="status"></p>'
-            '<div id="tabDatasetPruning" class="active">' + panel + '</div></body></html>')
+            # A hosted page reviews one finished analysis: its setup stays hidden.
+            '<div id="tabDatasetPruning" class="active" data-review-only><script src="/dataset_pruning_markup.js"></script></div></body></html>')
 
     @app.get("/annotate", response_class=HTMLResponse)
     def annotate(request: Request, image: str = "", tranche: str | None = None,
@@ -993,8 +991,8 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
         # Hosted annotation exposes only the labeling pane. Workspace graphs
         # load Plotly separately; keep the legacy page's graph dependency intact.
         html = re.sub(r'<script src="plotly-[^"\n]+"></script>', '', html, count=1)
-        # The legacy pruning panel is hidden here; /pruning loads its own copy.
-        html = re.sub(r'<script src="dataset_pruning\.js[^"\n]*"></script>', '', html, count=1)
+        # The pruning tab is hidden here; /pruning loads its panel and script itself.
+        html = re.sub(r'<script src="dataset_pruning(_markup)?\.js[^"\n]*"></script>', '', html, count=2)
         html = html.replace('<script src="canvas.min.js', '<script>window.TatorHostedBoot=' + bootstrap + ';</script>\n<script src="/hosted_media_prefetch.js"></script>\n<script src="/hosted_queue.js"></script>\n<script src="/hosted_health.js"></script>\n<script src="/hosted_earnings.js"></script>\n<script src="/hosted_canvas.js"></script>\n<script src="/hosted_tools_ui.js"></script>\n<script src="canvas.min.js', 1)
         # Hide the unmanaged legacy tabs before first paint, then render the
         # role-aware navigation to hosted, snapshot-bound destinations.

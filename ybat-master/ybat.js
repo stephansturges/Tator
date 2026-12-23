@@ -29320,7 +29320,10 @@ async function cancelRfDetrTrainingJobRequest() {
         return false;
     }
 
-    function countAnnotationImageForDiversity(api, imageKey, classNames) {
+    // Counts of label files not opened yet, by their lines array; a save replaces the array.
+    const annotationDiversityLineCounts = new WeakMap();
+
+    function countAnnotationImageForDiversity(api, imageKey, classNames, classSignature) {
         if (!api || !imageKey) {
             return {};
         }
@@ -29329,12 +29332,19 @@ async function cancelRfDetrTrainingJobRequest() {
         if (shouldUseAnnotationDiversityBuckets(api, imageKey, bucketCounts, rawLines)) {
             return bucketCounts;
         }
-        return api.countBoxesByClassFromYoloLines(rawLines, classNames);
+        const cached = annotationDiversityLineCounts.get(rawLines);
+        if (cached && cached.classSignature === classSignature) {
+            return cached.counts;
+        }
+        const counts = api.countBoxesByClassFromYoloLines(rawLines, classNames);
+        annotationDiversityLineCounts.set(rawLines, { classSignature, counts });
+        return counts;
     }
 
     function buildAnnotationDiversityCounts(api, classNames) {
         const currentName = currentImage?.name || "";
-        const currentCounts = countAnnotationImageForDiversity(api, currentName, classNames);
+        const classSignature = classNames.join("\u001f");
+        const currentCounts = countAnnotationImageForDiversity(api, currentName, classNames, classSignature);
         const datasetCounts = {};
         const imageKeys = new Set(Object.keys(images || {}));
         if (annotationSourceState.rawLabelLinesByKey instanceof Map) {
@@ -29350,7 +29360,7 @@ async function cancelRfDetrTrainingJobRequest() {
         imageKeys.forEach((imageKey) => {
             const counts = imageKey === currentName
                 ? currentCounts
-                : countAnnotationImageForDiversity(api, imageKey, classNames);
+                : countAnnotationImageForDiversity(api, imageKey, classNames, classSignature);
             api.mergeCounts(datasetCounts, counts);
         });
         return { currentCounts, datasetCounts };

@@ -13,6 +13,14 @@ from tools import run_openai_caption_batch_smoke as batch_smoke
 from models.schemas import QwenCaptionDatasetJobRequest
 
 
+@pytest.fixture(autouse=True)
+def _own_batch_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Fake threads left in the shared registry break later storage checks in this process.
+    import localinferenceapi as api
+
+    monkeypatch.setattr(api, "OPENAI_CAPTION_BATCH_THREADS", {})
+
+
 def test_batch_line_uses_responses_vision_file_and_glossary_terms(tmp_path: Path) -> None:
     dataset = tmp_path / "dataset"
     images = dataset / "images"

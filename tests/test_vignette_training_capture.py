@@ -1813,7 +1813,6 @@ def test_startup_cleanup_preserves_vignette_training_action_store(
     )
     before = _event_file_bytes(capture_store)
     state_before = dict(api.CLASS_ANALYSIS_STARTUP_CLEANUP_STATE)
-    monkeypatch.setattr(api, "_class_analysis_delete_quarantined", lambda _paths: None)
     monkeypatch.setattr(
         api,
         "_class_analysis_enforce_cache_budget",

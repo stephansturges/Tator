@@ -12605,42 +12605,6 @@ def test_class_analysis_json_write_streams_without_monolithic_dumps(
     }
 
 
-def test_class_analysis_binary_copy_is_atomic_over_symlink_leaves(
-    tmp_path, monkeypatch
-):
-    source_root = tmp_path / "source"
-    dest_root = tmp_path / "dest"
-    source_root.mkdir()
-    dest_root.mkdir()
-    src = source_root / "source.bin"
-    src.write_bytes(b"new payload")
-    outside_tmp = tmp_path / "outside_tmp.bin"
-    outside_final = tmp_path / "outside_final.bin"
-    outside_tmp.write_bytes(b"external tmp")
-    outside_final.write_bytes(b"external final")
-    dest = dest_root / "copy.bin"
-    tmp_leaf = dest_root / "copy.bin.fixed.tmp"
-    try:
-        dest.symlink_to(outside_final)
-        tmp_leaf.symlink_to(outside_tmp)
-    except OSError as exc:
-        pytest.skip(f"symlink unsupported: {exc}")
-    monkeypatch.setattr(api.uuid, "uuid4", lambda: types.SimpleNamespace(hex="fixed"))
-
-    assert api._class_analysis_copy_file_within_roots(
-        src,
-        dest,
-        source_root=source_root,
-        dest_root=dest_root,
-    )
-
-    assert outside_tmp.read_bytes() == b"external tmp"
-    assert outside_final.read_bytes() == b"external final"
-    assert not dest.is_symlink()
-    assert dest.read_bytes() == b"new payload"
-    assert not tmp_leaf.exists()
-
-
 def test_class_analysis_npz_write_is_atomic_over_symlink_leaves(
     tmp_path, monkeypatch
 ):
@@ -15040,17 +15004,17 @@ def test_class_analysis_thumbnail_lazily_indexes_metadata_without_loading_result
     job_dir = api._class_analysis_job_dir("job_lazy_thumb", create=True)
     workspace_dir = job_dir / "active_workspace"
     workspace_dir.mkdir()
-    api._class_analysis_write_jsonl(
-        job_dir / api.CLASS_ANALYSIS_METADATA_FILENAME,
-        job_dir,
-        [
+    (job_dir / api.CLASS_ANALYSIS_METADATA_FILENAME).write_text(
+        json.dumps(
             {
                 "point_id": "point_lazy",
                 "image_relpath": "source.jpg",
                 "split": "train",
                 "bbox_xyxy": [10, 10, 70, 60],
             }
-        ],
+        )
+        + "\n",
+        encoding="utf-8",
     )
     assert not (job_dir / api.CLASS_ANALYSIS_THUMBNAIL_INDEX_FILENAME).exists()
     job = api.ClassAnalysisJob(
@@ -15127,17 +15091,17 @@ def test_class_analysis_wide_thumbnail_is_read_only_context_with_bbox(
     job_dir = api._class_analysis_job_dir("job_wide_thumb", create=True)
     workspace_dir = job_dir / "active_workspace"
     workspace_dir.mkdir()
-    api._class_analysis_write_jsonl(
-        job_dir / api.CLASS_ANALYSIS_METADATA_FILENAME,
-        job_dir,
-        [
+    (job_dir / api.CLASS_ANALYSIS_METADATA_FILENAME).write_text(
+        json.dumps(
             {
                 "point_id": "point_wide",
                 "image_relpath": "source_wide.jpg",
                 "split": "train",
                 "bbox_xyxy": [550, 350, 650, 450],
             }
-        ],
+        )
+        + "\n",
+        encoding="utf-8",
     )
     job = api.ClassAnalysisJob(
         job_id="job_wide_thumb",
@@ -15195,17 +15159,17 @@ def test_class_analysis_thumbnail_stale_index_is_rebuilt_only_once(
     class_root = tmp_path / "class_analysis"
     monkeypatch.setattr(api, "CLASS_ANALYSIS_ROOT", class_root)
     job_dir = api._class_analysis_job_dir("job_stale_thumb_index", create=True)
-    api._class_analysis_write_jsonl(
-        job_dir / api.CLASS_ANALYSIS_METADATA_FILENAME,
-        job_dir,
-        [
+    (job_dir / api.CLASS_ANALYSIS_METADATA_FILENAME).write_text(
+        json.dumps(
             {
                 "point_id": "point_stale",
                 "image_relpath": "source.jpg",
                 "split": "train",
                 "bbox_xyxy": [1, 2, 3, 4],
             }
-        ],
+        )
+        + "\n",
+        encoding="utf-8",
     )
     api._class_analysis_write_json(
         job_dir / api.CLASS_ANALYSIS_THUMBNAIL_INDEX_FILENAME,
@@ -15366,30 +15330,6 @@ def test_class_analysis_thumbnail_coalesces_same_point_generation(
     finally:
         with api.CLASS_ANALYSIS_JOBS_LOCK:
             api.CLASS_ANALYSIS_JOBS.clear()
-
-
-def test_class_analysis_copy_file_hardlinks_when_possible(tmp_path):
-    source_root = tmp_path / "source"
-    dest_root = tmp_path / "dest"
-    source_root.mkdir()
-    dest_root.mkdir()
-    source = source_root / "thumb.jpg"
-    dest = dest_root / "thumb.jpg"
-    source.write_bytes(b"cached thumbnail")
-
-    try:
-        assert api._class_analysis_copy_file_within_roots(
-            source,
-            dest,
-            source_root=source_root,
-            dest_root=dest_root,
-        )
-    except OSError as exc:
-        pytest.skip(f"hardlinks unsupported: {exc}")
-
-    assert dest.read_bytes() == b"cached thumbnail"
-    if hasattr(source.stat(), "st_ino"):
-        assert source.stat().st_ino == dest.stat().st_ino
 
 
 def test_class_analysis_encode_crops_reports_batch_progress(monkeypatch):
@@ -15895,7 +15835,7 @@ def test_class_analysis_canonical_preprocess_and_embedding_cache(monkeypatch, tm
 
     monkeypatch.setattr(api, "_encode_pil_batch_for_head", fake_encode)
     crop = Image.new("RGB", (20, 10), (120, 80, 40))
-    canonical = api._class_analysis_preprocess_crop(crop, mode="canonical", canonical_size=96)
+    canonical = api._embedding_preprocess_crop(crop, mode="canonical", canonical_size=96)
     assert canonical.size == (96, 96)
 
     records = [
@@ -16075,7 +16015,6 @@ def test_class_analysis_corrupt_cache_rematerializes_real_crop(monkeypatch, tmp_
     Image.new("RGB", (8, 8), (1, 2, 3)).save(cached_thumb)
 
     monkeypatch.setattr(api, "_class_analysis_embedding_cache_path", lambda _cache_key: corrupt_embedding)
-    monkeypatch.setattr(api, "_class_analysis_thumbnail_cache_path", lambda _crop_cache_key: cached_thumb)
     monkeypatch.setattr(api, "CLASS_ANALYSIS_ROOT", class_root)
 
     job = api.ClassAnalysisJob(job_id="ca_corrupt_cache")
@@ -16223,8 +16162,6 @@ def test_class_analysis_thumbnail_cache_replaces_symlink_without_target_write(
         pytest.skip(f"symlink unsupported: {exc}")
     monkeypatch.setattr(api, "CLASS_ANALYSIS_CACHE_ROOT", cache_root)
     monkeypatch.setattr(api, "CLASS_ANALYSIS_ROOT", class_root)
-    monkeypatch.setattr(api, "_class_analysis_thumbnail_cache_path", lambda _crop_cache_key: cached_thumb)
-    monkeypatch.setattr(api, "_class_analysis_cached_embedding_valid", lambda *_args, **_kwargs: True)
 
     job = api.ClassAnalysisJob(job_id="ca_thumb_cache_symlink")
     records, crops, summary = api._class_analysis_collect_records(
@@ -16300,8 +16237,6 @@ def test_class_analysis_thumbnail_cache_ignores_symlinked_cache_root(
     Image.new("RGB", (8, 8), (1, 2, 3)).save(outside_cache / "cached_thumb.jpg")
     monkeypatch.setattr(api, "CLASS_ANALYSIS_CACHE_ROOT", cache_link)
     monkeypatch.setattr(api, "CLASS_ANALYSIS_ROOT", class_root)
-    monkeypatch.setattr(api, "_class_analysis_thumbnail_cache_path", lambda _crop_cache_key: cached_thumb)
-    monkeypatch.setattr(api, "_class_analysis_cached_embedding_valid", lambda *_args, **_kwargs: True)
 
     job = api.ClassAnalysisJob(job_id="ca_thumb_cache_root_symlink")
     records, crops, summary = api._class_analysis_collect_records(
@@ -16365,7 +16300,6 @@ def test_class_analysis_cache_validation_uses_cradio_recipe(monkeypatch, tmp_pat
     Image.new("RGB", (8, 8), (1, 2, 3)).save(cached_thumb)
     captured_heads = []
 
-    monkeypatch.setattr(api, "_class_analysis_thumbnail_cache_path", lambda _crop_cache_key: cached_thumb)
     monkeypatch.setattr(api, "CLASS_ANALYSIS_ROOT", class_root)
 
     def fake_load_image_pack(_image_pack_key, head, _object_keys):

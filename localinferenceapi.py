@@ -33476,28 +33476,6 @@ def _openai_caption_batch_identity_from_rows(rows: Sequence[Mapping[str, Any]]) 
     }
 
 
-def _openai_caption_batch_current_identity_for_cases(
-    cases: Sequence[Mapping[str, Any]],
-    current_rows: Mapping[str, Mapping[str, Any]],
-) -> Dict[str, Any]:
-    rows: List[Dict[str, Any]] = []
-    for case in cases:
-        if not isinstance(case, Mapping):
-            continue
-        image_key = str(case.get("image_key") or "").strip()
-        current = current_rows.get(image_key) if image_key else None
-        if not isinstance(current, Mapping):
-            continue
-        rows.append(
-            {
-                "image_key": image_key,
-                "image_sha256": current.get("image_sha256"),
-                "label_sha256": current.get("label_sha256"),
-            }
-        )
-    return _openai_caption_batch_identity_from_rows(rows)
-
-
 def _openai_caption_batch_build_target_snapshot(
     *,
     dataset_id: str,
@@ -40213,11 +40191,6 @@ def _qwen_caption_dataset_artifact_runner_lock(artifact_key: str) -> Dict[str, A
     return result
 
 
-def _qwen_caption_dataset_artifact_has_live_runner_lock(artifact_key: str) -> bool:
-    lock = _qwen_caption_dataset_artifact_runner_lock(artifact_key)
-    return bool(lock.get("pid_alive"))
-
-
 def _qwen_caption_dataset_job_sort_value(payload: Mapping[str, Any]) -> float:
     for key in ("updated_at", "created_at"):
         if payload.get(key) is None:
@@ -40951,14 +40924,6 @@ def startup_qwen_caption_set_and_forget_jobs() -> None:
 app.router.on_startup.append(startup_qwen_caption_set_and_forget_jobs)
 
 
-def _get_qwen_caption_dataset_job(job_id: str) -> QwenCaptionDatasetJob:
-    with QWEN_CAPTION_DATASET_JOBS_LOCK:
-        job = QWEN_CAPTION_DATASET_JOBS.get(job_id)
-    if not job:
-        raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail="qwen_caption_dataset_job_not_found")
-    return job
-
-
 def register_dataset_path(
     path: str,
     dataset_id: Optional[str],
@@ -41218,19 +41183,6 @@ def _transient_session_state_write_locked(
                 tmp_path.unlink(missing_ok=True)
         except OSError:
             pass
-
-
-def _transient_session_state_delete_locked(session_id: str) -> None:
-    path = _transient_session_state_path(session_id, create_root=True)
-    try:
-        if path.is_symlink() or path.is_file():
-            path.unlink(missing_ok=True)
-            _fsync_directory(path.parent)
-    except OSError as exc:
-        raise HTTPException(
-            status_code=HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="transient_session_state_delete_failed",
-        ) from exc
 
 
 def _purge_expired_transient_sessions(
@@ -43584,55 +43536,6 @@ def _class_analysis_cache_storage_root(*, create: bool = False) -> Optional[Path
         return None
 
 
-def _class_analysis_archive_job_audits(job_dir: Path, audit_root: Path) -> None:
-    qwen_dir = job_dir / "qwen_reviews"
-    if not qwen_dir.is_dir() or qwen_dir.is_symlink():
-        return
-    audit_root.mkdir(parents=True, exist_ok=True)
-    destination = audit_root / job_dir.name
-    if destination.exists():
-        destination = audit_root / f"{job_dir.name}_{uuid.uuid4().hex[:8]}"
-    os.replace(qwen_dir, destination)
-
-
-def _class_analysis_delete_quarantined(paths: Sequence[Path]) -> None:
-    """Delete validated quarantine roots outside the API process.
-
-    Recursive deletion can spend minutes walking hundreds of thousands of
-    small cache files. Running it in a child interpreter keeps that filesystem
-    work from monopolizing this process's GIL and starving HTTP requests.
-    """
-
-    serialized_paths = json.dumps([str(Path(path)) for path in paths])
-    cleanup_script = (
-        "import json, os, shutil, sys\n"
-        "from pathlib import Path\n"
-        "try:\n"
-        "    os.nice(10)\n"
-        "except (AttributeError, OSError):\n"
-        "    pass\n"
-        "for raw_path in json.loads(sys.argv[1]):\n"
-        "    path = Path(raw_path)\n"
-        "    if path.is_dir() and not path.is_symlink():\n"
-        "        shutil.rmtree(path, ignore_errors=False)\n"
-        "    else:\n"
-        "        path.unlink(missing_ok=True)\n"
-    )
-    completed = subprocess.run(
-        [sys.executable, "-c", cleanup_script, serialized_paths],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-        check=False,
-    )
-    if completed.returncode != 0:
-        detail = str(completed.stderr or "").strip()
-        raise RuntimeError(
-            f"class_analysis_quarantine_delete_failed:{detail[-1000:] or completed.returncode}"
-        )
-
-
 _CLASS_ANALYSIS_LIBRARY_JANITOR_LOCK = threading.Lock()
 _CLASS_ANALYSIS_LIBRARY_THUMBNAIL_JANITOR_LOCK = threading.Lock()
 
@@ -45379,13 +45282,6 @@ def _class_analysis_embedding_cache_path(cache_key: str) -> Path:
     if not safe_key:
         safe_key = hashlib.sha256(str(cache_key or "empty").encode("utf-8")).hexdigest()
     return CLASS_ANALYSIS_CACHE_ROOT / "embeddings" / safe_key[:2] / f"{safe_key}.npy"
-
-
-def _class_analysis_thumbnail_cache_path(crop_cache_key: str) -> Path:
-    safe_key = re.sub(r"[^a-fA-F0-9]", "", str(crop_cache_key or ""))[:64]
-    if not safe_key:
-        safe_key = hashlib.sha256(str(crop_cache_key or "empty").encode("utf-8")).hexdigest()
-    return CLASS_ANALYSIS_CACHE_ROOT / "thumbnails" / safe_key[:2] / f"{safe_key}.jpg"
 
 
 def _class_analysis_prepare_write_path(path: Path, root: Path) -> Optional[Path]:
@@ -58102,23 +57998,6 @@ def _class_analysis_validated_projection_artifact(
     }
 
 
-def _class_analysis_write_jsonl(
-    path: Path,
-    root: Path,
-    rows: Iterable[Mapping[str, Any]],
-) -> Path:
-    def writer(handle: Any) -> None:
-        for row in rows:
-            line = json.dumps(
-                _class_analysis_json_safe(dict(row)),
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
-            handle.write((line + "\n").encode("utf-8"))
-
-    return _class_analysis_write_binary(path, root, writer)
-
-
 def _class_analysis_thumbnail_index_payload(
     metadata_path: Path,
     offsets: Mapping[str, int],
@@ -59353,52 +59232,6 @@ def _class_analysis_write_jpeg(
     )
 
 
-def _class_analysis_copy_file_within_roots(
-    src: Path,
-    dest: Path,
-    *,
-    source_root: Path,
-    dest_root: Path,
-) -> bool:
-    src_path = _safe_existing_regular_file_within_root_impl(src, source_root)
-    if src_path is None:
-        return False
-    try:
-        dest_path = _class_analysis_prepare_write_path(dest, dest_root)
-        if dest_path is not None:
-            try:
-                src_resolved = src_path.resolve(strict=True)
-                if dest_path.exists() and dest_path.resolve(strict=True) == src_resolved:
-                    return True
-                tmp_leaf = dest_path.with_suffix(f"{dest_path.suffix}.{uuid.uuid4().hex}.tmp")
-                if tmp_leaf.is_symlink() or tmp_leaf.exists():
-                    if tmp_leaf.is_dir() and not tmp_leaf.is_symlink():
-                        return False
-                    tmp_leaf.unlink(missing_ok=True)
-                if dest_path.exists() or dest_path.is_symlink():
-                    dest_path.unlink(missing_ok=True)
-                os.link(src_resolved, dest_path)
-                return True
-            except OSError:
-                pass
-    except Exception:
-        pass
-
-    def copy_source(handle: Any) -> None:
-        with src_path.open("rb") as source_handle:
-            shutil.copyfileobj(source_handle, handle)
-
-    try:
-        _class_analysis_write_binary(
-            dest,
-            dest_root,
-            copy_source,
-        )
-    except Exception:
-        return False
-    return True
-
-
 def _class_analysis_embedding_cache_key(crop_cache_key: str, head: Dict[str, Any]) -> str:
     return _class_analysis_cache_digest(
         {
@@ -59470,15 +59303,6 @@ def _class_analysis_load_cached_embedding(cache_path: Path) -> Optional[np.ndarr
         )
         return None
     return arr.astype(np.float32, copy=False)
-
-
-def _class_analysis_cached_embedding_valid(crop_cache_key: str, head: Dict[str, Any]) -> bool:
-    crop_key = str(crop_cache_key or "").strip()
-    if not crop_key:
-        return False
-    cache_key = _class_analysis_embedding_cache_key(crop_key, head)
-    cache_path = _class_analysis_embedding_cache_path(cache_key)
-    return _class_analysis_load_cached_embedding(cache_path) is not None
 
 
 def _class_analysis_normalize_preprocess_mode(value: Any) -> str:
@@ -59592,15 +59416,6 @@ def _class_analysis_parse_projection_endpoint_mode(value: Any) -> Optional[str]:
         "within_filter_pca": "within_filter_pca",
     }
     return aliases.get(raw)
-
-
-def _class_analysis_preprocess_crop(
-    crop: Image.Image,
-    *,
-    mode: str,
-    canonical_size: int,
-) -> Image.Image:
-    return _embedding_preprocess_crop(crop, mode=mode, canonical_size=canonical_size)
 
 
 def _class_analysis_stratified_indices(

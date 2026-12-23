@@ -42164,6 +42164,8 @@ def stop_transient_annotation_session(session_id: str, payload: Dict[str, Any]):
     session, released, _committed = _mutate_transient_session(
         session_id,
         _release_lock,
+        # Releasing the lease changes no label either (see start above).
+        increment_revision=False,
     )
     return {
         "status": "ok",

@@ -79746,6 +79746,26 @@ def _class_analysis_load_points_store(
     return points
 
 
+def _class_analysis_attach_result_points(
+    payload: Dict[str, Any],
+    result_path: Path,
+    *,
+    materialize_points: bool,
+    validate_points_store: bool,
+) -> Dict[str, Any]:
+    points_storage = payload.get("points_storage")
+    if isinstance(points_storage, Mapping):
+        if materialize_points:
+            payload["points"] = _class_analysis_load_points_store(
+                result_path,
+                points_storage,
+            )
+            payload.pop("points_storage", None)
+        elif validate_points_store:
+            _class_analysis_validated_points_store(result_path, points_storage)
+    return payload
+
+
 def _class_analysis_load_job_result_payload(
     job: ClassAnalysisJob,
     result_path: Path,
@@ -79763,8 +79783,15 @@ def _class_analysis_load_job_result_payload(
     expected_file = str(binding.get("result_file") or "").strip()
     if not expected_file:
         # Explicit compatibility path for pre-terminal-state jobs and focused
-        # fixtures. Modern completed/cancelled jobs always retain this binding.
-        return _load_json_metadata(result_path) or {}
+        # fixtures. A session restored from session.sqlite3 also lands here: its
+        # binding has no result identity, but its points stay hash-verified.
+        payload = _load_json_metadata(result_path) or {}
+        return _class_analysis_attach_result_points(
+            payload,
+            result_path,
+            materialize_points=materialize_points,
+            validate_points_store=validate_points_store,
+        )
     expected_sha256 = str(binding.get("result_sha256") or "").strip().lower()
     expected_bytes_raw = binding.get("result_bytes")
     if (
@@ -79806,17 +79833,12 @@ def _class_analysis_load_job_result_payload(
             status_code=HTTP_409_CONFLICT,
             detail="class_analysis_result_artifact_changed",
         )
-    points_storage = payload.get("points_storage")
-    if isinstance(points_storage, Mapping):
-        if materialize_points:
-            payload["points"] = _class_analysis_load_points_store(
-                result_path,
-                points_storage,
-            )
-            payload.pop("points_storage", None)
-        elif validate_points_store:
-            _class_analysis_validated_points_store(result_path, points_storage)
-    return payload
+    return _class_analysis_attach_result_points(
+        payload,
+        result_path,
+        materialize_points=materialize_points,
+        validate_points_store=validate_points_store,
+    )
 
 
 def get_class_analysis_result(job_id: str) -> Dict[str, Any]:

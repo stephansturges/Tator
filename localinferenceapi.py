@@ -5031,14 +5031,12 @@ class PredictorManager:
         self.capacity_lock = threading.RLock()
         self.capacity: int = min(DEFAULT_PREDICTOR_SLOTS, len(self.slot_order))
         self.enabled_slots: set[str] = set(self.slot_order[: self.capacity])
+        # Lock order: capacity_lock, then a slot's lock, then index_lock. Code that
+        # holds a slot's lock must never take capacity_lock.
+        self.index_lock = threading.Lock()
         self.token_index: Dict[Tuple[str, str], PredictorSlot] = {}
         self.image_index: Dict[Tuple[str, str], PredictorSlot] = {}
-        self.queue: "queue.Queue[Tuple[str, Dict[str, Any]]]" = queue.Queue()
         self.stop_event = threading.Event()
-        self.worker = threading.Thread(
-            target=self._worker, name="predictor-preload-worker", daemon=True
-        )
-        self.worker.start()
 
     def _slot_key(self, token: Optional[str], variant: Optional[str]) -> Optional[Tuple[str, str]]:
         if not token or not variant:
@@ -5097,8 +5095,9 @@ class PredictorManager:
             for slot_name in disabled:
                 slot = self.slots.get(slot_name)
                 if slot:
-                    self._clear_slot_refs(slot)
-                    slot.unload()
+                    with slot.lock:
+                        self._clear_slot_refs(slot)
+                        slot.unload()
 
     def active_slot_count(self) -> int:
         return len(self.enabled_slots)
@@ -5116,18 +5115,20 @@ class PredictorManager:
         )
 
     def _clear_slot_refs(self, slot: PredictorSlot) -> None:
-        remove_keys = [key for key, value in self.token_index.items() if value is slot]
-        for key in remove_keys:
-            self.token_index.pop(key, None)
-        remove_image_keys = [key for key, value in self.image_index.items() if value is slot]
-        for key in remove_image_keys:
-            self.image_index.pop(key, None)
+        with self.index_lock:
+            remove_keys = [key for key, value in self.token_index.items() if value is slot]
+            for key in remove_keys:
+                self.token_index.pop(key, None)
+            remove_image_keys = [key for key, value in self.image_index.items() if value is slot]
+            for key in remove_image_keys:
+                self.image_index.pop(key, None)
 
     def unload_all(self) -> None:
         with self.capacity_lock:
-            for slot in self.slots.values():
-                self._clear_slot_refs(slot)
-                slot.unload()
+            for slot in list(self.slots.values()):
+                with slot.lock:
+                    self._clear_slot_refs(slot)
+                    slot.unload()
 
     def set_slot(
         self,
@@ -5138,26 +5139,50 @@ class PredictorManager:
         image_name: Optional[str],
     ) -> None:
         slot_name = self.resolve_slot(slot_name, allow_disabled_fallback=False)
-        slot = self.slots[slot_name]
+        self._load_slot(self.slots[slot_name], np_img, token, variant, image_name)
+
+    def _load_slot(
+        self,
+        slot: PredictorSlot,
+        np_img: np.ndarray,
+        token: Optional[str],
+        variant: Optional[str],
+        image_name: Optional[str],
+    ) -> None:
+        """Make ``slot`` hold this image, keeping its state and the indexes in step.
+
+        Everything happens under one hold of the slot's lock, so no other thread
+        can swap the image between the check, the encode and the index update.
+        """
+
         normalized_variant = (variant or "sam1").lower()
-        if token and slot.token == token and slot.variant == normalized_variant:
-            # A repeated preload for the already-active image is a cache hit,
-            # not a reason to rerun the image encoder. Keep image aliases and
-            # indexes coherent without touching mutable predictor features.
-            if image_name and slot.image_name != image_name:
-                self._clear_slot_refs(slot)
-                slot.image_name = image_name
-                self.token_index[(token, normalized_variant)] = slot
-                self.image_index[(normalized_variant, image_name)] = slot
-            return
-        self._clear_slot_refs(slot)
-        slot.set_image(np_img, token, variant, image_name)
-        key = self._slot_key(token, variant)
-        if key:
-            self.token_index[key] = slot
-        image_key = self._image_key(image_name, variant)
-        if image_key:
-            self.image_index[image_key] = slot
+        with slot.lock:
+            if token and slot.token == token and slot.variant == normalized_variant:
+                # A repeated preload for the already-active image is a cache hit,
+                # not a reason to rerun the image encoder. Keep image aliases and
+                # indexes coherent without touching mutable predictor features.
+                if image_name and slot.image_name != image_name:
+                    self._clear_slot_refs(slot)
+                    slot.image_name = image_name
+                    with self.index_lock:
+                        self.token_index[(token, normalized_variant)] = slot
+                        self.image_index[(normalized_variant, image_name)] = slot
+                return
+            self._clear_slot_refs(slot)
+            try:
+                slot.set_image(np_img, token, variant, image_name)
+            except Exception:
+                # The backend may already have dropped the previous image, so the
+                # slot must not keep claiming to hold it.
+                slot.clear()
+                raise
+            key = self._slot_key(token, variant)
+            image_key = self._image_key(image_name, variant)
+            with self.index_lock:
+                if key:
+                    self.token_index[key] = slot
+                if image_key:
+                    self.image_index[image_key] = slot
 
     def ensure_current(
         self,
@@ -5167,7 +5192,7 @@ class PredictorManager:
         image_name: Optional[str],
     ) -> PredictorSlot:
         slot = self.token_index.get(self._slot_key(token, variant)) if token and variant else None
-        if slot and slot.name == "current":
+        if slot and slot.name == "current" and slot.token == token:
             return slot
         self.set_slot("current", np_img, token, variant, image_name)
         return self.slots["current"]
@@ -5225,9 +5250,16 @@ class PredictorManager:
         **predict_kwargs,
     ):
         slot = self.get_slot_for_token(token, variant)
-        if slot is None:
-            slot = self.ensure_current(np_img, token, variant, image_name)
-        return slot.predict(**predict_kwargs)
+        if slot is not None:
+            with slot.lock:
+                # Another thread may have loaded a different image since the lookup.
+                if slot.token == token and slot.variant == (variant or "sam1").lower():
+                    return slot.predict(**predict_kwargs)
+        # Hold on to the slot object: promote_slot can move "current" to another one.
+        slot = self.slots["current"]
+        with slot.lock:
+            self._load_slot(slot, np_img, token, variant, image_name)
+            return slot.predict(**predict_kwargs)
 
     def set_slot_with_wait(
         self,
@@ -5254,10 +5286,6 @@ class PredictorManager:
 
     def stop(self) -> None:
         self.stop_event.set()
-        self.worker.join(timeout=1.0)
-
-    def schedule_slot(self, slot_name: str, payload: Dict[str, Any]) -> None:
-        self.queue.put((slot_name, payload))
 
     def status(self) -> List[Dict[str, Any]]:
         info = []
@@ -5290,45 +5318,6 @@ class PredictorManager:
         if slot is None:
             return {}
         return {**slot.runtime_info(), "load_ms": slot.last_load_ms}
-
-    def _materialize(self, payload: Dict[str, Any]) -> Tuple[np.ndarray, str, str, Optional[str]]:
-        variant = _default_variant(payload.get("sam_variant"))
-        image_name = payload.get("image_name")
-        token = payload.get("image_token")
-        if token:
-            cached = _fetch_preloaded_image(token, variant)
-            if cached is not None:
-                return cached, token, variant, image_name
-        base64_data = payload.get("image_base64")
-        if not base64_data:
-            raise HTTPException(
-                status_code=HTTP_428_PRECONDITION_REQUIRED, detail="image_payload_missing"
-            )
-        _, np_img = _decode_image_base64_impl(
-            base64_data,
-            max_bytes=BASE64_IMAGE_MAX_BYTES,
-            max_dim=BASE64_IMAGE_MAX_DIM,
-            allow_downscale=True,
-        )
-        token = hashlib.md5(np_img.tobytes()).hexdigest()
-        _store_preloaded_image(token, np_img, variant)
-        return np_img, token, variant, image_name
-
-    def _worker(self) -> None:
-        while not self.stop_event.is_set():
-            try:
-                slot_name, payload = self.queue.get(timeout=0.5)
-            except queue.Empty:
-                continue
-            try:
-                np_img, token, variant, image_name = self._materialize(payload)
-                try:
-                    self.set_slot_with_wait(slot_name, np_img, token, variant, image_name)
-                except ValueError:
-                    # Slot was disabled while this job was in flight; skip.
-                    continue
-            except Exception as exc:  # noqa: BLE001
-                print(f"predictor preload failed: {exc}")
 
 
 predictor_manager = PredictorManager()

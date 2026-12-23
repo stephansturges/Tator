@@ -57,12 +57,13 @@ def _compute_dir_signature(root: Path, *, allowed_exts: Optional[set[str]] = Non
     if not root_resolved.exists():
         return ""
     for path in sorted(root_resolved.rglob("*")):
+        if allowed_exts is not None and path.suffix.lower() not in allowed_exts:
+            continue
         if not path.is_file():
             continue
-        resolved = path.resolve()
+        # rglob does not enter linked directories, so only a link can leave the root.
+        resolved = path.resolve() if path.is_symlink() else path
         if not _path_is_within_root_impl(resolved, root_resolved):
-            continue
-        if allowed_exts is not None and path.suffix.lower() not in allowed_exts:
             continue
         try:
             stat = resolved.stat()

@@ -11306,6 +11306,21 @@ def _agent_tool_look_and_inspect(
         }
 
 
+def _agent_load_registry_glossary(dataset_id: str, dataset_root: Path) -> str:
+    """Glossary saved in the registry's dataset metadata, which may be its only copy."""
+    roots = [dataset_root]
+    try:
+        roots.insert(0, _dataset_registry_child_dir(dataset_id))
+    except HTTPException:
+        pass
+    for root in roots:
+        for _path, meta in _load_dataset_meta_candidates(root):
+            glossary = _normalize_labelmap_glossary(meta.get("labelmap_glossary"))
+            if glossary:
+                return glossary
+    return ""
+
+
 def _agent_load_labelmap_meta(dataset_id: Optional[str]) -> Tuple[List[str], str]:
     return _load_labelmap_meta(
         dataset_id,
@@ -11335,6 +11350,7 @@ def _agent_load_labelmap_meta(dataset_id: Optional[str]) -> Tuple[List[str], str
         normalize_glossary=_normalize_labelmap_glossary,
         default_glossary_fn=_default_agent_glossary_for_labelmap,
         collect_labels=_collect_labels_from_qwen_jsonl_impl,
+        load_registry_glossary=_agent_load_registry_glossary,
     )
 
 

@@ -724,6 +724,7 @@ def _agent_load_labelmap_meta(
     normalize_glossary,
     default_glossary_fn,
     collect_labels,
+    load_registry_glossary=None,
 ) -> Tuple[list[str], str]:
     labelmap: list[str] = []
     glossary = ""
@@ -738,10 +739,17 @@ def _agent_load_labelmap_meta(
                 load_qwen_meta=load_qwen_meta,
                 collect_labels=collect_labels,
             )
-        meta = load_sam3_meta(dataset_root) or load_qwen_meta(dataset_root) or {}
-        glossary = normalize_glossary(
-            meta.get("labelmap_glossary") or meta.get("glossary") or meta.get("labelmap_ontology")
-        )
+        for load_meta in (load_sam3_meta, load_qwen_meta):
+            meta = load_meta(dataset_root) or {}
+            glossary = normalize_glossary(
+                meta.get("labelmap_glossary")
+                or meta.get("glossary")
+                or meta.get("labelmap_ontology")
+            )
+            if glossary:
+                break
+        if not glossary and load_registry_glossary is not None:
+            glossary = normalize_glossary(load_registry_glossary(dataset_id, dataset_root))
         if not glossary and labelmap:
             glossary = default_glossary_fn(labelmap)
         return labelmap, glossary
@@ -1157,6 +1165,22 @@ def _resolve_rfdetr_training_dataset_impl(
     }
 
 
+def _tree_has_symlink(root: Path) -> bool:
+    if root.is_symlink():
+        return True
+    try:
+        with os.scandir(root) as entries:
+            children = list(entries)
+    except OSError:
+        return False
+    for entry in children:
+        if entry.is_symlink():
+            return True
+        if entry.is_dir() and _tree_has_symlink(Path(entry.path)):
+            return True
+    return False
+
+
 def _convert_yolo_dataset_to_coco_impl(dataset_root: Path) -> Dict[str, Any]:
     dataset_root = dataset_root.resolve()
     train_images = dataset_root / "train" / "images"
@@ -1183,7 +1207,9 @@ def _convert_yolo_dataset_to_coco_impl(dataset_root: Path) -> Dict[str, Any]:
     categories = [
         {"id": cid, "name": name, "supercategory": "object"} for name, cid in label_to_id.items()
     ]
-    signature = _compute_dir_signature(dataset_root)
+    image_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+    # Sources only: the COCO and metadata files written below live in the same tree.
+    signature = _compute_dir_signature(dataset_root, allowed_exts=image_exts | {".txt"})
     existing_meta = _load_sam3_dataset_metadata_impl(dataset_root)
     dataset_type = (existing_meta or {}).get("type", "bbox")
     dataset_label = (existing_meta or {}).get("label", dataset_root.name)
@@ -1191,8 +1217,13 @@ def _convert_yolo_dataset_to_coco_impl(dataset_root: Path) -> Dict[str, Any]:
     if (
         existing_meta
         and existing_meta.get("signature") == signature
+        # A copied or moved dataset still names the files of the original.
         and existing_meta.get("coco_train_json")
+        == str(dataset_root / "train" / "_annotations.coco.json")
         and existing_meta.get("coco_val_json")
+        == str(dataset_root / "val" / "_annotations.coco.json")
+        # The signature does not follow links out of the dataset.
+        and not _tree_has_symlink(dataset_root)
     ):
         coco_train_path = Path(existing_meta["coco_train_json"])
         coco_val_path = Path(existing_meta["coco_val_json"])
@@ -1213,7 +1244,6 @@ def _convert_yolo_dataset_to_coco_impl(dataset_root: Path) -> Dict[str, Any]:
     dataset_type = "bbox"
     image_id_counter = 1
     annotation_id = 1
-    image_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 
     def _convert_split(split_images: Path, split_labels: Path, split_name: str) -> str:
         nonlocal image_id_counter, annotation_id, dataset_type
@@ -1426,6 +1456,12 @@ def _convert_yolo_dataset_to_coco_impl(dataset_root: Path) -> Dict[str, Any]:
     coco_train = _convert_split(train_images, train_labels, "train")
     coco_val = _convert_split(val_images, val_labels, "val")
     sam3_meta = {
+        # Keep what the conversion does not know: glossary, context, counts.
+        "context": "",
+        "image_count": None,
+        "train_count": None,
+        "val_count": None,
+        **(existing_meta or {}),
         "id": dataset_root.name,
         "label": dataset_label,
         "source": dataset_source,
@@ -1433,10 +1469,6 @@ def _convert_yolo_dataset_to_coco_impl(dataset_root: Path) -> Dict[str, Any]:
         "dataset_root": str(dataset_root),
         "signature": signature,
         "classes": labelmap,
-        "context": "",
-        "image_count": None,
-        "train_count": None,
-        "val_count": None,
         "coco_train_json": coco_train,
         "coco_val_json": coco_val,
         "converted_at": time.time(),
@@ -1482,12 +1514,11 @@ def _convert_qwen_dataset_to_coco_impl(dataset_root: Path) -> Dict[str, Any]:
         _ensure_coco_info_fields_impl(Path(existing_meta["coco_val_json"]), dataset_id, categories)
         return existing_meta
 
+    image_id_counter = 1
     annotation_id = 1
-    images_lookup: Dict[str, int] = {}
-    image_sizes: Dict[str, Tuple[int, int]] = {}
 
     def _convert_split(split: str) -> str:
-        nonlocal annotation_id
+        nonlocal image_id_counter, annotation_id
         jsonl_path = dataset_root / split / "annotations.jsonl"
         if not jsonl_path.exists():
             raise HTTPException(
@@ -1495,6 +1526,8 @@ def _convert_qwen_dataset_to_coco_impl(dataset_root: Path) -> Dict[str, Any]:
             )
         images: List[Dict[str, Any]] = []
         annotations: List[Dict[str, Any]] = []
+        images_lookup: Dict[str, int] = {}
+        image_sizes: Dict[str, Tuple[int, int]] = {}
         try:
             with jsonl_path.open("r", encoding="utf-8") as handle:
                 for line in handle:
@@ -1521,7 +1554,8 @@ def _convert_qwen_dataset_to_coco_impl(dataset_root: Path) -> Dict[str, Any]:
                         except Exception as exc:  # noqa: BLE001
                             logger.warning("Failed to read image %s: %s", image_path, exc)
                             continue
-                        images_lookup[image_rel] = len(images_lookup) + 1
+                        images_lookup[image_rel] = image_id_counter
+                        image_id_counter += 1
                         image_sizes[image_rel] = (width, height)
                         images.append(
                             {
@@ -1608,6 +1642,22 @@ def _convert_qwen_dataset_to_coco_impl(dataset_root: Path) -> Dict[str, Any]:
     coco_train = _convert_split("train")
     coco_val = _convert_split("val")
     sam3_meta = {
+        # metadata.json leads; keep what only the SAM3 metadata has.
+        "context": "",
+        "image_count": None,
+        "train_count": None,
+        "val_count": None,
+        **(existing_meta or {}),
+        **{
+            key: metadata[key]
+            for key in ("context", "image_count", "train_count", "val_count")
+            if metadata.get(key) is not None
+        },
+        **(
+            {"labelmap_glossary": metadata["labelmap_glossary"]}
+            if metadata.get("labelmap_glossary")
+            else {}
+        ),
         "id": metadata.get("id") or dataset_root.name,
         "label": metadata.get("label") or metadata.get("id") or dataset_root.name,
         "source": "qwen",
@@ -1615,10 +1665,6 @@ def _convert_qwen_dataset_to_coco_impl(dataset_root: Path) -> Dict[str, Any]:
         "dataset_root": str(dataset_root),
         "signature": signature,
         "classes": labelmap,
-        "context": metadata.get("context", ""),
-        "image_count": metadata.get("image_count"),
-        "train_count": metadata.get("train_count"),
-        "val_count": metadata.get("val_count"),
         "coco_train_json": coco_train,
         "coco_val_json": coco_val,
         "converted_at": time.time(),
@@ -1813,27 +1859,6 @@ def _convert_coco_dataset_to_yolo_impl(
     meta["yolo_converted_at"] = time.time()
     if persist_meta_fn is not None:
         persist_meta_fn(dataset_root, meta)
-    return meta
-
-
-def _resolve_sam3_dataset_meta_impl(dataset_id: str) -> Dict[str, Any]:
-    dataset_root = _resolve_sam3_or_qwen_dataset_impl(
-        dataset_id,
-        list_all_datasets_fn=_list_all_datasets_impl,
-        resolve_dataset_legacy_fn=_resolve_dataset_legacy_impl,
-    )
-    annotations_path = dataset_root / "train" / "annotations.jsonl"
-    train_images = dataset_root / "train" / "images"
-    train_labels = dataset_root / "train" / "labels"
-    if annotations_path.exists():
-        meta = _convert_qwen_dataset_to_coco_impl(dataset_root)
-    elif train_images.exists() and train_labels.exists():
-        meta = _convert_yolo_dataset_to_coco_impl(dataset_root)
-    else:
-        raise HTTPException(
-            status_code=HTTP_400_BAD_REQUEST, detail="sam3_dataset_type_unsupported"
-        )
-    meta["dataset_root"] = str(dataset_root)
     return meta
 
 

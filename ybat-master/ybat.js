@@ -85271,6 +85271,9 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         if (!multiPointMode || !currentImage || currentClass === null) {
             return;
         }
+        if (mouse.clientX !== null) {
+            refreshPointerPosition();
+        }
         const clampedX = Math.max(0, Math.min(currentImage.width, mouse.realX));
         const clampedY = Math.max(0, Math.min(currentImage.height, mouse.realY));
         multiPointPoints.push({ x: clampedX, y: clampedY, label });
@@ -86625,6 +86628,10 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
     };
 
     const trackWheel = (event) => {
+        // The pointer may not have moved since the last image was opened.
+        mouse.clientX = event.clientX;
+        mouse.clientY = event.clientY;
+        refreshPointerPosition();
         if (event.shiftKey) {
             const panSpeed = -1.5;
             canvasX -= event.deltaX * panSpeed;

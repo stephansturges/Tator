@@ -114,7 +114,10 @@ def test_export_archive_and_encrypted_backup_restore_through_actual_http(tmp_pat
     image = successful(client.post(f"/api/hosted/images/{image['id']}/editor", json={"editor_id": editor_id, "expected_version": image["current_version"], "generation": image["generation"]}))
     archived = successful(client.post(f"/api/hosted/images/{image['id']}/archive", json={**mutation(image), "reason": "Temporary review"}))
     assert client.get(f"/api/hosted/images/{image['id']}/media").status_code == 404
-    assert successful(client.post(f"/api/hosted/datasets/{ds['id']}/snapshot"))["images"] == []
+    def confirmed(client):
+        created = successful(client.post(f"/api/hosted/datasets/{ds['id']}/snapshots", json=command()))
+        return successful(client.get(f"/api/hosted/snapshots/{created['snapshot_id']}"))["manifest"]
+    assert confirmed(client)["images"] == []
     assert client.get(export["download_url"]).content == download.content
     successful(client.post(f"/api/hosted/archives/{archived['archive_id']}/restore", json=command()))
     assert client.get(f"/api/hosted/images/{image['id']}/media").content == original
@@ -135,7 +138,7 @@ def test_export_archive_and_encrypted_backup_restore_through_actual_http(tmp_pat
     stale.cookies.update(client.cookies)
     assert stale.get("/api/hosted/session").status_code == 401
     recovered = login(restored_app)
-    snapshot = successful(recovered.post(f"/api/hosted/datasets/{ds['id']}/snapshot"))
+    snapshot = confirmed(recovered)
     assert [row["id"] for row in snapshot["images"]] == [image["id"]]
     assert recovered.get(export["download_url"]).content == download.content
     assert recovered.get(f"/api/hosted/images/{image['id']}/media").content == original

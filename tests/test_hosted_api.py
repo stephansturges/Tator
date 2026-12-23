@@ -105,7 +105,10 @@ def test_full_incoming_review_admission_and_receipt_recovery(application):
     saved = alice.post(f"/api/hosted/images/{image['id']}/save", json={**context(image), "annotations": {"objects": [], "caption": "A reviewed empty frame", "alternate_captions": ["Nothing to label"]}, "negative": True})
     assert saved.status_code == 200, saved.text
     image = saved.json()
-    assert admin.post(f"/api/hosted/datasets/{ds['id']}/snapshot").json()["images"] == []
+    def confirmed(client):
+        created = client.post(f"/api/hosted/datasets/{ds['id']}/snapshots", json={"operation_id": op()}).json()
+        return client.get(f"/api/hosted/snapshots/{created['snapshot_id']}").json()["manifest"]
+    assert confirmed(admin)["images"] == []
     submission = context(image)
     response = alice.post(f"/api/hosted/images/{image['id']}/submit", json=submission)
     assert response.status_code == 200, response.text
@@ -133,7 +136,7 @@ def test_full_incoming_review_admission_and_receipt_recovery(application):
     restarted = create_app(application.state.root, testing=True)
     again = login(restarted)
     assert again.post(f"/api/hosted/images/{image['id']}/approve", json=approval).json() == accepted.json()
-    snapshot = again.post(f"/api/hosted/datasets/{ds['id']}/snapshot").json()
+    snapshot = confirmed(again)
     assert len(snapshot["images"]) == 1
     assert snapshot["images"][0]["annotations"]["alternate_captions"] == ["Nothing to label"]
     assert snapshot["images"][0]["version_id"] == image["current_version"]

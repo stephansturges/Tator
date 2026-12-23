@@ -833,14 +833,6 @@ def create_app(state_dir: str | Path | None = None, *, testing=False, origin: st
     def receipt(operation_id: str, identity: Actor = Depends(actor)):
         return store.receipt(identity, operation_id)
 
-    @app.post("/api/hosted/datasets/{dataset_id}/snapshot")
-    def snapshot(dataset_id: str, identity: Actor = Depends(admin)):
-        return store.snapshot(identity, dataset_id)
-
-    @app.get("/api/hosted/schema")
-    def schema(_identity: Actor = Depends(admin)):
-        return app.openapi()
-
     install_tranches_api(app, store, actor, admin)
     shutdown_hooks.append(install_workbench(app, auth=auth, origin=origin, cookie=COOKIE, web_root=WEB_ROOT, url=workbench_address))
     install_operations_api(app, store, auth, artifacts, admin, root)

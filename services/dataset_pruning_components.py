@@ -424,6 +424,30 @@ def fuse_to_memmap(api, matrices, components, path):
     return output
 
 
+def _missing_descriptor_rows(cache, keys, batch=2048):
+    """One row index per key that has no usable cached descriptor."""
+    missing = {}
+    for start in range(0, len(keys), batch):
+        chunk = keys[start:start + batch]
+        for offset, vector in enumerate(cache.get_many(chunk)):
+            if vector is None: missing[chunk[offset]] = start + offset
+    return list(missing.values())
+
+
+def _cached_descriptor_matrix(cache, keys, path, batch=2048):
+    """Write the cached descriptor of every key to a new row matrix at path."""
+    first = cache.get(keys[0])
+    if first is None: raise ValueError('A raw component is missing or incompatible')
+    matrix = np.lib.format.open_memmap(path, mode='w+', dtype=np.float32, shape=(len(keys), len(first)))
+    for start in range(0, len(keys), batch):
+        vectors = cache.get_many(keys[start:start + batch])
+        if any(vector is None or len(vector) != matrix.shape[1] for vector in vectors):
+            raise ValueError('A raw component is missing or incompatible')
+        matrix[start:start + len(vectors)] = vectors
+    matrix.flush()
+    return matrix
+
+
 def component_features(adapter, images, recipes, cache, directory, event, stats, progress, records):
     api = adapter.api; root = directory / 'features'; root.mkdir(parents=True, exist_ok=True)
     stats.setdefault('components', {})
@@ -447,7 +471,7 @@ def component_features(adapter, images, recipes, cache, directory, event, stats,
         recipe = component['raw_recipe']
         from services.dataset_pruning_adapter import whole_source_recipe
         keys = [cache.key(image['image_sha256'], whole_source_recipe(recipe, image['width'], image['height'])) for image in images]
-        unique_missing = list({key: i for i, key in enumerate(keys) if cache.get(key) is None}.values())
+        unique_missing = _missing_descriptor_rows(cache, keys)
         stats.setdefault('components', {})['scene_' + str(ordinal)] = {'reused': len(images)-len(unique_missing), 'encoded': 0}
         batches = defaultdict(list)
         for index in unique_missing:
@@ -469,10 +493,7 @@ def component_features(adapter, images, recipes, cache, directory, event, stats,
                 cache.put_many([(keys[index], vector) for index, vector in zip(batch, values)])
                 stats['components']['scene_' + str(ordinal)]['encoded'] += len(batch)
                 progress(.15 + .2*(ordinal+1)/len(recipes['scene']['components']), 'Whole-image component: cached unchanged images; encoding missing descriptors')
-        first = cache.get(keys[0])
-        matrix = np.lib.format.open_memmap(root / f'scene-{ordinal}-raw.npy', mode='w+', dtype=np.float32, shape=(len(keys), len(first)))
-        for index, key in enumerate(keys): matrix[index] = cache.get(key)
-        matrix.flush()
+        matrix = _cached_descriptor_matrix(cache, keys, root / f'scene-{ordinal}-raw.npy')
         component['dimension'] = matrix.shape[1]
         remember_dependencies(component, keys)
         scene_records = [{'_image_width': image['width'], '_image_height': image['height'], 'width': image['width'], 'height': image['height'],
@@ -502,7 +523,7 @@ def component_features(adapter, images, recipes, cache, directory, event, stats,
         # historical unpersisted crop SALAD slice is intentionally excluded.
         if identifier in {'dinov3', 'sam3'}:
             adapter.import_component_dqe(images, component, recipes['bbox']['preprocessing'], cache, read_request(directory)['analysis_job_id'])
-        missing = list({key: index for index, key in enumerate(keys) if cache.get(key) is None}.values())
+        missing = _missing_descriptor_rows(cache, keys)
         info = {'reused': len(keys)-len(missing), 'encoded': 0, 'producer_cache_hits': 0}
         stats['components']['bbox_' + identifier] = info
         branch_root = root / identifier; branch_root.mkdir(exist_ok=True)
@@ -536,13 +557,7 @@ def component_features(adapter, images, recipes, cache, directory, event, stats,
             for start in range(0, len(missing), 128):
                 cache.put_many([(keys[index], vector) for index, vector in zip(missing[start:start+128], encoded[start:start+128])])
             info['encoded'] = len(missing)-info['producer_cache_hits']
-        first = cache.get(keys[0])
-        matrix = np.lib.format.open_memmap(branch_root / 'assembled-raw.npy', mode='w+', dtype=np.float32, shape=(len(keys), len(first)))
-        for index, key in enumerate(keys):
-            vector = cache.get(key)
-            if vector is None or len(vector) != matrix.shape[1]: raise ValueError('A raw component is missing or incompatible')
-            matrix[index] = vector
-        matrix.flush()
+        matrix = _cached_descriptor_matrix(cache, keys, branch_root / 'assembled-raw.npy')
         component['dimension'] = matrix.shape[1]
         remember_dependencies(component, keys)
         if object_output is None:
@@ -594,54 +609,3 @@ def component_features(adapter, images, recipes, cache, directory, event, stats,
 
 def read_request(directory):
     return json.loads((directory / 'request.json').read_text())
-
-
-def produce_consistent_crop_salad(api, records, payload, out_dir, event, *, train_indices=None):
-    """Controlled report/production entrypoint using the qualified shared trainer.
-
-    The old anonymous crop head cannot encode changed boxes. This creates or
-    resolves one persisted compatible version, then describes every supplied
-    current record in that single640D (or selected preset) space. It performs no
-    source annotation writes and never imports the old anonymous SALAD slice.
-    """
-    out_dir = Path(out_dir); out_dir.mkdir(parents=True, exist_ok=True)
-    cfg = copy.deepcopy(payload)
-    settings, selected, fingerprint = api._class_analysis_salad_training_plan(records, cfg)
-    if train_indices is not None:
-        selected = list(train_indices)
-        if len(set(selected)) != len(selected) or any(type(index) is not int or not 0 <= index < len(records) for index in selected):
-            raise ValueError('Invalid explicit training record indices')
-        fingerprint = api.class_analysis_salad_training_fingerprint(records, selected, settings, seed=int(cfg.get('seed', 42)))
-    proxy = api.ClassAnalysisJob(job_id='pruning-controlled-crop', cancel_event=event)
-    head, runtime = api._class_analysis_train_salad_head(records, cfg, settings=settings, train_indices=selected,
-                     training_fingerprint=fingerprint, job=proxy, out_dir=out_dir)
-    head_spec = {'encoder_type': 'dinov3', 'encoder_model': cfg.get('encoder_model') or api.CLASS_ANALYSIS_DEFAULT_DINOV3_MODEL,
-                 'normalize_embeddings': True, 'dinov3_pooling': cfg.get('dinov3_pooling', 'pooler'),
-                 'cradio_pooling': api.normalize_cradio_pooling(cfg.get('cradio_pooling')),
-                 'embedding_aggregation': api.CLASS_ANALYSIS_SAM3_SALAD_FUSION_SCHEMA,
-                 'embedding_salad_head_id': str(cfg.get('embedding_salad_head_id') or ''),
-                 'embedding_salad_training_fingerprint': fingerprint, '_class_analysis_salad_head': head,
-                 **settings.to_request_fields()}
-    stats = {}
-    combined = api._class_analysis_stream_encode_records(records, cfg, job=proxy, head=head_spec,
-               batch_size=int(api._class_analysis_feature_batch_plan(cfg, head_spec)['batch_size']), out_dir=out_dir, cache_stats=stats)
-    raw_path = out_dir / 'crop-salad-raw.npy'
-    raw = np.lib.format.open_memmap(raw_path, mode='w+', dtype=np.float32, shape=(len(records), settings.descriptor_dim))
-    for start in range(0, len(records), 512):
-        raw[start:start+512] = normalize_rows(combined[start:start+512, -settings.descriptor_dim:])
-    raw.flush()
-    receipt = {'schema': 'consistent-current-crop-salad-production-v1', 'representation_scope': 'bbox_crop',
-               'head_id': runtime['persistent_head_id'], 'head_sha256': runtime['persistent_head_sha256'],
-               'head_runtime': runtime, 'training_fingerprint': fingerprint, 'training_record_indices': selected,
-               'training_settings': settings.to_dict(), 'raw_shape': list(raw.shape), 'raw_state': file_state(raw_path),
-               'record_digest': api._class_analysis_embedding_record_digest(records),
-               'row_content_digest': digest([(record.get('_image_sha256'), record.get('bbox_xyxy')) for record in records]),
-               'policy': 'one persisted head for every current row; anonymous historical640D excluded', 'producer_cache': stats,
-               'preparation': {key: cfg.get(key) for key in PREPROCESS_FIELDS}}
-    (out_dir / 'crop-salad-production.json').write_text(json.dumps(receipt, sort_keys=True, allow_nan=False))
-    # Release the redundant combined DINO+SALAD assembly after durable compact
-    # crop output publication. Existing per-image producer caches stay reusable.
-    if isinstance(combined, np.memmap):
-        combined_path = Path(combined.filename)
-        combined._mmap.close(); combined_path.unlink(missing_ok=True)
-    return raw, receipt

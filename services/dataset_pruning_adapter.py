@@ -12,7 +12,6 @@ from fastapi import HTTPException
 
 from services.dataset_pruning import digest, geometry_key
 from services.dataset_pruning_cache import DescriptorCache, file_state
-from services.data_ingestion import normalize_rows
 from services.dataset_pruning_producer import read_summary
 from utils.local_salad_provenance import code_digest
 
@@ -452,50 +451,6 @@ class TatorPruningAdapter:
         if entries: cache.put_references(entries,raw_path,end,expected_state=raw_state,start=start)
         if file_state(raw_path)!=raw_state: raise ValueError("DQE raw features changed during import")
 
-    def import_reference(self,images,recipe,cache):
-        api = self.api
-        if recipe["encoder"] != "local_salad": return
-        _,meta = api._load_local_salad_head(recipe["head_id"],device_name="cpu")
-        rows = [{**im["media_row"],"image_path":im["image_path"]} for im in images]
-        entry = api._data_ingestion_reference_embedding_cache_entry({"salad_head_id":recipe["head_id"]},rows,meta,
-                   encoder_model=recipe["model"],cradio_pooling=recipe["pooling"])
-        if not entry or entry["spec"].get("version")!=2 or entry["spec"].get("pruning_scene_recipe")!=recipe: return
-        # Weak path/size/mtime-only legacy entries must never be retagged with
-        # today's pixel SHA. V2 binds full file state and the producer recipe.
-        features = api._data_ingestion_load_reference_embedding_cache(entry)
-        if features is not None:
-            for image,feature in zip(images,features): cache.put(cache.key(image["image_sha256"],recipe),feature)
-
-    def import_candidates(self,images,recipe,cache):
-        """Import saved ingestion rows only when pixel and recipe binding exists.
-
-        Older candidate artifacts without these fingerprints require a first
-        encoding. Filenames or similar-looking pixels never establish reuse.
-        """
-        missing = {im["image_sha256"] for im in images if cache.get(cache.key(im["image_sha256"],recipe)) is None}
-        if not missing: return
-        root = self.api._data_ingestion_storage_root(create=False)
-        for directory in root.glob("di_*"):
-            if not missing: break
-            try:
-                path = self.api._safe_existing_regular_file_within_root_impl(directory/"result.json",root)
-                if path is None: continue
-                result = json.loads(path.read_text())
-                if result.get("summary",{}).get("pruning_scene_recipe") != recipe: continue
-                items = [i for i in result.get("items",[]) if i.get("image_sha256") in missing]
-                if not items: continue
-                artifact = self.api._safe_existing_regular_file_within_root_impl(directory/"embeddings.npz",root)
-                if artifact is None: continue
-                with np.load(artifact,allow_pickle=False) as arrays:
-                    features=arrays["candidate_embeddings"]
-                    for item in items:
-                        row = item["index"]
-                        if not isinstance(row,int) or not 0<=row<len(features): continue
-                        sha = item["image_sha256"]
-                        cache.put(cache.key(sha,recipe),features[row]); missing.discard(sha)
-            except (OSError,ValueError,KeyError,TypeError):
-                continue
-
     def import_component_dqe(self, images, component, preprocessing, cache, job_id):
         if not job_id: return
         api = self.api
@@ -525,75 +480,6 @@ class TatorPruningAdapter:
         self.cancel_event = event
         records = records if records is not None else object_records(self.api, images, recipes['bbox']['preprocessing'])
         return component_features(self, images, recipes, cache, directory, event, stats, progress, records)
-
-    def legacy_features(self,images,recipes,cache,directory,event,stats,progress):
-        api = self.api
-        self.cancel_event = event
-        scene_recipe_,bbox_recipe = recipes["scene"],{**recipes["bbox"], 'geometry_preparation': 'original_dqe_pixel_first_clipped_v1'}
-        root = directory/"features"
-        root.mkdir(exist_ok=True)
-        scene_keys = [cache.key(im["image_sha256"],scene_recipe_) for im in images]
-        if any(cache.get(key) is None for key in scene_keys): self.import_reference(images,scene_recipe_,cache)
-        self.import_candidates(images,scene_recipe_,cache)
-        self.import_dqe(images,bbox_recipe,cache,read_json_job(directory)["analysis_job_id"])
-        missing = list({key:i for i,key in enumerate(scene_keys) if cache.get(key) is None}.values())
-        stats["scene_reused"] = len(images)-len(missing)
-        fake_job = api.DataIngestionJob(job_id=directory.name,cancel_event=event)
-        for start in range(0,len(missing),16):
-            ids = missing[start:start+16]
-            prepared = [{**images[i]["media_row"],"image_path":images[i]["image_path"],"source_type":"image"} for i in ids]
-            progress(.12+.3*(start+len(ids))/max(1,len(missing)),f"Encoding {start+len(ids)}/{len(missing)} missing scene descriptors")
-            features = api._data_ingestion_encode_prepared_images(prepared,job=fake_job,encoder=scene_recipe_["encoder"],
-                model_name=scene_recipe_["model"],salad_head_id=scene_recipe_["head_id"],cradio_pooling=scene_recipe_["pooling"],batch_size=16)
-            if any(file_state(Path(images[i]["image_path"])) != images[i]["image_state"] for i in ids):
-                raise ValueError("Source image changed while encoding scene descriptors")
-            if scene_recipe(api,scene_recipe_["encoder"],scene_recipe_["model"],scene_recipe_["head_id"],scene_recipe_["pooling"]) != scene_recipe_:
-                raise ValueError("Scene encoder or SALAD head changed during analysis")
-            for i,feature in zip(ids,features): cache.put(scene_keys[i],feature)
-            stats["scene_encoded"] += len(ids)
-        scenes = normalize_rows(np.stack([cache.get(key) for key in scene_keys]))
-        object_keys,records = [],[]
-        for image in images:
-            for obj in image["objects"]:
-                obj["feature_index"] = len(records)
-                w,h = image["width"],image["height"]
-                geometry = api._class_analysis_parse_yolo_geometry(image['label_lines'][obj['label_row']], image_width=w, image_height=h)
-                if not geometry or geometry['kind'] != 'bbox': raise HTTPException(409, 'Object geometry is not supported by the shared bbox producer')
-                object_keys.append(cache.key(image["image_sha256"],bbox_recipe,obj["geometry_key"]))
-                records.append({"_image_path":image["image_path"],"bbox_xyxy":geometry['bbox_xyxy'],
-                                "image_name":image["image_relpath"],"class_id":obj["class_id"]})
-        missing_objects = list({key:i for i,key in enumerate(object_keys) if cache.get(key) is None}.values())
-        stats["bbox_reused"] = len(records)-len(missing_objects)
-        head = {"encoder_type":bbox_recipe["encoder_type"],"encoder_model":bbox_recipe["encoder_model"],"normalize_embeddings":True,
-                "embedding_aggregation":"mean", "cradio_output_mode":bbox_recipe["cradio_output_mode"], "dinov3_pooling":bbox_recipe.get("dinov3_pooling"),"cradio_pooling":bbox_recipe.get("cradio_pooling")}
-        if missing_objects:
-            proxy = api.ClassAnalysisJob(job_id=directory.name,cancel_event=event)
-            missing_records = [records[i] for i in missing_objects]
-            payload = {**bbox_recipe,"embedding_aggregation":"mean"}
-            progress(.43,f"Encoding {len(missing_records)} missing bbox descriptions with the existing DQE pipeline")
-            features = api._class_analysis_stream_encode_records(missing_records,payload,job=proxy,head=head,batch_size=32,out_dir=root)
-            if bbox_recipe["aggregation"]=="sam3_mask_fusion_v1":
-                sam,_ = api._class_analysis_extract_sam3_mask_embeddings(missing_records,job=proxy,output_path=root/"sam.npy")
-            else: sam=None
-            states = {im["image_path"]:im["image_state"] for im in images}
-            if any(file_state(Path(r["_image_path"])) != states[r["_image_path"]] for r in missing_records):
-                raise ValueError("Source image changed while encoding bbox descriptors")
-            for start in range(0,len(missing_records),128):
-                ids = missing_objects[start:start+128]
-                values = features[start:start+128]
-                if sam is not None: values=api.fuse_class_analysis_feature_branches([values,sam[start:start+128]],[.75,.25])
-                for i,feature in zip(ids,values): cache.put(object_keys[i],feature)
-            stats["bbox_encoded"] = len(missing_objects)
-        if object_keys:
-            first = cache.get(object_keys[0])
-            objects = np.lib.format.open_memmap(root/"objects.npy",mode="w+",dtype=np.float32,shape=(len(object_keys),len(first)))
-            for i,key in enumerate(object_keys):
-                feature = cache.get(key)
-                if feature is None or len(feature)!=objects.shape[1]: raise ValueError("Bbox descriptor is missing or incompatible")
-                objects[i] = feature
-            objects.flush()
-        else: objects=np.empty((0,0),np.float32)
-        return scenes,objects
 
     def neighbors(self,matrix,k):
         started = time.monotonic()
@@ -630,7 +516,3 @@ class TatorPruningAdapter:
         return self.api._get_storage_library_service().inventory.register_pruning(path)
     def register_export(self,path):
         return self.api._get_storage_library_service().inventory.register_pruning_export(path)
-
-
-def read_json_job(directory):
-    return json.loads((directory/"request.json").read_text())

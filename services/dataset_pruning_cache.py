@@ -9,7 +9,6 @@ import contextlib
 import json
 import sqlite3
 import threading
-import hashlib
 from pathlib import Path
 import numpy as np
 from services.dataset_pruning import digest
@@ -138,65 +137,6 @@ class DescriptorCache:
                                                'producer_receipt_sha256': reference.get('producer_receipt_sha256'),
                                                'content_attestation': 'exact terminal producer artifact and row mapping' if reference.get('producer_receipt_sha256') else 'producer-bound descriptor rows; whole artifact SHA may be absent'}
         return list(dependencies.values())
-
-    def put_attested_references(self, entries, artifacts, *, producer_receipt_sha256, expected_rows):
-        """Atomically publish terminal shared-producer rows without vector copies.
-
-        Each entry is (key, artifact_index, row). The caller has bound the key
-        to actual encoded image bytes and exact prepared object geometry. All
-        matrices and consumed rows are checked before committing references.
-        """
-        if type(expected_rows) is not int or expected_rows <= 0 or not artifacts:
-            raise ValueError('Invalid component reference population')
-        loaded = []
-        try:
-            for artifact in artifacts:
-                path = Path(artifact['path']).resolve()
-                if Path(artifact['path']).is_symlink() or file_state(path) != artifact['state']:
-                    raise ValueError('Producer artifact changed before publication')
-                sha = hashlib.sha256()
-                with path.open('rb') as handle:
-                    for chunk in iter(lambda: handle.read(1024 * 1024), b''): sha.update(chunk)
-                if sha.hexdigest() != artifact['sha256'] or file_state(path) != artifact['state']:
-                    raise ValueError('Producer artifact content does not match its terminal receipt')
-                matrix = np.load(path, mmap_mode='r', allow_pickle=False)
-                start, end = int(artifact.get('start', 0)), int(artifact['end'])
-                if matrix.ndim != 2 or matrix.dtype != np.float32 or not 0 <= start < end <= matrix.shape[1]:
-                    raise ValueError('Invalid producer component slice')
-                loaded.append((path, matrix, start, end, artifact))
-            if len({end - start for _, _, start, end, _ in loaded}) != 1:
-                raise ValueError('A component cannot mix incompatible dimensions')
-            count = 0
-            with self.connect() as db:
-                # The cache is an acceleration store, never a head-space
-                # conversion. Duplicate keys must resolve identical vectors.
-                db.execute('PRAGMA temp_store=FILE')
-                db.execute('CREATE TEMP TABLE publish_seen (key TEXT PRIMARY KEY, segment INTEGER, row INTEGER) WITHOUT ROWID')
-                for key, segment, row in entries:
-                    if type(segment) is not int or not 0 <= segment < len(loaded) or type(row) is not int:
-                        raise ValueError('Invalid component row reference')
-                    path, matrix, start, end, artifact = loaded[segment]
-                    if not 0 <= row < len(matrix): raise ValueError('Producer row is outside its artifact')
-                    vector = np.asarray(matrix[row, start:end])
-                    if not np.all(np.isfinite(vector)) or np.linalg.norm(vector) <= 1e-8:
-                        raise ValueError('Invalid terminal producer descriptor')
-                    previous = db.execute('SELECT segment,row FROM publish_seen WHERE key=?', (key,)).fetchone()
-                    if previous:
-                        old_segment, old_row = previous; _, old_matrix, old_start, old_end, _ = loaded[old_segment]
-                        if not np.array_equal(vector, old_matrix[old_row, old_start:old_end]):
-                            raise ValueError('Duplicate pixel/geometry keys have conflicting producer vectors')
-                    else: db.execute('INSERT INTO publish_seen VALUES (?,?,?)', (key, segment, row))
-                    reference = {'path': str(path), 'state': artifact['state'], 'sha256': artifact['sha256'],
-                                 'producer_receipt_sha256': producer_receipt_sha256, 'row': row, 'start': start, 'end': end}
-                    db.execute('INSERT OR REPLACE INTO descriptors VALUES (?,?,NULL,?)', (key, end - start, json.dumps(reference, separators=(',', ':'))))
-                    count += 1
-                if count != expected_rows: raise ValueError('Producer row population is incomplete')
-                if any(file_state(path) != artifact['state'] for path, _, _, _, artifact in loaded):
-                    raise ValueError('Producer artifact changed during publication')
-            return {'published_rows': count, 'artifact_count': len(loaded), 'vectors_copied': 0}
-        finally:
-            for _, matrix, _, _, _ in loaded:
-                if getattr(matrix, '_mmap', None) is not None: matrix._mmap.close()
 
     def close_maps(self):
         with self.lock: self.maps.clear()

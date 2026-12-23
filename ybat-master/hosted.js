@@ -803,9 +803,10 @@
     async function loadSubmissions(append = false) {
         if (state.session?.user.role !== "annotator") return;
         const sequence = ++state.submissionSequence, query = new URLSearchParams({ limit: "100", offset: String(append ? state.submissions.length : 0) });
-        if (!append) { state.submissions = []; state.submissionImages = new Set(); $("submissionList").replaceChildren(); }
         const result = await api(`/submissions?${query}`);
         if (sequence !== state.submissionSequence) return;
+        // The earlier list stays on screen until its replacement has arrived.
+        if (!append) { state.submissions = []; state.submissionImages = new Set(); $("submissionList").replaceChildren(); }
         state.submissions.push(...result.submissions);
         for (const submission of result.submissions) {
             const row = node("article", undefined, "hosted-submission"), heading = node("div", undefined, "hosted-submission-heading");
@@ -1258,6 +1259,8 @@
     // (a selection, a dialog, a long list, an import, typing) - the same rule as the Tranches views.
     function refreshIfIdle() {
         if (document.hidden || !state.session || $("workspace").hidden || !$("datasetChoice").value) return;
+        if (Date.now() - (grid.lastIdleRefresh || 0) < 1000) return; // one return to the tab fires both events
+        grid.lastIdleRefresh = Date.now();
         if (state.session.user.role !== "admin") { if (!document.querySelector("dialog[open]") && state.submissions.length <= 100) loadSubmissions().catch(() => {}); return; }
         if (["tranches", "mine"].includes(state.view)) return; // the Tranches views refresh themselves
         const typing = document.activeElement?.matches?.("input:not([type=checkbox]),select,textarea");

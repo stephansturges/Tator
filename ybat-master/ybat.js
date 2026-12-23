@@ -86597,6 +86597,10 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             setSamStatus("Tweak target changed while processing; skipped stale tweak.", { variant: "warn", duration: 3000 });
             return false;
         }
+        // Deleted while SAM loaded or while an earlier box of the batch ran.
+        if (!(bboxes[requestImageName]?.[targetBbox.class] || []).includes(targetBbox)) {
+            return false;
+        }
         if (!targetBbox.uuid) {
             stampBboxCreation(targetBbox);
         }

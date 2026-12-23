@@ -429,10 +429,6 @@
         return tokens;
     }
 
-    function getColorFromClass(className) {
-        return getClassColorTokens(className).stroke;
-    }
-
     function dedupeStringList(list) {
         const out = [];
         const seen = new Set();
@@ -85384,7 +85380,6 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
     // Standard parameters
     const fontBaseSize = 6;
     const fontColor = "#001f3f";
-    const markedFontColor = "#FF4136";
     const minBBoxWidth = 5;
     const minBBoxHeight = 5;
     const scrollSpeed = 1.03;
@@ -85785,7 +85780,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
     };
 
     const drawIntro = (context) => {
-        setFontStyles(context, false);
+        setFontStyles(context);
         context.fillText("USAGE:", zoomX(20), zoomY(50));
         context.fillText("1. Load your images (jpg, png).", zoomX(20), zoomY(100));
         context.fillText("2. Load your classes (yolo *.names).", zoomX(20), zoomY(150));
@@ -86381,9 +86376,7 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             return;
         }
         if (setCurrentBboxFromCornerHit(pending, { resizing: pending.corner })) {
-            const now = performance.now();
-            pending.activatedAt = now;
-            pending.popUntil = now + cornerResizePopDurationMs;
+            pending.activatedAt = performance.now();
         } else {
             cancelPendingCornerResize();
         }
@@ -86408,7 +86401,6 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             startedAt: performance.now(),
             activationDelayMs: cornerResizeActivationDelayMs,
             activatedAt: null,
-            popUntil: null,
             timerId: null,
         };
         pending.timerId = window.setTimeout(confirmPendingCornerResize, cornerResizeActivationDelayMs);
@@ -86577,12 +86569,8 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
         }
     };
 
-    const setFontStyles = (context, marked) => {
-        if (marked === false) {
-            context.fillStyle = isPipboyThemeEnabled() ? getPipboyCanvasTextColor() : isDarkModeEnabled() ? "#d9e6df" : fontColor;
-        } else {
-            context.fillStyle = markedFontColor;
-        }
+    const setFontStyles = (context) => {
+        context.fillStyle = isPipboyThemeEnabled() ? getPipboyCanvasTextColor() : isDarkModeEnabled() ? "#d9e6df" : fontColor;
         context.font = context.font.replace(/\d+px/, `${zoom(fontBaseSize)}px`);
     };
 
@@ -87791,10 +87779,6 @@ function classSplitDualBBoxResolutionOperationIsCurrent(operation) {
             targetClass,
             { scopeLabel: "class" },
         );
-    }
-
-    async function runBatchTweakForCurrentCategory() {
-        return runBatchTweakForClass(currentClass);
     }
 
     // The inside of a box from where it is moved. The edge margin shrinks with

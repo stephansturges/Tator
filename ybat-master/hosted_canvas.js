@@ -873,6 +873,24 @@
         mediaCacheAllowed = true;
         window.TatorHostedCanvas?.freeze(false); status("Connected · edits save automatically"); update();
     }
+    // Before a reload for a new server version: everything on this image must be
+    // on the server. Any doubt is thrown, and the page stays as it is.
+    async function saveForReload() {
+        if (busy || handoff || recoveryRequired || accountChanged || submittingLeft.size) throw new Error("Finish the save, handoff or draft recovery in this tab first.");
+        if (window.TatorHostedCanvas.hasPendingTools() || batchRunning() || [...activeTools.values()].some(item => !["sam_preload", "sam_state"].includes(item.operation))) throw new Error("Wait for the current annotation tool, or cancel it first.");
+        const unsaved = () => Boolean(pending) || (ready && JSON.stringify(draft()) !== lastSaved);
+        busy = true; pauseMediaPrefetch(); window.TatorHostedCanvas.freeze(); update();
+        try {
+            // An unanswered earlier save is settled first, then the rest is sent.
+            for (let round = 0; round < 3 && editable && unsaved(); round++) if (!await save({ manual: true })) break;
+            if (unsaved()) throw new Error("Your changes on this image are not saved yet.");
+            if (editable) {
+                try { await api(`${base}/release`, context()); }
+                catch (error) { if (error.offline) throw error; /* The reservation expires by itself. */ }
+                editable = false;
+            }
+        } finally { window.TatorHostedCanvas.freeze(!editable); busy = false; update(); scheduleMediaPrefetch(); }
+    }
     async function leave(next = false, destination = backUrl()) {
         pauseMediaPrefetch();
         if (editable && !handoff) {
@@ -1415,7 +1433,7 @@
         const trancheTitle = node("strong"); trancheTitle.id = "hostedTrancheTitle"; title.append(trancheTitle);
         const statusPanel = node("div"); statusPanel.className = "hosted-canvas-status";
         const state = node("span", "Loading…"); state.id = "hostedSaveState"; state.setAttribute("role", "status"); statusPanel.append(state);
-        window.TatorHostedHealth?.mount(statusPanel, { local: unsavedHealth, editing: true, before: state });
+        window.TatorHostedHealth?.mount(statusPanel, { local: unsavedHealth, editing: true, before: state, beforeReload: saveForReload });
         // A paid annotator's running total; it rolls up after each hand-in.
         window.TatorHostedEarnings?.mount(boot.user.role === "annotator" ? statusPanel : null);
         const content = node("div"); content.id = "hostedWorkflowControls";

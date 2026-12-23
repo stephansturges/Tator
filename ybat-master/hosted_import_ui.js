@@ -69,7 +69,7 @@
     }
     function launch(target = null) { destination = target?.tranche_id || null; resuming = false; app.notice("Select images and, optionally, matching YOLO .txt labels plus labelmap.txt, classes.txt or labels.txt. Labels must use existing dataset classes."); input.click(); }
     start.onclick = () => launch();
-    window.TatorHostedImport = {start: launch};
+    window.TatorHostedImport = {start: launch, get running() { return running; }};
     resume.onclick = () => { resuming = true; app.notice("Select the same files again. Completed images will be skipped and interrupted uploads will use their original retry IDs."); input.click(); };
     stop.onclick = () => { stopping = true; refresh(); app.notice("Stopping after the image being sent…"); };
     function summarise(batch, attachment, stopped) {

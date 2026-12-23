@@ -4,6 +4,8 @@
 .hosted-health-label{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .hosted-health-dot{flex:0 0 auto;width:9px;height:9px;border-radius:50%;background:var(--t-muted,var(--muted,#888))}
 .hosted-health[data-level=ok] .hosted-health-dot{background:var(--t-ok,#2e9d5b)}
+.hosted-health[data-level=update] .hosted-health-dot{background:var(--t-info,#2d6271)}
+.hosted-health[data-level=update] .hosted-health-button{border-color:var(--t-info,#2d6271)}
 .hosted-health[data-level=warn] .hosted-health-dot{background:var(--t-amber,var(--warning,#d39a00))}
 .hosted-health[data-level=warn] .hosted-health-button{border-color:var(--t-amber,var(--warning,#d39a00))}
 .hosted-health[data-level=risk] .hosted-health-dot{background:var(--t-red,var(--danger,#d23c3c));animation:hosted-health-pulse 1.2s ease-in-out infinite}
@@ -18,4 +20,12 @@
 .hosted-canvas-panel.is-minimized .hosted-health:not([data-level=risk]) .hosted-health-label{display:none}
 .hosted-canvas-panel.is-minimized .hosted-health:not([data-level=risk]) .hosted-health-button{padding:3px;border-color:transparent}
 .hosted-header .hosted-health{position:relative}
-.hosted-header .hosted-health-details{position:absolute;top:calc(100% + 6px);right:0;z-index:20;width:min(340px,80vw);padding:10px 12px;background:var(--surface,var(--t-bg2,#fff));border:1px solid var(--border,#8884);border-radius:var(--r,2px);box-shadow:var(--shadow,0 8px 24px #0003)}
+.hosted-header .hosted-health-details{position:absolute;top:calc(100% + 6px);right:0;z-index:1060;width:min(340px,80vw);padding:10px 12px;background:var(--surface,var(--t-bg2,#fff));border:1px solid var(--border,#8884);border-radius:var(--r,2px);box-shadow:var(--shadow,0 8px 24px #0003)}
+/* "New version available": inside the annotation panel; above the minimized
+   panel; at the bottom right of the workspace. */
+.hosted-update{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:8px 10px;border:1px solid var(--t-info-line,var(--border,#8884));border-radius:2px;background:var(--t-info-bg,var(--surface,#fff));color:var(--t-text,inherit);font-size:13px;line-height:1.4}
+.hosted-update[hidden]{display:none}
+.hosted-update span{flex:1 1 100%}
+.hosted-update button,.hosted-health-details button{padding:4px 12px}
+.hosted-canvas-panel.is-minimized .hosted-update{position:absolute;right:0;bottom:calc(100% + 8px);width:300px;max-width:calc(100vw - 32px)}
+.hosted-header .hosted-update{position:fixed;right:16px;bottom:16px;z-index:60;width:300px;max-width:calc(100vw - 32px);box-shadow:0 8px 24px #0003}

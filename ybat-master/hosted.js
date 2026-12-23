@@ -584,7 +584,8 @@
     }
     async function workspace() {
         window.dispatchEvent(new Event("tator:hosted-session")); diskCheck();
-        if (!document.querySelector(".hosted-header .hosted-health")) window.TatorHostedHealth?.mount(document.querySelector(".hosted-account"), { before: $("accountName") });
+        if (!document.querySelector(".hosted-header .hosted-health")) window.TatorHostedHealth?.mount(document.querySelector(".hosted-account"), { before: $("accountName"),
+            beforeReload: () => { if (window.TatorHostedImport?.running) throw new Error("Images are still being added. Reload when that has finished."); } });
         const sequence = ++state.workspaceSequence; state.detailFresh = false;
         $("invitePanel").hidden = true; $("logout").hidden = false;
         $("accountName").textContent = `${state.session.user.username} · ${state.session.user.role === "admin" ? "Administrator" : "Annotator"}`; $("logout").title = `Signed in as ${$("accountName").textContent}`;

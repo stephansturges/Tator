@@ -370,7 +370,9 @@ Anyone gets ``{"status": "ok" | "degraded" | "unavailable", "mode": "hosted"}``
 (HTTP 503 when the database cannot be read). Any signed-in user also gets
 ``checks``: ``database``, ``disk``, ``memory`` (warning below 1 GB of free
 RAM) and ``assist``, each ``ok`` or ``warning`` with a plain-language
-``detail``. ``assist`` warns when the model workers' last attempt failed, while
+``detail``, and ``release``: the ``version`` number, the ``build`` (the full
+commit, ``null`` in a source checkout) and the ``label`` shown to
+administrators. ``assist`` warns when the model workers' last attempt failed, while
 a server job uses the GPU (assisted tools are paused until it ends), or
 when other programs leave less than ``TATOR_HOSTED_GPU_MIN_FREE_MB`` (default
 6144) free on every GPU the service can see; its own workers count as free.
@@ -389,6 +391,19 @@ assistance tool still running, since autosave waits for it). It turns red
 when the device is offline, two checks in a row get no answer or a 503, or
 changes have not been saved for a minute. When the annotation panel is
 minimized it shows only the dot, unless the state is red.
+
+The pages the server sends name the build that served them. While ``/health``
+reports another one, after an update or a rollback, the pill turns blue with
+**New version available: please reload** (any problem above comes first) and a
+note with **Reload** and **Later** appears once per build. On the canvas
+**Reload** saves the open image and hands back its editing reservation first,
+and refuses when that fails, while a tool runs, or when the server does not
+answer; in the workspace it refuses during an image import. Nothing reloads by
+itself. Nothing is shown when either side is a source checkout, while the
+server does not answer, or when a reload for that build was already tried and an
+old page came back. HTML is sent with ``Cache-Control: no-store`` and scripts
+with ``no-cache`` and an ``ETag``, so a reload fetches the new release; a proxy
+in front must not override those headers.
 
 **Concurrency.** The service is one Uvicorn process. Database connections are
 reused per thread, and writers of that process queue on an in-process lock

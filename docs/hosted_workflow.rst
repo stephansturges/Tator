@@ -365,6 +365,12 @@ The **Tranches** list shows open tranches, Draft and Active, by default. Closed
 tranches remain available through **Status**. A Draft is private to
 administrators until **Assign tranche** gives it to an annotator.
 
+The version the server runs is at the right end of the administrator bar in the
+workspace, for example *Version 1.1.0 · 9bc3980 · released 23 Dec 2026*: the
+release number, the commit and the commit's date. A server started from a source
+checkout shows *development*. When the server is updated, open workspace and
+annotation pages show **New version available: please reload**.
+
 First day: annotator
 --------------------
 
@@ -380,6 +386,11 @@ First day: annotator
    attention, or changes have waited 20 seconds. Red means work is at risk: the
    server is not answering or nothing has saved for a minute. Keep the tab open
    then, because unsaved edits stay in it. Click the pill for the reason.
+   Blue, with **New version available: please reload**, means Tator was updated
+   while the page was open. **Reload** in the note below the pill saves the open
+   image first; if anything cannot be saved it says so and the page stays as it
+   is. **Later** closes the note; the pill keeps saying it, and clicking the
+   pill offers **Reload** again. The page never reloads by itself.
 4. Inspect the complete image. Select **Annotations checked** for finished labels,
    or **No objects to label** for a reviewed negative image with no objects.
    An empty annotation alone is not a reviewed negative example. Drawing a box

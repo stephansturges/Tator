@@ -434,7 +434,7 @@ First day: annotator
    starts a boost, and the banner at the top shows what each box you hand in
    counts and the time left. Another win during a boost adds time.
 6. Follow **Submitted work · all datasets** in the workspace. A returned image
-   reappears in its tranche with feedback. Its boxes are kept, but **Annotations
+   reappears at the front of its tranche's queue with feedback. Its boxes are kept, but **Annotations
    checked** (or **No objects to label**) is cleared. Correct it, check it again
    and submit again.
 

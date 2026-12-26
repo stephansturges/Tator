@@ -87,7 +87,10 @@
         // editing reservations or durable browser storage are involved.
         mediaWarmTimer = setTimeout(async () => {
             if (!ready || busy || handoff || recoveryRequired || accountChanged || !mediaCacheAllowed || document.hidden) return;
-            try { await queue?.ahead(imageId, mediaAhead); } catch (_) { /* Foreground navigation will expose a queue error. */ }
+            try {
+                if (boot.user.role === "annotator" && queue && (tranche?.counts?.changes_requested || 0) > queue.returned()) await queue.bringReturned(imageId);
+                await queue?.ahead(imageId, mediaAhead);
+            } catch (_) { /* Foreground navigation will expose a queue error. */ }
             if (ready && !busy && !handoff && !accountChanged && mediaCacheAllowed && !document.hidden) {
                 mediaPrefetch?.schedule(window.TatorHostedCanvas?.nextImageIds(mediaAhead) || []);
                 warmNextRecords();
@@ -1197,9 +1200,12 @@
         journal({ pending: operation, latest: draft() });
         const recoveryUrl = new URL(location.href); recoveryUrl.searchParams.set("recovery", operation.body.operation_id);
         history.replaceState(null, "", recoveryUrl.pathname + recoveryUrl.search);
+        // Work sent back meanwhile comes next. Read alongside the hand-in, so it adds no wait of its own.
+        const returnedWork = kind === "submit" ? queue?.bringReturned(imageId).catch(() => {}) : null;
         try {
             try { checkedResult(operation, await api(operation.path, operation.body)); }
             catch (error) { await settleRejectedTransition(operation, error); throw error; }
+            await returnedWork;
             pending = null; clearJournal(); editable = false; if (kind !== "archive") reviewMarks.clearDraft(); handedIn(); await leave(kind !== "archive");
         }
         catch (error) {

@@ -93,6 +93,18 @@
             }
             return this.rows[index + delta] || null;
         }
+        // Work sent back for changes is first in the server's order. A list that
+        // was loaded earlier gets it right after the open image, once.
+        async bringReturned(id) {
+            if (this.scope.queue !== "work") return;
+            const page = await this.fetch(), listed = new Set(this.rows.filter(row => row.state === "returned").map(row => row.id));
+            const fresh = page.images.filter(row => row.state === "returned" && row.id !== id && !listed.has(row.id));
+            if (!fresh.length || !this.rows.some(row => row.id === id)) return;
+            const moved = new Set(fresh.map(row => row.id)), rows = this.rows.filter(row => !moved.has(row.id));
+            rows.splice(rows.findIndex(row => row.id === id) + 1, 0, ...fresh);
+            this.rows = rows; this.onReconcile?.(rows);
+        }
+        returned() { return this.rows.filter(row => row.state === "returned").length; }
         peek(id, count = 2) { const index = this.rows.findIndex(row => row.id === id); return index < 0 ? [] : this.rows.slice(index + 1, index + count + 1).map(row => row.id); }
         async ahead(id, count = 2) { const index = this.rows.findIndex(row => row.id === id); if (index >= 0 && index + count >= this.rows.length && this.next) await this.more(); }
         remove(id) { this.rows = this.rows.filter(row => row.id !== id); }

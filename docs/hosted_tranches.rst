@@ -80,7 +80,9 @@ After submission, the annotator can see its progress but cannot open that
 image's pixels or annotations. The administrator may approve it or return it
 with feedback. Returned work goes back to the original author in the same
 tranche, and the feedback is shown on the image's card in the tranche as well as
-on the canvas. A later owner of the same image does not see it. Only approval adds it to the canonical dataset. A reviewed background
+on the canvas. It is at the front of the author's queue: **Continue annotation**
+opens it before unfinished new images, and in a tab that is already open it
+follows the current image, usually directly and at the latest one image later. A later owner of the same image does not see it. Only approval adds it to the canonical dataset. A reviewed background
 image with no objects is valid: use **No objects to label** before submission.
 
 Administrators may annotate and approve a Draft's reserved image directly.

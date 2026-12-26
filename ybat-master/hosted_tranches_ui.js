@@ -219,8 +219,9 @@
             panel.append(steps);
         } else if (otherDatasets.length) panel.append(elsewhereNote(otherDatasets));
         const grid = el("div", undefined, "tranche-grid");
-        // Annotators see the tranches that still have work for them first.
-        const ordered = admin() ? listRows : [...listRows].sort((a, b) => (open(b) > 0) - (open(a) > 0));
+        // Annotators see tranches with work sent back for changes first, then the others that still have work for them.
+        const urgency = tranche => tranche.counts.changes_requested ? 2 : open(tranche) ? 1 : 0;
+        const ordered = admin() ? listRows : [...listRows].sort((a, b) => urgency(b) - urgency(a));
         for (const tranche of ordered) {
             const card = el("article", undefined, "tranche-card"); card.dataset.trancheId = tranche.id;
             const complete = tranche.counts.ever_included > 0 && !handedOver(tranche) && EDITABLE.every(key => !tranche.counts[key]);

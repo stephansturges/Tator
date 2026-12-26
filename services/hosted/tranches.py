@@ -636,20 +636,26 @@ class TrancheMixin:
                 conditions.append("i.filename LIKE ? ESCAPE '\\'")
                 args.append('%' + q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%')
             where = ' AND '.join(conditions)
+            # Work sent back for changes comes before everything still to do.
+            order = (["i.state!='returned'"] if queue == 'work' else []) + ['i.created_at', 'i.id']
+            position = '(' + ','.join(order) + ')'
+            marks = '(' + ','.join('?' * len(order)) + ')'
+            def place(row):
+                return ([int(row['state'] != 'returned')] if queue == 'work' else []) + [row['created_at'], row['id']]
             boundary, page_args, key = '', list(args), None
             inclusive = False
             if cursor:
                 key, direction = _decode_cursor(cursor, cursor_scope)
-                if not isinstance(key, list) or len(key) != 2 or type(key[0]) not in (float, int) or not isinstance(key[1], str):
+                if not isinstance(key, list) or len(key) != len(order) or any(type(part) not in (float, int) for part in key[:-1]) or not isinstance(key[-1], str):
                     raise DomainError('invalid_cursor', 422)
             elif anchor_id:
-                anchor = con.execute('SELECT i.created_at,i.id FROM hosted_images i WHERE ' + where + ' AND i.id=?', [*args, anchor_id]).fetchone()
+                anchor = con.execute('SELECT i.state,i.created_at,i.id FROM hosted_images i WHERE ' + where + ' AND i.id=?', [*args, anchor_id]).fetchone()
                 if not anchor:
                     raise DomainError('image_left_queue', 409, {'tranche_id': tranche_id, 'queue': queue})
-                key = [anchor['created_at'], anchor['id']]; inclusive = True
+                key = place(anchor); inclusive = True
             if key:
                 compare = ('>' if direction == 'forward' else '<') + ('=' if inclusive else '')
-                boundary = ' AND (i.created_at,i.id)' + compare + '(?,?)'; page_args.extend(key)
+                boundary = ' AND ' + position + compare + marks; page_args.extend(key)
             ordering = 'ASC' if direction == 'forward' else 'DESC'
             rows = con.execute('''SELECT i.*,v.id AS version_id,v.complete,v.negative,v.class_version,d.revision AS dataset_revision,
                 (SELECT m.tranche_id FROM hosted_tranche_members m WHERE m.image_id=i.id AND m.is_current=1) AS tranche_id,
@@ -662,7 +668,7 @@ class TrancheMixin:
                 (SELECT md.width FROM hosted_media md WHERE md.sha256=i.media_hash) AS media_width,
                 (SELECT md.height FROM hosted_media md WHERE md.sha256=i.media_hash) AS media_height''' if boxes else '') + '''
                 FROM hosted_images i JOIN hosted_annotation_versions v ON v.id=i.current_version JOIN hosted_datasets d ON d.id=i.dataset_id
-                WHERE ''' + where + boundary + ' ORDER BY i.created_at ' + ordering + ',i.id ' + ordering + ' LIMIT ?', [*page_args, limit]).fetchall()
+                WHERE ''' + where + boundary + ' ORDER BY ' + ','.join(f'{part} {ordering}' for part in order) + ' LIMIT ?', [*page_args, limit]).fetchall()
             if direction == 'backward':
                 rows = list(reversed(rows))
             images = [{**dict(row), 'complete': bool(row['complete']), 'negative': bool(row['negative']), 'editor_lease': None,
@@ -681,10 +687,10 @@ class TrancheMixin:
                         image['boxes_truncated'] = True
             previous = following = None
             if rows:
-                first, last = [rows[0]['created_at'], rows[0]['id']], [rows[-1]['created_at'], rows[-1]['id']]
-                if con.execute('SELECT 1 FROM hosted_images i WHERE ' + where + ' AND (i.created_at,i.id)<(?,?) LIMIT 1', [*args, *first]).fetchone():
+                first, last = place(rows[0]), place(rows[-1])
+                if con.execute('SELECT 1 FROM hosted_images i WHERE ' + where + ' AND ' + position + '<' + marks + ' LIMIT 1', [*args, *first]).fetchone():
                     previous = _cursor(cursor_scope, first, 'backward')
-                if con.execute('SELECT 1 FROM hosted_images i WHERE ' + where + ' AND (i.created_at,i.id)>(?,?) LIMIT 1', [*args, *last]).fetchone():
+                if con.execute('SELECT 1 FROM hosted_images i WHERE ' + where + ' AND ' + position + '>' + marks + ' LIMIT 1', [*args, *last]).fetchone():
                     following = _cursor(cursor_scope, last)
             result = {'scope': scope, 'images': images, 'next_cursor': following, 'previous_cursor': previous}
             if include_total:

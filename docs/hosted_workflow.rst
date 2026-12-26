@@ -631,6 +631,15 @@ key, hides and shows them so the boxes underneath can be edited. Marks never
 catch clicks. Marks are review guidance only: they are never annotations and
 never reach exports or training.
 
+**Where an approved image goes.** Approving makes the image **Confirmed** in the
+dataset it was uploaded to, at once; nothing is copied to another dataset.
+Analyses, training and exports started afterwards include it, and earlier
+exports and snapshots stay as they were. To check one image, choose its dataset,
+open **Confirmed** and type the filename in **Find images** (the grid is in
+upload order, so a new approval is not at the top). To check a batch, open its
+tranche and set **Show images** to **Confirmed**. The image's **History** says
+"Approved into the confirmed dataset".
+
 After approval, administrator edits saved on the confirmed image create
 new canonical annotation versions; earlier snapshots keep their earlier versions.
 

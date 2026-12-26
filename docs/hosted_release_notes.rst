@@ -1,6 +1,19 @@
 Release notes
 =============
 
+2026-12-26: version 1.3.1
+-------------------------
+
+* An image returned for changes is at the front of its annotator's queue.
+  **Continue annotation** opens it first. In a tab that is already open it follows
+  **Submit & next**; for someone who moves on without submitting it can come one
+  image later. Before, it went back to its old place in upload order. A returned
+  image in another tranche does not interrupt the open one.
+* **My tranches** lists tranches with returned images first.
+* An annotation page left open during this update must be reloaded before its
+  image list can load more.
+* The workflow guide says where approved images go and how to check it.
+
 2026-12-23: version 1.3.0
 -------------------------
 
